@@ -37,7 +37,7 @@ static void seed(vf2_model2a *m, uint8_t tally, uint16_t hp, uint32_t defender, 
 
 static void run_case(vf2_model2a *a, vf2_model2a *b, int has_rom, uint32_t entry,
                      uint32_t defender, uint32_t attacker, uint32_t amount,
-                     uint8_t tally, uint16_t hp)
+                     uint8_t tally, uint16_t hp, uint8_t fighter_type)
 {
     vf2_i960_cpu n, r;
     vf2_native_runtime_state state = {0};
@@ -46,13 +46,15 @@ static void run_case(vf2_model2a *a, vf2_model2a *b, int has_rom, uint32_t entry
     uint32_t word;
     const int32_t signed_hp = (int32_t)hp - (hp >= 0x8000u ? 65536 : 0);
     const int32_t remaining = entry == DAMAGE ? signed_hp - (int32_t)amount : 0;
-    const unsigned count = entry == TALLY ? 15u : remaining <= 0 ? 28u : 24u;
+    const unsigned count = entry == TALLY ? 15u : (remaining <= 0 ? 28u : 24u) + (amount > 40u ? 5u : 0u);
     const unsigned calls = entry == TALLY ? 0u : 1u;
     const uint8_t next = (uint8_t)((tally & 0xf0u) + ((amount / 10u) * 16u) +
                                   ((tally + amount % 10u) & 15u));
     unsigned i;
     seed(a, tally, hp, defender, attacker);
     seed(b, tally, hp, defender, attacker);
+    CHECK(vf2_model2a_write(a, defender + 0x1b1u, &fighter_type, 1u) == VF2_OK);
+    CHECK(vf2_model2a_write(b, defender + 0x1b1u, &fighter_type, 1u) == VF2_OK);
     setup(&n, entry, amount, defender, attacker);
     r = n;
     CHECK(vf2_native_runtime_initialize(&state, 4u) == VF2_OK);
@@ -86,8 +88,8 @@ static void run_case(vf2_model2a *a, vf2_model2a *b, int has_rom, uint32_t entry
 int main(int argc, char **argv)
 {
     vf2_model2a a = {0}, b = {0};
-    uint8_t *rom = NULL;
-    size_t size = 0u;
+    uint8_t *rom = NULL, *data = NULL;
+    size_t size = 0u, data_size = 0u;
     const uint32_t amounts[] = {0u, 1u, 9u, 10u, 15u, 39u, 40u, 41u, 255u, 65535u, 0xffffffffu};
     const uint16_t hps[] = {0u, 1u, 9u, 10u, 39u, 40u, 41u, 100u, 32767u, 32768u, 65535u};
     unsigned i, j, k;
@@ -100,11 +102,11 @@ int main(int argc, char **argv)
     }
     for (i = 0u; i < 256u; ++i)
         for (j = 0u; j < sizeof(amounts)/sizeof(amounts[0]); ++j)
-            run_case(&a, &b, rom != NULL, TALLY, 0x510980u, 0x512980u, amounts[j], (uint8_t)i, 0u);
+            run_case(&a, &b, rom != NULL, TALLY, 0x510980u, 0x512980u, amounts[j], (uint8_t)i, 0u, 0u);
     for (i = 0u; i < 2u; ++i)
         for (j = 0u; j <= 40u; ++j)
             for (k = 0u; k < sizeof(hps)/sizeof(hps[0]); ++k)
-                run_case(&a, &b, rom != NULL, DAMAGE, i ? 0x512980u : 0x510980u, i ? 0x510980u : 0x512980u, j, (uint8_t)(j*7u + k), hps[k]);
+                run_case(&a, &b, rom != NULL, DAMAGE, i ? 0x512980u : 0x510980u, i ? 0x510980u : 0x512980u, j, (uint8_t)(j*7u + k), hps[k], 0u);
     {
         vf2_i960_cpu n, r;
         vf2_native_runtime_state state = {0};
@@ -125,11 +127,60 @@ int main(int argc, char **argv)
         CHECK(state.blocks_executed == 0u && state.recovered_instruction_count == 0u);
         CHECK(vf2_i960_compare_live_state(&r, &b, &n, &a, &diff) == VF2_OK && diff.equal);
     }
+    if (rom != NULL) {
+        const uint32_t high[] = {41u, 42u, 100u, 255u, 32768u, 65535u};
+        unsigned type;
+        CHECK(vf2_romset_build_region(argv[1], VF2_REGION_MAIN_DATA, &data, &data_size) == VF2_OK);
+        if (data == NULL) goto done;
+        CHECK(vf2_model2a_attach_main_rom(&a, rom, size) == VF2_OK);
+        CHECK(vf2_model2a_attach_main_rom(&b, rom, size) == VF2_OK);
+        CHECK(vf2_model2a_attach_main_data(&a, data, data_size) == VF2_OK);
+        CHECK(vf2_model2a_attach_main_data(&b, data, data_size) == VF2_OK);
+        for (i = 0u; i < 2u; ++i)
+            for (type = 0u; type < 11u; ++type)
+                for (j = 0u; j < sizeof(high)/sizeof(high[0]); ++j)
+                    for (k = 0u; k < sizeof(hps)/sizeof(hps[0]); ++k)
+                        run_case(&a, &b, 1, DAMAGE, i ? 0x512980u : 0x510980u,
+                                 i ? 0x510980u : 0x512980u, high[j],
+                                 (uint8_t)(j*7u + k), hps[k], (uint8_t)type);
+        /* Reject foreign columns, nonzero commands and out-of-range damage
+         * before touching health, tally, frames or counters. The nonzero
+         * cell is a temporary synthetic mutation of the in-memory image. */
+        {
+            vf2_i960_cpu n, r;
+            vf2_native_runtime_state state = {0};
+            vf2_i960_snapshot_diff diff = {0};
+            uint32_t row = 0u;
+            uint8_t type_id = 11u;
+            unsigned rejection;
+            size_t offset;
+            CHECK(vf2_model2a_read_u32(&a, 0x0201e44cu + 14u * 4u, &row) == VF2_OK);
+            if (row < 0x02000000u || (size_t)(row - 0x02000000u) >= data_size) {
+                ++failures; goto done;
+            }
+            offset = (size_t)(row - 0x02000000u);
+            for (rejection = 0u; rejection < 3u; ++rejection) {
+                const uint8_t saved = data[offset];
+                type_id = rejection == 0u ? 11u : 0u;
+                CHECK(vf2_model2a_write(&a, 0x510980u + 0x1b1u, &type_id, 1u) == VF2_OK);
+                CHECK(vf2_model2a_write(&b, 0x510980u + 0x1b1u, &type_id, 1u) == VF2_OK);
+                if (rejection == 1u) data[offset] = 1u;
+                setup(&n, DAMAGE, rejection == 2u ? 65536u : 41u, 0x510980u, 0x512980u);
+                r = n;
+                CHECK(vf2_native_runtime_step(&a, &n, &state, NULL) == VF2_ERROR_UNSUPPORTED);
+                CHECK(n.executed_instructions == 0u && n.procedure_calls == r.procedure_calls);
+                CHECK(state.blocks_executed == 0u && state.recovered_instruction_count == 0u);
+                CHECK(vf2_i960_compare_live_state(&r, &b, &n, &a, &diff) == VF2_OK && diff.equal);
+                data[offset] = saved;
+            }
+        }
+    }
 done:
     vf2_model2a_shutdown(&a);
     vf2_model2a_shutdown(&b);
     free(rom);
+    free(data);
     if (failures) return EXIT_FAILURE;
-    puts("damage leaves: 3718 cases passed");
+    puts(argc == 2 ? "damage leaves: 5170 cases passed" : "damage leaves: 3718 cases passed (no ROM)");
     return EXIT_SUCCESS;
 }

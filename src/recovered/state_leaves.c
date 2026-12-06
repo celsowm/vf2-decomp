@@ -37,7 +37,7 @@ vf2_status vf2_state_leaf_execute(vf2_model2a *machine, vf2_i960_cpu *cpu)
         status = damage_tally(machine, cpu, &count);
         break;
     case UINT32_C(0x18a54):
-        status = apply_damage_no_voice(machine, cpu, &count);
+        status = apply_damage_zero_selection(machine, cpu, &count);
         break;
     case UINT32_C(0x43d4c):
         status = vf2_model2a_write_u32(machine, UINT32_C(0x504074), 0u);
