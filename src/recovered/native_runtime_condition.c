@@ -698,7 +698,8 @@ vf2_status vf2_native_runtime_step(
         );
     }
     if (entry == UINT32_C(0x54c3c) || entry == UINT32_C(0x54c44) ||
-        entry == UINT32_C(0x43d4c)) {
+        entry == UINT32_C(0x43d4c) || entry == UINT32_C(0x18b14) ||
+        entry == UINT32_C(0x14dac)) {
         const uint64_t start_instructions = cpu->executed_instructions;
         const uint64_t start_returns = cpu->procedure_returns;
         uint64_t instructions;

@@ -1,4 +1,5 @@
 #include "vf2/recovered/state_leaves.h"
+#include "fighter_state_leaves.inc"
 
 vf2_status vf2_state_leaf_execute(vf2_model2a *machine, vf2_i960_cpu *cpu)
 {
@@ -22,6 +23,15 @@ vf2_status vf2_state_leaf_execute(vf2_model2a *machine, vf2_i960_cpu *cpu)
         count = 2u;
         break;
     }
+    case UINT32_C(0x18b14):
+    case UINT32_C(0x14dac):
+        base = cpu->registers[23];
+        if (base != UINT32_C(0x510980) && base != UINT32_C(0x512980))
+            return VF2_ERROR_UNSUPPORTED;
+        status = cpu->ip == UINT32_C(0x18b14)
+            ? restore_fighter_position(machine, cpu, base, &count)
+            : clear_fighter_field_if_due(machine, cpu, base, &count);
+        break;
     case UINT32_C(0x43d4c):
         status = vf2_model2a_write_u32(machine, UINT32_C(0x504074), 0u);
         if (status == VF2_OK)
