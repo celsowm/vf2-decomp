@@ -87,7 +87,8 @@ static void run_case(vf2_model2a *a, vf2_model2a *b, int has_rom, uint32_t entry
 
 static void collision_case(vf2_model2a *a, vf2_model2a *b, int has_rom,
                            uint32_t defender, uint32_t attacker, uint32_t amount,
-                           uint16_t hp, uint16_t gate)
+                           uint16_t hp, uint16_t gate, uint32_t entry,
+                           uint32_t mode, uint8_t fighter_type)
 {
     vf2_i960_cpu n, r;
     vf2_native_runtime_state state = {0};
@@ -95,13 +96,23 @@ static void collision_case(vf2_model2a *a, vf2_model2a *b, int has_rom,
     uint8_t g[2] = {(uint8_t)gate, (uint8_t)(gate >> 8u)}, h[2];
     unsigned i;
     const int enabled = gate != 0u && gate < 0x8000u;
-    const uint32_t remaining = enabled ? (hp > amount ? hp - amount : 0u) : hp;
-    const unsigned count = enabled ? 12u + (hp <= amount ? 28u : 24u) : 4u;
+    const int32_t signed_hp = (int32_t)hp - (hp >= 0x8000u ? 65536 : 0);
+    const uint32_t remaining = enabled ? (signed_hp > (int32_t)amount ? (uint32_t)signed_hp - amount : 0u) : hp;
+    const uint32_t scaled = ((amount >> 1u) - 7u) * 2u;
+    const uint16_t expected_halfword = (uint16_t)((mode & 0x100000u) != 0u ? scaled << 1u : scaled);
+    const unsigned count = (enabled ? 12u + (remaining == 0u ? 28u : 24u) + (amount > 40u ? 5u : 0u) : 4u) +
+        (entry == 0x22dacu ? ((mode & 0x100000u) != 0u ? 9u : 8u) : 0u);
     seed(a, 0x12u, hp, defender, attacker);
     seed(b, 0x12u, hp, defender, attacker);
     CHECK(vf2_model2a_write(a, 0x500028u, g, 2u) == VF2_OK);
     CHECK(vf2_model2a_write(b, 0x500028u, g, 2u) == VF2_OK);
-    setup(&n, 0x23070u, 0x1234u, attacker, defender);
+    CHECK(vf2_model2a_write_u32(a, 0x500068u, mode) == VF2_OK);
+    CHECK(vf2_model2a_write_u32(b, 0x500068u, mode) == VF2_OK);
+    CHECK(vf2_model2a_write(a, defender + 0x1b1u, &fighter_type, 1u) == VF2_OK);
+    CHECK(vf2_model2a_write(b, defender + 0x1b1u, &fighter_type, 1u) == VF2_OK);
+    CHECK(vf2_model2a_write_u32(a, defender + 0x5dcu, 0xdeadbeefu) == VF2_OK);
+    CHECK(vf2_model2a_write_u32(b, defender + 0x5dcu, 0xdeadbeefu) == VF2_OK);
+    setup(&n, entry, 0x1234u, attacker, defender);
     n.registers[11] = amount;
     r = n;
     CHECK(vf2_native_runtime_step(a, &n, &state, &report) == VF2_OK);
@@ -114,6 +125,11 @@ static void collision_case(vf2_model2a *a, vf2_model2a *b, int has_rom,
     CHECK(n.interpreted_instructions == 0u && n.lifted_instructions == 0u);
     CHECK(vf2_model2a_read(a, defender + 0x1acu, h, 2u) == VF2_OK);
     CHECK(((uint32_t)h[0] | ((uint32_t)h[1] << 8u)) == remaining);
+    {
+        uint32_t word;
+        CHECK(vf2_model2a_read_u32(a, defender + 0x5dcu, &word) == VF2_OK);
+        CHECK(word == (entry == 0x22dacu ? ((uint32_t)expected_halfword << 16u) | 0xbeefu : 0xdeadbeefu));
+    }
     if (has_rom) {
         vf2_i960_snapshot_diff diff = {0};
         for (i = 0u; i < count; ++i) CHECK(vf2_i960_step(&r, b, NULL) == VF2_OK);
@@ -154,7 +170,17 @@ int main(int argc, char **argv)
                 for (k = 0u; k < 8u; ++k)
                     for (gate = 0u; gate < 5u; ++gate)
                         collision_case(&a, &b, rom != NULL, i ? 0x512980u : 0x510980u,
-                                       i ? 0x510980u : 0x512980u, j, hps[k], gates[gate]);
+                                       i ? 0x510980u : 0x512980u, j, hps[k], gates[gate], 0x23070u, 0u, 0u);
+        for (i = 0u; i < 2u; ++i)
+            for (j = 0u; j <= 40u; ++j)
+                for (k = 0u; k < 8u; ++k)
+                    for (gate = 0u; gate < 5u; ++gate) {
+                        unsigned mode;
+                        for (mode = 0u; mode < 2u; ++mode)
+                            collision_case(&a, &b, rom != NULL, i ? 0x512980u : 0x510980u,
+                                           i ? 0x510980u : 0x512980u, j, hps[k], gates[gate],
+                                           0x22dacu, 0x80000001u | (mode << 20u), 0u);
+                    }
     }
     {
         vf2_i960_cpu n, r;
@@ -175,6 +201,21 @@ int main(int argc, char **argv)
         CHECK(n.executed_instructions == 0u && n.procedure_calls == r.procedure_calls);
         CHECK(state.blocks_executed == 0u && state.recovered_instruction_count == 0u);
         CHECK(vf2_i960_compare_live_state(&r, &b, &n, &a, &diff) == VF2_OK && diff.equal);
+        {
+            const uint8_t gate[] = {1u, 0u};
+            CHECK(vf2_model2a_write(&a, 0x500028u, gate, sizeof(gate)) == VF2_OK);
+            CHECK(vf2_model2a_write(&b, 0x500028u, gate, sizeof(gate)) == VF2_OK);
+            setup(&n, 0x22dacu, 0u, 0x512980u, 0x510980u);
+            n.registers[11] = 41u;
+            r = n;
+            CHECK(vf2_native_runtime_step(&a, &n, &state, NULL) == VF2_ERROR_UNSUPPORTED);
+            CHECK(state.blocks_executed == 0u && state.recovered_instruction_count == 0u);
+            CHECK(vf2_i960_compare_live_state(&r, &b, &n, &a, &diff) == VF2_OK && diff.equal);
+            setup(&n, 0x22dacu, 0u, 0x512980u, 0u);
+            r = n;
+            CHECK(vf2_native_runtime_step(&a, &n, &state, NULL) == VF2_ERROR_UNSUPPORTED);
+            CHECK(vf2_i960_compare_live_state(&r, &b, &n, &a, &diff) == VF2_OK && diff.equal);
+        }
     }
     if (rom != NULL) {
         const uint32_t high[] = {41u, 42u, 100u, 255u, 32768u, 65535u};
@@ -192,6 +233,19 @@ int main(int argc, char **argv)
                         run_case(&a, &b, 1, DAMAGE, i ? 0x512980u : 0x510980u,
                                  i ? 0x510980u : 0x512980u, high[j],
                                  (uint8_t)(j*7u + k), hps[k], (uint8_t)type);
+        for (i = 0u; i < 2u; ++i)
+            for (type = 0u; type < 11u; ++type)
+                for (j = 0u; j < sizeof(high)/sizeof(high[0]); ++j)
+                    for (k = 0u; k < sizeof(hps)/sizeof(hps[0]); ++k) {
+                        unsigned mode;
+                        collision_case(&a, &b, 1, i ? 0x512980u : 0x510980u,
+                                       i ? 0x510980u : 0x512980u, high[j], hps[k], 1u,
+                                       0x23070u, 0u, (uint8_t)type);
+                        for (mode = 0u; mode < 2u; ++mode)
+                            collision_case(&a, &b, 1, i ? 0x512980u : 0x510980u,
+                                           i ? 0x510980u : 0x512980u, high[j], hps[k], 1u,
+                                           0x22dacu, mode << 20u, (uint8_t)type);
+                    }
         /* Reject foreign columns, nonzero commands and out-of-range damage
          * before touching health, tally, frames or counters. The nonzero
          * cell is a temporary synthetic mutation of the in-memory image. */
@@ -220,6 +274,17 @@ int main(int argc, char **argv)
                 CHECK(n.executed_instructions == 0u && n.procedure_calls == r.procedure_calls);
                 CHECK(state.blocks_executed == 0u && state.recovered_instruction_count == 0u);
                 CHECK(vf2_i960_compare_live_state(&r, &b, &n, &a, &diff) == VF2_OK && diff.equal);
+                {
+                    const uint8_t gate[] = {1u, 0u};
+                    CHECK(vf2_model2a_write(&a, 0x500028u, gate, sizeof(gate)) == VF2_OK);
+                    CHECK(vf2_model2a_write(&b, 0x500028u, gate, sizeof(gate)) == VF2_OK);
+                    setup(&n, 0x22dacu, 0u, 0x512980u, 0x510980u);
+                    n.registers[11] = rejection == 2u ? 65536u : 41u;
+                    r = n;
+                    CHECK(vf2_native_runtime_step(&a, &n, &state, NULL) == VF2_ERROR_UNSUPPORTED);
+                    CHECK(state.blocks_executed == 0u && state.recovered_instruction_count == 0u);
+                    CHECK(vf2_i960_compare_live_state(&r, &b, &n, &a, &diff) == VF2_OK && diff.equal);
+                }
                 data[offset] = saved;
             }
         }
@@ -230,6 +295,6 @@ done:
     free(rom);
     free(data);
     if (failures) return EXIT_FAILURE;
-    puts(argc == 2 ? "damage and collision: 8450 cases passed" : "damage and collision: 6998 cases passed (no ROM)");
+    puts(argc == 2 ? "damage and collision: 19366 cases passed" : "damage and collision: 13558 cases passed (no ROM)");
     return EXIT_SUCCESS;
 }

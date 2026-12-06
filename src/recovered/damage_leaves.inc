@@ -96,24 +96,33 @@ static vf2_status apply_damage_zero_selection(vf2_model2a *machine, vf2_i960_cpu
     return status;
 }
 
-/* Collision tail: signed global gate, swap roles for the damage call,
- * restore the original roles and return from the enclosing procedure. */
-static vf2_status collision_damage_tail(vf2_model2a *machine, vf2_i960_cpu *cpu,
-                                       uint64_t *count)
+/* Admit the entire continuation before the prefix writes its halfword. */
+static vf2_status collision_gate_preflight(vf2_model2a *machine,
+                                           const vf2_i960_cpu *cpu,
+                                           uint32_t *raw)
 {
     uint8_t gate[2];
-    uint32_t raw, first = cpu->registers[23], second = cpu->registers[24];
-    uint64_t damage_count;
     vf2_status status = vf2_model2a_read(machine, 0x500028u, gate, sizeof(gate));
     if (status != VF2_OK) return status;
-    raw = (uint32_t)gate[0] | ((uint32_t)gate[1] << 8u);
-    if (raw != 0u && raw < 0x8000u) {
+    *raw = (uint32_t)gate[0] | ((uint32_t)gate[1] << 8u);
+    if (*raw != 0u && *raw < 0x8000u) {
         if (cpu->local_frame_depth >= VF2_I960_MAX_LOCAL_FRAMES - 1u)
             return VF2_ERROR_UNSUPPORTED;
-        status = damage_preflight(machine, second, first, cpu->registers[11],
-                                  cpu->local_frame_depth + 1u);
-        if (status != VF2_OK) return status;
+        return damage_preflight(machine, cpu->registers[24], cpu->registers[23],
+                                cpu->registers[11], cpu->local_frame_depth + 1u);
     }
+    return VF2_OK;
+}
+
+/* Collision tail: signed global gate, swap roles for the damage call,
+ * restore the original roles and return from the enclosing procedure. */
+static vf2_status collision_damage_tail_admitted(vf2_model2a *machine,
+                                                vf2_i960_cpu *cpu,
+                                                uint32_t raw, uint64_t *count)
+{
+    const uint32_t first = cpu->registers[23], second = cpu->registers[24];
+    uint64_t damage_count;
+    vf2_status status;
     cpu->compare_result = raw == 0u ? VF2_I960_COMPARE_EQUAL :
         raw >= 0x8000u ? VF2_I960_COMPARE_GREATER : VF2_I960_COMPARE_LESS;
     cpu->arithmetic_control = (cpu->arithmetic_control & ~UINT32_C(7)) |
@@ -135,4 +144,43 @@ static vf2_status collision_damage_tail(vf2_model2a *machine, vf2_i960_cpu *cpu,
     cpu->registers[24] = second;
     *count = 12u + damage_count;
     return VF2_OK;
+}
+
+static vf2_status collision_damage_tail(vf2_model2a *machine, vf2_i960_cpu *cpu,
+                                       uint64_t *count)
+{
+    uint32_t raw;
+    vf2_status status = collision_gate_preflight(machine, cpu, &raw);
+    if (status != VF2_OK) return status;
+    return collision_damage_tail_admitted(machine, cpu, raw, count);
+}
+
+/* 0x22dac..0x22dd0: store a scaled signed halfword, then join 0x23070.
+ * The original unsigned arithmetic wraps before the low-halfword store. */
+static vf2_status collision_scaled_damage_tail(vf2_model2a *machine,
+                                              vf2_i960_cpu *cpu,
+                                              uint64_t *count)
+{
+    const uint32_t defender = cpu->registers[24];
+    const uint32_t scaled = ((cpu->registers[11] >> 1u) - 7u) * 2u;
+    uint32_t raw, mode, value;
+    uint8_t bytes[2];
+    vf2_status status;
+    if (defender != 0x510980u && defender != 0x512980u)
+        return VF2_ERROR_UNSUPPORTED;
+    status = collision_gate_preflight(machine, cpu, &raw);
+    if (status != VF2_OK) return status;
+    status = vf2_model2a_read_u32(machine, 0x500068u, &mode);
+    if (status != VF2_OK) return status;
+    value = (mode & 0x100000u) != 0u ? scaled << 1u : scaled;
+    bytes[0] = (uint8_t)value;
+    bytes[1] = (uint8_t)(value >> 8u);
+    status = vf2_model2a_write(machine, defender + 0x5deu, bytes, sizeof(bytes));
+    if (status != VF2_OK) return status;
+    cpu->registers[3] = scaled;
+    cpu->registers[14] = value;
+    cpu->registers[15] = mode;
+    status = collision_damage_tail_admitted(machine, cpu, raw, count);
+    if (status == VF2_OK) *count += (mode & 0x100000u) != 0u ? 9u : 8u;
+    return status;
 }
