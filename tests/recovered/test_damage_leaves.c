@@ -85,6 +85,45 @@ static void run_case(vf2_model2a *a, vf2_model2a *b, int has_rom, uint32_t entry
     }
 }
 
+static void collision_case(vf2_model2a *a, vf2_model2a *b, int has_rom,
+                           uint32_t defender, uint32_t attacker, uint32_t amount,
+                           uint16_t hp, uint16_t gate)
+{
+    vf2_i960_cpu n, r;
+    vf2_native_runtime_state state = {0};
+    vf2_native_runtime_step_report report = {0};
+    uint8_t g[2] = {(uint8_t)gate, (uint8_t)(gate >> 8u)}, h[2];
+    unsigned i;
+    const int enabled = gate != 0u && gate < 0x8000u;
+    const uint32_t remaining = enabled ? (hp > amount ? hp - amount : 0u) : hp;
+    const unsigned count = enabled ? 12u + (hp <= amount ? 28u : 24u) : 4u;
+    seed(a, 0x12u, hp, defender, attacker);
+    seed(b, 0x12u, hp, defender, attacker);
+    CHECK(vf2_model2a_write(a, 0x500028u, g, 2u) == VF2_OK);
+    CHECK(vf2_model2a_write(b, 0x500028u, g, 2u) == VF2_OK);
+    setup(&n, 0x23070u, 0x1234u, attacker, defender);
+    n.registers[11] = amount;
+    r = n;
+    CHECK(vf2_native_runtime_step(a, &n, &state, &report) == VF2_OK);
+    CHECK(n.ip == LINK && n.executed_instructions == count);
+    CHECK(n.registers[23] == attacker && n.registers[24] == defender);
+    CHECK(n.registers[16] == (enabled ? amount : 0x1234u));
+    CHECK(state.recovered_procedure_calls == (enabled ? 2u : 0u));
+    CHECK(state.recovered_procedure_returns == (enabled ? 3u : 1u));
+    CHECK(state.recovered_instruction_count == count);
+    CHECK(n.interpreted_instructions == 0u && n.lifted_instructions == 0u);
+    CHECK(vf2_model2a_read(a, defender + 0x1acu, h, 2u) == VF2_OK);
+    CHECK(((uint32_t)h[0] | ((uint32_t)h[1] << 8u)) == remaining);
+    if (has_rom) {
+        vf2_i960_snapshot_diff diff = {0};
+        for (i = 0u; i < count; ++i) CHECK(vf2_i960_step(&r, b, NULL) == VF2_OK);
+        CHECK(r.ip == LINK && r.executed_instructions == count);
+        CHECK(vf2_i960_compare_live_state(&r, b, &n, a, &diff) == VF2_OK);
+        if (!diff.equal) fprintf(stderr, "collision gate=%x diff=%s offset=%zu refip=%x r14=%x refcount=%llu ncount=%llu\n", (unsigned)gate, diff.component, diff.first_offset, (unsigned)r.ip, (unsigned)r.registers[14], (unsigned long long)r.executed_instructions, (unsigned long long)n.executed_instructions);
+        CHECK(diff.equal);
+    }
+}
+
 int main(int argc, char **argv)
 {
     vf2_model2a a = {0}, b = {0};
@@ -107,6 +146,16 @@ int main(int argc, char **argv)
         for (j = 0u; j <= 40u; ++j)
             for (k = 0u; k < sizeof(hps)/sizeof(hps[0]); ++k)
                 run_case(&a, &b, rom != NULL, DAMAGE, i ? 0x512980u : 0x510980u, i ? 0x510980u : 0x512980u, j, (uint8_t)(j*7u + k), hps[k], 0u);
+    {
+        const uint16_t gates[] = {0u, 1u, 32767u, 32768u, 65535u};
+        unsigned gate;
+        for (i = 0u; i < 2u; ++i)
+            for (j = 0u; j <= 40u; ++j)
+                for (k = 0u; k < 8u; ++k)
+                    for (gate = 0u; gate < 5u; ++gate)
+                        collision_case(&a, &b, rom != NULL, i ? 0x512980u : 0x510980u,
+                                       i ? 0x510980u : 0x512980u, j, hps[k], gates[gate]);
+    }
     {
         vf2_i960_cpu n, r;
         vf2_native_runtime_state state = {0};
@@ -181,6 +230,6 @@ done:
     free(rom);
     free(data);
     if (failures) return EXIT_FAILURE;
-    puts(argc == 2 ? "damage leaves: 5170 cases passed" : "damage leaves: 3718 cases passed (no ROM)");
+    puts(argc == 2 ? "damage and collision: 8450 cases passed" : "damage and collision: 6998 cases passed (no ROM)");
     return EXIT_SUCCESS;
 }

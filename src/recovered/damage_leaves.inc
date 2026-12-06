@@ -20,19 +20,14 @@ static vf2_status damage_tally(vf2_model2a *machine, vf2_i960_cpu *cpu,
     return status;
 }
 
-static vf2_status apply_damage_zero_selection(vf2_model2a *machine, vf2_i960_cpu *cpu,
-                                        uint64_t *count)
+static vf2_status damage_preflight(vf2_model2a *machine, uint32_t defender,
+                                  uint32_t attacker, uint32_t amount, uint32_t depth)
 {
-    const uint32_t defender = cpu->registers[23], attacker = cpu->registers[24];
-    const uint32_t amount = cpu->registers[16];
-    uint8_t bytes[2];
-    uint32_t base, flags, hp_word, remaining, row, command;
+    uint32_t base, row, command;
     uint8_t fighter_type;
-    int32_t hp;
-    uint64_t tally_count;
     vf2_status status;
     /* The subtraction is signed; restrict damage to a proven 16-bit input. */
-    if (amount > UINT16_MAX || cpu->local_frame_depth >= VF2_I960_MAX_LOCAL_FRAMES ||
+    if (amount > UINT16_MAX || depth >= VF2_I960_MAX_LOCAL_FRAMES ||
         !((defender == 0x510980u && attacker == 0x512980u) ||
           (defender == 0x512980u && attacker == 0x510980u)))
         return VF2_ERROR_UNSUPPORTED;
@@ -55,6 +50,21 @@ static vf2_status apply_damage_zero_selection(vf2_model2a *machine, vf2_i960_cpu
         if (status != VF2_OK) return status;
         if (command != 0u) return VF2_ERROR_UNSUPPORTED;
     }
+    return VF2_OK;
+}
+
+static vf2_status apply_damage_zero_selection(vf2_model2a *machine, vf2_i960_cpu *cpu,
+                                        uint64_t *count)
+{
+    const uint32_t defender = cpu->registers[23], attacker = cpu->registers[24];
+    const uint32_t amount = cpu->registers[16];
+    uint8_t bytes[2];
+    uint32_t flags, hp_word, remaining;
+    int32_t hp;
+    uint64_t tally_count;
+    vf2_status status;
+    status = damage_preflight(machine, defender, attacker, amount, cpu->local_frame_depth);
+    if (status != VF2_OK) return status;
     status = vf2_i960_cpu_enter_procedure(cpu, 0x18ac8u, 0x18a58u);
     if (status != VF2_OK) return status;
     status = damage_tally(machine, cpu, &tally_count);
@@ -84,4 +94,45 @@ static vf2_status apply_damage_zero_selection(vf2_model2a *machine, vf2_i960_cpu
     cpu->compare_result = amount >= 40u ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_GREATER;
     cpu->arithmetic_control = (cpu->arithmetic_control & ~UINT32_C(7)) | (amount >= 40u ? 2u : 1u);
     return status;
+}
+
+/* Collision tail: signed global gate, swap roles for the damage call,
+ * restore the original roles and return from the enclosing procedure. */
+static vf2_status collision_damage_tail(vf2_model2a *machine, vf2_i960_cpu *cpu,
+                                       uint64_t *count)
+{
+    uint8_t gate[2];
+    uint32_t raw, first = cpu->registers[23], second = cpu->registers[24];
+    uint64_t damage_count;
+    vf2_status status = vf2_model2a_read(machine, 0x500028u, gate, sizeof(gate));
+    if (status != VF2_OK) return status;
+    raw = (uint32_t)gate[0] | ((uint32_t)gate[1] << 8u);
+    if (raw != 0u && raw < 0x8000u) {
+        if (cpu->local_frame_depth >= VF2_I960_MAX_LOCAL_FRAMES - 1u)
+            return VF2_ERROR_UNSUPPORTED;
+        status = damage_preflight(machine, second, first, cpu->registers[11],
+                                  cpu->local_frame_depth + 1u);
+        if (status != VF2_OK) return status;
+    }
+    cpu->compare_result = raw == 0u ? VF2_I960_COMPARE_EQUAL :
+        raw >= 0x8000u ? VF2_I960_COMPARE_GREATER : VF2_I960_COMPARE_LESS;
+    cpu->arithmetic_control = (cpu->arithmetic_control & ~UINT32_C(7)) |
+        (raw == 0u ? 2u : raw >= 0x8000u ? 1u : 4u);
+    *count = 4u;
+    if (raw == 0u || raw >= 0x8000u) return VF2_OK;
+    cpu->registers[14] = raw;
+    cpu->registers[15] = second;
+    cpu->registers[23] = second;
+    cpu->registers[24] = first;
+    cpu->registers[16] = cpu->registers[11];
+    status = vf2_i960_cpu_enter_procedure(cpu, 0x18a54u, 0x23090u);
+    if (status != VF2_OK) return status;
+    status = apply_damage_zero_selection(machine, cpu, &damage_count);
+    if (status == VF2_OK) status = vf2_i960_cpu_return_procedure(cpu, machine);
+    if (status != VF2_OK) return status;
+    cpu->registers[15] = first;
+    cpu->registers[23] = first;
+    cpu->registers[24] = second;
+    *count = 12u + damage_count;
+    return VF2_OK;
 }

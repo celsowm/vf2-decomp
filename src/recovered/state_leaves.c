@@ -33,6 +33,9 @@ vf2_status vf2_state_leaf_execute(vf2_model2a *machine, vf2_i960_cpu *cpu)
             ? restore_fighter_position(machine, cpu, base, &count)
             : clear_fighter_field_if_due(machine, cpu, base, &count);
         break;
+    case UINT32_C(0x23070):
+        status = collision_damage_tail(machine, cpu, &count);
+        break;
     case UINT32_C(0x18ac8):
         status = damage_tally(machine, cpu, &count);
         break;
