@@ -116,6 +116,7 @@ add_library(vf2_core STATIC
     src/recovered/boot/boot_stage1.c
     src/recovered/boot/boot_stage2.c
     src/recovered/boot/memory_init.c
+    src/recovered/event_ring.c
     src/recovered/task_registry.c
     src/recovered/runtime_interrupts.c
     src/recovered/scheduler.c
@@ -820,6 +821,15 @@ if(VF2_BUILD_TESTS)
     target_link_libraries(vf2_pol_test_path_a_tests PRIVATE vf2_core)
     vf2_set_project_warnings(vf2_pol_test_path_a_tests)
     add_test(NAME vf2_pol_test_path_a COMMAND vf2_pol_test_path_a_tests)
+
+    add_executable(vf2_event_ring_tests tests/recovered/test_event_ring.c)
+    target_link_libraries(vf2_event_ring_tests PRIVATE vf2_core)
+    vf2_set_project_warnings(vf2_event_ring_tests)
+    add_test(NAME vf2_event_ring_unit COMMAND vf2_event_ring_tests)
+    if(EXISTS "${VF2_ROM_DIR}")
+        add_test(NAME vf2_event_ring_differential
+                 COMMAND vf2_event_ring_tests "${VF2_ROM_DIR}")
+    endif()
 
     add_executable(vf2_coli_225cc_live_tests tests/recovered/test_coli_225cc_live.c)
     target_link_libraries(vf2_coli_225cc_live_tests PRIVATE vf2_core)
