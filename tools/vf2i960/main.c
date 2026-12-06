@@ -364,8 +364,60 @@ static int command_native_nth_dispatch(
     return result;
 }
 
+/* Analysis-only decoder metadata; no ROM words or disassembly exported. */
+static int command_decode_flow(const char *rom_directory, const char *output)
+{
+    uint8_t *image = NULL;
+    size_t image_size = 0u;
+    vf2_i960_boot_vectors vectors;
+    FILE *file = NULL;
+    uint32_t pc = 0u;
+    int failed = 0;
+    vf2_status status = load_maincpu(rom_directory, &image, &image_size, &vectors);
+    if (status != VF2_OK || image_size < 0x80000u) {
+        fprintf(stderr, "Could not load VF2 program for flow analysis.\n");
+        free(image);
+        return EXIT_FAILURE;
+    }
+    file = fopen(output, "wb");
+    if (file == NULL) {
+        free(image);
+        return EXIT_FAILURE;
+    }
+    fputs("pc,size,flow,fallthrough,indirect,target\n", file);
+    for (pc = 0u; pc < 0x80000u; pc += 4u) {
+        vf2_i960_instruction insn;
+        if (vf2_i960_decode(image, 0x80000u, pc, &insn) != VF2_OK ||
+            !insn.valid) {
+            continue;
+        }
+        fprintf(file, "0x%08x,%u,%s,%u,%u,",
+                (unsigned)pc, (unsigned)insn.size,
+                vf2_i960_flow_name(insn.flow),
+                insn.has_fallthrough ? 1u : 0u, insn.indirect ? 1u : 0u);
+        if (insn.has_target) {
+            fprintf(file, "0x%08x", (unsigned)insn.target);
+        }
+        fputc('\n', file);
+    }
+    failed = ferror(file);
+    if (fclose(file) != 0) {
+        failed = 1;
+    }
+    free(image);
+    return failed ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && strcmp(argv[1], "decode-flow") == 0) {
+        if (argc != 4) {
+            fprintf(stderr, "Usage: %s decode-flow <rom-directory> <output.csv>\n", argv[0]);
+            return EXIT_FAILURE;
+        }
+        return command_decode_flow(argv[2], argv[3]);
+    }
+
     if (argc >= 2 && strcmp(argv[1], "native-nth-dispatch") == 0) {
         uint32_t dispatch_count = 0u;
 
