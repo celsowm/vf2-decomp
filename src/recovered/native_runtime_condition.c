@@ -699,9 +699,11 @@ vf2_status vf2_native_runtime_step(
     }
     if (entry == UINT32_C(0x54c3c) || entry == UINT32_C(0x54c44) ||
         entry == UINT32_C(0x43d4c) || entry == UINT32_C(0x18b14) ||
-        entry == UINT32_C(0x14dac)) {
+        entry == UINT32_C(0x14dac) || entry == UINT32_C(0x18ac8) ||
+        entry == UINT32_C(0x18a54)) {
         const uint64_t start_instructions = cpu->executed_instructions;
         const uint64_t start_returns = cpu->procedure_returns;
+        const uint64_t start_calls = cpu->procedure_calls;
         uint64_t instructions;
         uint64_t returns;
         status = vf2_state_leaf_execute(machine, cpu);
@@ -713,6 +715,7 @@ vf2_status vf2_native_runtime_step(
         ++state->blocks_executed;
         state->recovered_instruction_count += instructions;
         state->recovered_procedure_returns += returns;
+        state->recovered_procedure_calls += cpu->procedure_calls - start_calls;
         if (report != NULL) {
             memset(report, 0, sizeof(*report));
             report->kind = VF2_NATIVE_RUNTIME_STEP_STATE_LEAF;
@@ -720,6 +723,7 @@ vf2_status vf2_native_runtime_step(
             report->exit_address = cpu->ip;
             report->recovered_instruction_count = instructions;
             report->recovered_procedure_returns = returns;
+            report->recovered_procedure_calls = cpu->procedure_calls - start_calls;
         }
         return VF2_OK;
     }

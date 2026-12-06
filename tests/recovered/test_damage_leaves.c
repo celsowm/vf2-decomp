@@ -1,0 +1,135 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "vf2/native_runtime.h"
+#include "vf2/i960/snapshot.h"
+#include "vf2/rom.h"
+
+#define LINK UINT32_C(0x1000)
+#define TALLY UINT32_C(0x18ac8)
+#define DAMAGE UINT32_C(0x18a54)
+static int failures;
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); ++failures; } } while (0)
+
+static void setup(vf2_i960_cpu *cpu, uint32_t entry, uint32_t amount, uint32_t defender, uint32_t attacker)
+{
+    vf2_i960_cpu_reset(cpu, 0u, 0u, entry);
+    cpu->registers[1] = 0x5ff780u;
+    cpu->registers[31] = 0x5ff740u;
+    cpu->registers[16] = amount;
+    cpu->registers[23] = defender;
+    cpu->registers[24] = attacker;
+    cpu->compare_result = VF2_I960_COMPARE_LESS;
+    cpu->arithmetic_control = 0x104u;
+    CHECK(vf2_i960_cpu_enter_procedure(cpu, entry, LINK) == VF2_OK);
+}
+
+static void seed(vf2_model2a *m, uint8_t tally, uint16_t hp, uint32_t defender, uint32_t attacker)
+{
+    uint8_t h[2] = {(uint8_t)hp, (uint8_t)(hp >> 8u)};
+    CHECK(vf2_model2a_write_u32(m, 0x50016cu, 0x599000u) == VF2_OK);
+    CHECK(vf2_model2a_write(m, 0x59c001u, &tally, 1u) == VF2_OK);
+    CHECK(vf2_model2a_write(m, 0x1d03001u, &tally, 1u) == VF2_OK);
+    CHECK(vf2_model2a_write(m, defender + 0x1acu, h, 2u) == VF2_OK);
+    CHECK(vf2_model2a_write_u32(m, defender, 0x12340005u) == VF2_OK);
+    CHECK(vf2_model2a_write_u32(m, attacker + 0x1e20u, 0xabcdffffu) == VF2_OK);
+}
+
+static void run_case(vf2_model2a *a, vf2_model2a *b, int has_rom, uint32_t entry,
+                     uint32_t defender, uint32_t attacker, uint32_t amount,
+                     uint8_t tally, uint16_t hp)
+{
+    vf2_i960_cpu n, r;
+    vf2_native_runtime_state state = {0};
+    vf2_native_runtime_step_report report = {0};
+    uint8_t actual, bytes[2];
+    uint32_t word;
+    const int32_t signed_hp = (int32_t)hp - (hp >= 0x8000u ? 65536 : 0);
+    const int32_t remaining = entry == DAMAGE ? signed_hp - (int32_t)amount : 0;
+    const unsigned count = entry == TALLY ? 15u : remaining <= 0 ? 28u : 24u;
+    const unsigned calls = entry == TALLY ? 0u : 1u;
+    const uint8_t next = (uint8_t)((tally & 0xf0u) + ((amount / 10u) * 16u) +
+                                  ((tally + amount % 10u) & 15u));
+    unsigned i;
+    seed(a, tally, hp, defender, attacker);
+    seed(b, tally, hp, defender, attacker);
+    setup(&n, entry, amount, defender, attacker);
+    r = n;
+    CHECK(vf2_native_runtime_initialize(&state, 4u) == VF2_OK);
+    CHECK(vf2_native_runtime_step(a, &n, &state, &report) == VF2_OK);
+    CHECK(n.ip == LINK && n.executed_instructions == count && n.local_frame_depth == 0u);
+    CHECK(n.procedure_calls == calls + 1u && n.procedure_returns == calls + 1u);
+    CHECK(n.maximum_local_frame_depth == calls + 1u);
+    CHECK(n.interpreted_instructions == 0u && n.lifted_instructions == 0u);
+    CHECK(state.blocks_executed == 1u && state.task_bodies_executed == 0u);
+    CHECK(state.recovered_instruction_count == count && state.recovered_procedure_calls == calls && state.recovered_procedure_returns == calls + 1u);
+    CHECK(report.kind == VF2_NATIVE_RUNTIME_STEP_STATE_LEAF && report.recovered_instruction_count == count && report.recovered_procedure_calls == calls && report.recovered_procedure_returns == calls + 1u);
+    CHECK(vf2_model2a_read(a, 0x59c001u, &actual, 1u) == VF2_OK && actual == next);
+    CHECK(vf2_model2a_read(a, 0x1d03001u, &actual, 1u) == VF2_OK && actual == next);
+    if (entry == DAMAGE) {
+        CHECK(vf2_model2a_read(a, defender + 0x1acu, bytes, 2u) == VF2_OK);
+        CHECK(((uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8u)) == (remaining <= 0 ? 0u : (uint32_t)remaining));
+        CHECK(vf2_model2a_read_u32(a, defender, &word) == VF2_OK && word == (remaining <= 0 ? 0x12340025u : 0x12340005u));
+        CHECK(vf2_model2a_read_u32(a, attacker + 0x1e20u, &word) == VF2_OK && word == (0xabcd0000u | amount));
+    }
+    if (has_rom) {
+        vf2_i960_snapshot_diff diff = {0};
+        for (i = 0u; i < count; ++i) CHECK(vf2_i960_step(&r, b, NULL) == VF2_OK);
+        CHECK(r.ip == LINK && r.executed_instructions == n.executed_instructions);
+        CHECK(r.procedure_calls == n.procedure_calls && r.procedure_returns == n.procedure_returns && r.maximum_local_frame_depth == n.maximum_local_frame_depth);
+        CHECK(vf2_i960_compare_live_state(&r, b, &n, a, &diff) == VF2_OK);
+        if (!diff.equal) fprintf(stderr, "entry=%x damage=%u hp=%u diff=%s offset=%zu expected=%x actual=%x\n", (unsigned)entry, (unsigned)amount, (unsigned)hp, diff.component, diff.first_offset, (unsigned)diff.expected_value, (unsigned)diff.actual_value);
+        CHECK(diff.equal);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    vf2_model2a a = {0}, b = {0};
+    uint8_t *rom = NULL;
+    size_t size = 0u;
+    const uint32_t amounts[] = {0u, 1u, 9u, 10u, 15u, 39u, 40u, 41u, 255u, 65535u, 0xffffffffu};
+    const uint16_t hps[] = {0u, 1u, 9u, 10u, 39u, 40u, 41u, 100u, 32767u, 32768u, 65535u};
+    unsigned i, j, k;
+    if (argc > 2) return EXIT_FAILURE;
+    if (argc == 2 && vf2_romset_build_region(argv[1], VF2_REGION_MAINCPU, &rom, &size) != VF2_OK) return EXIT_FAILURE;
+    if (!vf2_model2a_initialize(&a) || !vf2_model2a_initialize(&b)) { ++failures; goto done; }
+    if (rom != NULL) {
+        CHECK(vf2_model2a_attach_main_rom(&a, rom, size) == VF2_OK);
+        CHECK(vf2_model2a_attach_main_rom(&b, rom, size) == VF2_OK);
+    }
+    for (i = 0u; i < 256u; ++i)
+        for (j = 0u; j < sizeof(amounts)/sizeof(amounts[0]); ++j)
+            run_case(&a, &b, rom != NULL, TALLY, 0x510980u, 0x512980u, amounts[j], (uint8_t)i, 0u);
+    for (i = 0u; i < 2u; ++i)
+        for (j = 0u; j <= 40u; ++j)
+            for (k = 0u; k < sizeof(hps)/sizeof(hps[0]); ++k)
+                run_case(&a, &b, rom != NULL, DAMAGE, i ? 0x512980u : 0x510980u, i ? 0x510980u : 0x512980u, j, (uint8_t)(j*7u + k), hps[k]);
+    {
+        vf2_i960_cpu n, r;
+        vf2_native_runtime_state state = {0};
+        vf2_i960_snapshot_diff diff = {0};
+        /* The unit fixtures do not run the reference machine. Reset both
+         * before the fail-closed full-state comparison. */
+        vf2_model2a_shutdown(&a);
+        vf2_model2a_shutdown(&b);
+        if (!vf2_model2a_initialize(&a) || !vf2_model2a_initialize(&b)) {
+            ++failures; goto done;
+        }
+        seed(&a, 0xffu, 100u, 0x510980u, 0x512980u);
+        seed(&b, 0xffu, 100u, 0x510980u, 0x512980u);
+        setup(&n, DAMAGE, 41u, 0x510980u, 0x512980u);
+        r = n;
+        CHECK(vf2_native_runtime_step(&a, &n, &state, NULL) == VF2_ERROR_UNSUPPORTED);
+        CHECK(n.executed_instructions == 0u && n.procedure_calls == r.procedure_calls);
+        CHECK(state.blocks_executed == 0u && state.recovered_instruction_count == 0u);
+        CHECK(vf2_i960_compare_live_state(&r, &b, &n, &a, &diff) == VF2_OK && diff.equal);
+    }
+done:
+    vf2_model2a_shutdown(&a);
+    vf2_model2a_shutdown(&b);
+    free(rom);
+    if (failures) return EXIT_FAILURE;
+    puts("damage leaves: 3718 cases passed");
+    return EXIT_SUCCESS;
+}
