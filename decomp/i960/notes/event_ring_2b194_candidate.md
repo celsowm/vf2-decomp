@@ -20,3 +20,14 @@ Run: ctest --test-dir build -C Debug -R vf2_event_ring --output-on-failure
 
 The original code is not distributed. Existing higher-level event recoveries
 are unchanged.
+
+## Native dispatcher admission
+
+Local GCC build using the user-supplied master archive and supported ROM:
+`ctest --test-dir build -R '^vf2_event_ring' --output-on-failure` passed both
+unit and ROM differential tests. All 4096 cases now enter through
+vf2_native_runtime_step, with four recovered instructions and one block
+per success. Invalid head is rejected without aggregate counter changes.
+The existing higher-level event recovery is unchanged. No additional static
+coverage credit is claimed here because the helper may overlap existing
+semantic recovery. Full-suite and live gameplay regressions remain pending.

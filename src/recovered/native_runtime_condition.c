@@ -1,3 +1,4 @@
+#include "vf2/recovered/event_ring.h"
 #define vf2_native_runtime_step vf2_native_runtime_step_condition_impl
 #include "native_runtime_condition_impl.c"
 #undef vf2_native_runtime_step
@@ -694,6 +695,24 @@ vf2_status vf2_native_runtime_step(
         return vf2_native_runtime_step_condition_impl(
             machine, cpu, state, report
         );
+    }
+    if (entry == UINT32_C(0x2b194)) {
+        status = vf2_event_ring_enqueue_2b194(machine, cpu);
+        if (status != VF2_OK) {
+            return status;
+        }
+        ++state->blocks_executed;
+        state->recovered_instruction_count += UINT64_C(4);
+        if (report != NULL) {
+            memset(report, 0, sizeof(*report));
+            report->kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+            report->task_kind = VF2_HYBRID_TASK_GAME_DISP;
+            report->entry_address = entry;
+            report->exit_address = cpu->ip;
+            report->current_registry_address = cpu->registers[29];
+            report->recovered_instruction_count = UINT64_C(4);
+        }
+        return VF2_OK;
     }
     if (entry == VF2_MAIN_FINAL_CLUSTER_ENTRY ||
         entry == VF2_FRAME_DISPATCH_TICK_ENTRY) {

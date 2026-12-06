@@ -4,6 +4,7 @@
 #include "vf2/recovered/event_ring.h"
 #include "vf2/i960/snapshot.h"
 #include "vf2/rom.h"
+#include "vf2/native_runtime.h"
 
 #define ENTRY UINT32_C(0x2b194)
 #define LINK UINT32_C(0x2ac6c)
@@ -42,6 +43,8 @@ static void run_cases(const uint8_t *rom, size_t rom_size)
             vf2_i960_cpu a, b;
             uint8_t before[18], actual[18], expected[18];
             uint32_t step;
+            vf2_native_runtime_state state = {0};
+            vf2_native_runtime_step_report report = {0};
             memset(before, 0x5a, sizeof(before));
             memcpy(expected, before, sizeof(expected));
             expected[head + 1u] = (uint8_t)value;
@@ -51,7 +54,13 @@ static void run_cases(const uint8_t *rom, size_t rom_size)
                                     before, sizeof(before)) == VF2_OK);
             CHECK(vf2_model2a_write(&reference, REGISTRY + 0x5bu,
                                     before, sizeof(before)) == VF2_OK);
-            CHECK(vf2_event_ring_enqueue_2b194(&native, &a) == VF2_OK);
+            CHECK(vf2_native_runtime_initialize(&state, 4u) == VF2_OK);
+            CHECK(vf2_native_runtime_step(&native, &a, &state, &report) == VF2_OK);
+            CHECK(state.blocks_executed == 1u && state.recovered_instruction_count == 4u);
+            CHECK(report.entry_address == ENTRY && report.exit_address == LINK);
+            CHECK(report.kind == VF2_NATIVE_RUNTIME_STEP_TASK &&
+                  report.task_kind == VF2_HYBRID_TASK_GAME_DISP &&
+                  report.recovered_instruction_count == 4u);
             CHECK(vf2_model2a_read(&native, REGISTRY + 0x5bu,
                                    actual, sizeof(actual)) == VF2_OK);
             CHECK(memcmp(actual, expected, sizeof(actual)) == 0);
@@ -89,7 +98,10 @@ static void run_cases(const uint8_t *rom, size_t rom_size)
     }
     {
         vf2_i960_cpu cpu;
+        vf2_native_runtime_state state = {0};
         setup(&cpu, 16u, 0u);
+        CHECK(vf2_native_runtime_step(&native, &cpu, &state, NULL) == VF2_ERROR_UNSUPPORTED);
+        CHECK(state.blocks_executed == 0u && state.recovered_instruction_count == 0u);
         CHECK(vf2_event_ring_enqueue_2b194(&native, &cpu) == VF2_ERROR_UNSUPPORTED);
         CHECK(cpu.ip == ENTRY && cpu.executed_instructions == 0u);
         setup(&cpu, 0u, 0u);
