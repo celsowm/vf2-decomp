@@ -1369,6 +1369,11 @@ if(VF2_BUILD_TESTS)
     # skipped with a clear message rather than failing the suite.
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME vf2_python_factory_external_map
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_SOURCE_DIR}/tools/python/test_external_map.py)
+        set_tests_properties(vf2_python_factory_external_map PROPERTIES TIMEOUT 30)
+
         add_test(
             NAME vf2_python_audio_sound_test_catalog
             COMMAND ${Python3_EXECUTABLE}
