@@ -63,6 +63,11 @@ def analyze(entries, hints, thunks, decoded, max_nodes=4096):
                 for dst in indirect.get(pc, ()):
                     destinations.add((dst, "hint-call" if flow == "call" else "hint-branch"))
                 boundaries.add((pc, "indirect-unproven"))
+            # A return target is an interprocedural observation, never an
+            # intraprocedural successor, even when it is in the external map.
+            if flow == "return":
+                for dst in indirect.get(pc, ()):
+                    edges.add((pc, dst, "hint-return"))
             # Thunks may return past inline data; do not guess their continuation.
             thunk_call = flow == "call" and any(dst in thunks for dst, _ in destinations)
             if flow == "call" and is_indirect:
@@ -87,12 +92,31 @@ def analyze(entries, hints, thunks, decoded, max_nodes=4096):
             "edges": [[address(src), address(dst), kind] for src, dst, kind in sorted(edges)],
             "boundaries": [[address(pc), kind] for pc, kind in sorted(boundaries)],
         })
+    # A leaf shortlist is a priority queue only, not evidence of equivalence.
+    leaf_candidates = []
+    for f in functions:
+        pcs = [int(pc, 16) for pc in f["nodes"]]
+        if (pcs and not f["boundaries"] and len(pcs) <= 64
+                and all(len(owners[pc]) == 1 for pc in pcs)
+                and all(decoded[pc][1] not in ("call", "fault")
+                        and not decoded[pc][3] for pc in pcs)
+                and any(decoded[pc][1] == "return" for pc in pcs)):
+            leaf_candidates.append({"entry": f["entry"], "instruction_count": len(pcs)})
+    leaf_candidates.sort(key=lambda f: (f["instruction_count"], f["entry"]))
     return {
-        "schema_version": 1, "recovery_credit": 0,
+        "schema_version": 2, "recovery_credit": 0,
+        "leaf_candidates": leaf_candidates,
+        "hint_source_classes": {
+            address(src): (decoded[src][1] if src in decoded else "undecodable")
+            for src in sorted(indirect)
+        },
         "summary": {"entries": len(entries),
                     "nonempty": sum(bool(f["instruction_count"]) for f in functions),
                     "shared_instruction_addresses": sum(len(v) > 1 for v in owners.values()),
                     "indirect_hint_edges": len(hints),
+                    "return_hint_edges": sum(src in decoded and decoded[src][1] == "return"
+                                             for src, _ in hints),
+                    "leaf_candidates": len(leaf_candidates),
                     "hint_sources_decoded_as_indirect": sum(
                         src in decoded and decoded[src][3] and
                         decoded[src][1] in ("call", "branch") for src in indirect)},

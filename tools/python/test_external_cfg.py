@@ -29,6 +29,17 @@ class CandidateCfgTests(unittest.TestCase):
         self.assertEqual(f["instruction_count"], 1)
         self.assertIn(["0x00000000", "thunk-return-unproven"], f["boundaries"])
 
+    def test_return_hints_do_not_expand_function(self):
+        decoded = {0: (4, "return", False, False, None),
+                   8: (4, "return", False, False, None)}
+        report = analyze({0}, {(0, 8)}, set(), decoded)
+        f = report["functions"][0]
+        self.assertEqual(f["nodes"], ["0x00000000"])
+        self.assertIn(["0x00000000", "0x00000008", "hint-return"], f["edges"])
+        self.assertEqual(report["summary"]["return_hint_edges"], 1)
+        self.assertEqual(report["leaf_candidates"], [{"entry": "0x00000000",
+                                                       "instruction_count": 1}])
+
     def test_budget_and_overlap(self):
         decoded = {0: (8, "branch", True, False, 4),
                    4: (4, "return", False, False, None),
