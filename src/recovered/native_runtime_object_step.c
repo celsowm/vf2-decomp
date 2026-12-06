@@ -80,5 +80,8 @@ const char *vf2_native_runtime_step_kind_name(
     if (kind == VF2_NATIVE_RUNTIME_STEP_OBJECT_SERVICE) {
         return "object-service";
     }
+    if (kind == VF2_NATIVE_RUNTIME_STEP_STATE_LEAF) {
+        return "state-leaf";
+    }
     return vf2_native_runtime_step_kind_name_base(kind);
 }

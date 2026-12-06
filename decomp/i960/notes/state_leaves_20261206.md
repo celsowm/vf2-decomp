@@ -26,3 +26,21 @@ These are isolated synthetic entry fixtures, not yet live gameplay
 witnesses. Native dispatcher admission and static recovery credit remain
 pending call-site/entry context checks and live regression. No ROM data
 or generated source is included.
+
+## Dispatcher admission
+
+The local ROM confirms these are indirect dispatch-table continuations:
+0x54c38 branches through r3 after reading the two object pointers and
+command byte; 0x43d44 branches through r8 after reading a command byte.
+They are not independent call entry points. The ordinary-frame and object
+base guards remain unchanged. The dispatcher reports a dedicated state-leaf
+step, counts one block and one procedure return, and does not count a
+scheduler task body. The existing 1280 differential fixtures now call the
+native dispatcher, assert its counters and report, and test rejection of
+invalid fighter pointers without advancing aggregate counters.
+
+Local strict GCC rebuild and targeted CTest run: 4/4 tests passed (0.39 s),
+including both state-leaf and 4096-case event-ring differential targets.
+These remain controlled entry fixtures, not proof of reachability in a live
+match. No additional static recovery credit is claimed; full-suite and
+live-match regression remain pending.

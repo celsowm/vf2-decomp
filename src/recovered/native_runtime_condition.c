@@ -1,4 +1,5 @@
 #include "vf2/recovered/event_ring.h"
+#include "vf2/recovered/state_leaves.h"
 #define vf2_native_runtime_step vf2_native_runtime_step_condition_impl
 #include "native_runtime_condition_impl.c"
 #undef vf2_native_runtime_step
@@ -695,6 +696,31 @@ vf2_status vf2_native_runtime_step(
         return vf2_native_runtime_step_condition_impl(
             machine, cpu, state, report
         );
+    }
+    if (entry == UINT32_C(0x54c3c) || entry == UINT32_C(0x54c44) ||
+        entry == UINT32_C(0x43d4c)) {
+        const uint64_t start_instructions = cpu->executed_instructions;
+        const uint64_t start_returns = cpu->procedure_returns;
+        uint64_t instructions;
+        uint64_t returns;
+        status = vf2_state_leaf_execute(machine, cpu);
+        if (status != VF2_OK) {
+            return status;
+        }
+        instructions = cpu->executed_instructions - start_instructions;
+        returns = cpu->procedure_returns - start_returns;
+        ++state->blocks_executed;
+        state->recovered_instruction_count += instructions;
+        state->recovered_procedure_returns += returns;
+        if (report != NULL) {
+            memset(report, 0, sizeof(*report));
+            report->kind = VF2_NATIVE_RUNTIME_STEP_STATE_LEAF;
+            report->entry_address = entry;
+            report->exit_address = cpu->ip;
+            report->recovered_instruction_count = instructions;
+            report->recovered_procedure_returns = returns;
+        }
+        return VF2_OK;
     }
     if (entry == UINT32_C(0x2b194)) {
         status = vf2_event_ring_enqueue_2b194(machine, cpu);

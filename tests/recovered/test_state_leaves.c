@@ -4,6 +4,7 @@
 #include "vf2/recovered/state_leaves.h"
 #include "vf2/i960/snapshot.h"
 #include "vf2/rom.h"
+#include "vf2/native_runtime.h"
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); ++failures; } } while (0)
@@ -28,6 +29,8 @@ static void exercise(vf2_model2a *native, vf2_model2a *reference, int has_rom,
                      uint32_t entry, uint32_t base, uint32_t value)
 {
     vf2_i960_cpu a, b;
+    vf2_native_runtime_state state = {0};
+    vf2_native_runtime_step_report report = {0};
     uint8_t seed[32], expected[32], actual[32];
     const int clear = entry == UINT32_C(0x43d4c);
     const uint32_t addr = clear ? UINT32_C(0x504060) : base + UINT32_C(0x1a0);
@@ -43,7 +46,16 @@ static void exercise(vf2_model2a *native, vf2_model2a *reference, int has_rom,
     b = a;
     CHECK(vf2_model2a_write(native, addr, seed, sizeof(seed)) == VF2_OK);
     CHECK(vf2_model2a_write(reference, addr, seed, sizeof(seed)) == VF2_OK);
-    CHECK(vf2_state_leaf_execute(native, &a) == VF2_OK);
+    CHECK(vf2_native_runtime_initialize(&state, 4u) == VF2_OK);
+    CHECK(vf2_native_runtime_step(native, &a, &state, &report) == VF2_OK);
+    CHECK(state.blocks_executed == 1u && state.task_bodies_executed == 0u);
+    CHECK(state.recovered_instruction_count == count &&
+          state.recovered_procedure_calls == 0u && state.recovered_procedure_returns == 1u);
+    CHECK(report.kind == VF2_NATIVE_RUNTIME_STEP_STATE_LEAF &&
+          report.entry_address == entry && report.exit_address == LINK);
+    CHECK(report.recovered_instruction_count == count &&
+          report.recovered_procedure_calls == 0u && report.recovered_procedure_returns == 1u);
+    CHECK(strcmp(vf2_native_runtime_step_kind_name(report.kind), "state-leaf") == 0);
     CHECK(a.ip == LINK && a.executed_instructions == count);
     CHECK(a.procedure_returns == 1u && a.local_frame_depth == 0u);
     CHECK(a.interpreted_instructions == 0u && a.lifted_instructions == 0u);
@@ -82,7 +94,12 @@ int main(int argc, char **argv)
         exercise(&native, &reference, rom != NULL, UINT32_C(0x43d4c), bases[0], k);
     {
         vf2_i960_cpu cpu;
+        vf2_native_runtime_state state = {0};
+        vf2_native_runtime_step_report report = {0};
         setup(&cpu, entries[0], 0u, 0u);
+        CHECK(vf2_native_runtime_step(&native, &cpu, &state, &report) == VF2_ERROR_UNSUPPORTED);
+        CHECK(state.blocks_executed == 0u && state.recovered_instruction_count == 0u &&
+              state.recovered_procedure_returns == 0u);
         CHECK(vf2_state_leaf_execute(&native, &cpu) == VF2_ERROR_UNSUPPORTED);
         CHECK(cpu.ip == entries[0] && cpu.executed_instructions == 0u);
         cpu.local_frame_depth = 0u;
