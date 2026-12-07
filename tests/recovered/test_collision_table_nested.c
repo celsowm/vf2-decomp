@@ -3,6 +3,7 @@
 #include "vf2/recovered/collision_table_leaf.h"
 #include "vf2/i960/snapshot.h"
 #include "vf2/rom.h"
+#include "vf2/native_runtime.h"
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d case %u: %s\n", __LINE__, cases, #x); goto done; } } while (0)
 
@@ -29,6 +30,8 @@ int main(int argc, char **argv)
                 for (k = 0; k < 3; ++k)
                     for (l = 0; l < 3; ++l) {
         vf2_i960_cpu n, r;
+        vf2_native_runtime_state state = {0};
+        vf2_native_runtime_step_report report = {0};
         vf2_i960_snapshot_diff d = {0};
         vf2_model2a *machines[] = {&a, &b};
         uint32_t first = side ? 0x512980u : 0x510980u;
@@ -48,7 +51,17 @@ int main(int argc, char **argv)
         n.arithmetic_control = 0x104u; n.compare_result = VF2_I960_COMPARE_LESS;
         CHECK(vf2_i960_cpu_enter_procedure(&n, 0x230d4u, 0x1000u) == VF2_OK);
         r = n;
-        CHECK(vf2_collision_argument5_nested(&a, &n) == VF2_OK);
+        CHECK(vf2_native_runtime_initialize(&state, 4u) == VF2_OK);
+        CHECK(vf2_native_runtime_step(&a, &n, &state, &report) == VF2_OK);
+        CHECK(state.blocks_executed == 1u && state.task_bodies_executed == 0u);
+        CHECK(state.recovered_instruction_count == n.executed_instructions);
+        CHECK(state.recovered_procedure_calls == 1u &&
+              state.recovered_procedure_returns == 2u);
+        CHECK(report.kind == VF2_NATIVE_RUNTIME_STEP_STATE_LEAF);
+        CHECK(report.entry_address == 0x230d4u && report.exit_address == 0x1000u);
+        CHECK(report.recovered_instruction_count == n.executed_instructions);
+        CHECK(report.recovered_procedure_calls == 1u &&
+              report.recovered_procedure_returns == 2u);
         for (step = 0; step < 40 && r.ip != 0x1000u; ++step)
             CHECK(vf2_i960_step(&r, &b, NULL) == VF2_OK);
         CHECK(r.ip == 0x1000u && n.ip == 0x1000u);
@@ -67,6 +80,7 @@ int main(int argc, char **argv)
     /* A foreign selector or shadow base must not create a child frame. */
     for (i = 0; i < 2; ++i) {
         vf2_i960_cpu n, r;
+        vf2_native_runtime_state state = {0};
         vf2_i960_snapshot_diff d = {0};
         uint8_t selector = i == 0u ? 30u : 0u;
         uint32_t shadow = i == 0u ? 0x599000u : 0u;
@@ -81,7 +95,12 @@ int main(int argc, char **argv)
         n.registers[23] = 0x510980u; n.registers[24] = 0x512980u; n.registers[16] = 5u;
         CHECK(vf2_i960_cpu_enter_procedure(&n, 0x230d4u, 0x1000u) == VF2_OK);
         r = n;
-        CHECK(vf2_collision_argument5_nested(&a, &n) == VF2_ERROR_UNSUPPORTED);
+        CHECK(vf2_native_runtime_initialize(&state, 4u) == VF2_OK);
+        CHECK(vf2_native_runtime_step(&a, &n, &state, NULL) == VF2_ERROR_UNSUPPORTED);
+        CHECK(state.blocks_executed == 0u && state.task_bodies_executed == 0u);
+        CHECK(state.recovered_instruction_count == 0u &&
+              state.recovered_procedure_calls == 0u &&
+              state.recovered_procedure_returns == 0u);
         CHECK(n.executed_instructions == 0u && n.procedure_calls == r.procedure_calls);
         CHECK(vf2_i960_compare_live_state(&r, &b, &n, &a, &d) == VF2_OK && d.equal);
     }
