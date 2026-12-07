@@ -28,7 +28,7 @@ vf2_status vf2_collision_table_leaf(vf2_model2a *m, vf2_i960_cpu *cpu)
     if (status != VF2_OK) return status;
     if ((flags & 0x04000000u) == 0u) {
         uint8_t selector;
-        if (cpu->registers[16] < 5u && (flags & 0x02000000u) != 0u)
+        if (cpu->registers[16] < 5u)
             return vf2_collision_fixed_table(m, cpu);
         /* Argument five with bit 25 clear uses the nested command helper. */
         if (cpu->registers[16] == 5u && (flags & 0x02000000u) == 0u)
