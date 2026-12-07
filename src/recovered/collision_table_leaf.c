@@ -1,0 +1,53 @@
+#include "vf2/recovered/collision_table_leaf.h"
+
+static vf2_status read_signed_half(vf2_model2a *m, uint32_t address, uint32_t *out)
+{
+    uint8_t b[2];
+    vf2_status status = vf2_model2a_read(m, address, b, sizeof(b));
+    if (status == VF2_OK) {
+        *out = (uint32_t)b[0] | ((uint32_t)b[1] << 8u);
+        if ((*out & 0x8000u) != 0u) *out |= 0xffff0000u;
+    }
+    return status;
+}
+
+vf2_status vf2_collision_table_leaf(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    uint32_t first, second, flags, a, b, c, mode, sum, index, table, value;
+    uint64_t count;
+    vf2_status status;
+    if (m == NULL || cpu == NULL) return VF2_ERROR_INVALID_ARGUMENT;
+    if (cpu->ip != 0x230d4u || cpu->local_frame_depth == 0u ||
+        cpu->local_frame_depth > VF2_I960_MAX_LOCAL_FRAMES ||
+        (cpu->registers[0] & 7u) != 0u || m->main_data == NULL)
+        return VF2_ERROR_UNSUPPORTED;
+    first = cpu->registers[23]; second = cpu->registers[24];
+    if (!((first == 0x510980u && second == 0x512980u) ||
+          (first == 0x512980u && second == 0x510980u))) return VF2_ERROR_UNSUPPORTED;
+    status = vf2_model2a_read_u32(m, second + 0x1a4u, &flags);
+    if (status != VF2_OK) return status;
+    if ((flags & 0x04000000u) == 0u) return VF2_ERROR_UNSUPPORTED;
+    status = read_signed_half(m, first + 0x82au, &a);
+    if (status == VF2_OK) status = read_signed_half(m, first + 0x26u, &b);
+    if (status == VF2_OK) status = read_signed_half(m, second + 0x5b4u, &c);
+    if (status == VF2_OK) status = vf2_model2a_read_u32(m, second + 0x142u, &mode);
+    if (status != VF2_OK) return status;
+    sum = a + b - c + 0x4000u;
+    if ((mode & 0x8000u) != 0u) {
+        table = 0x0201cc48u;
+        index = (sum & 0x8000u) == 0u ? 1u : 0u;
+        count = 16u + index;
+    } else {
+        table = 0x0201cc54u;
+        index = (sum & 0x8000u) != 0u ? 1u : 0u;
+        count = 16u + 2u * index;
+    }
+    status = vf2_model2a_read_u32(m, table + 4u * index, &value);
+    if (status != VF2_OK) return status;
+    cpu->registers[16] = value;
+    cpu->compare_result = (sum & 0x8000u) != 0u ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE;
+    cpu->arithmetic_control = (cpu->arithmetic_control & ~7u) | ((sum & 0x8000u) != 0u ? 2u : 0u);
+    status = vf2_i960_cpu_return_procedure(cpu, m);
+    if (status == VF2_OK) cpu->executed_instructions += count;
+    return status;
+}

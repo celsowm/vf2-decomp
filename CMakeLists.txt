@@ -116,6 +116,7 @@ add_library(vf2_core STATIC
     src/recovered/boot/boot_stage1.c
     src/recovered/boot/boot_stage2.c
     src/recovered/boot/memory_init.c
+    src/recovered/collision_table_leaf.c
     src/recovered/state_leaves.c
     src/recovered/event_ring.c
     src/recovered/task_registry.c
@@ -822,6 +823,13 @@ if(VF2_BUILD_TESTS)
     target_link_libraries(vf2_pol_test_path_a_tests PRIVATE vf2_core)
     vf2_set_project_warnings(vf2_pol_test_path_a_tests)
     add_test(NAME vf2_pol_test_path_a COMMAND vf2_pol_test_path_a_tests)
+
+    add_executable(vf2_collision_table_tests tests/recovered/test_collision_table.c)
+    target_link_libraries(vf2_collision_table_tests PRIVATE vf2_core)
+    vf2_set_project_warnings(vf2_collision_table_tests)
+    if(EXISTS "${VF2_ROM_DIR}")
+        add_test(NAME vf2_collision_table_differential COMMAND vf2_collision_table_tests "${VF2_ROM_DIR}")
+    endif()
 
     add_executable(vf2_damage_leaf_tests tests/recovered/test_damage_leaves.c)
     target_link_libraries(vf2_damage_leaf_tests PRIVATE vf2_core)
