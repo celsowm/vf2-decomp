@@ -26,7 +26,26 @@ vf2_status vf2_collision_table_leaf(vf2_model2a *m, vf2_i960_cpu *cpu)
           (first == 0x512980u && second == 0x510980u))) return VF2_ERROR_UNSUPPORTED;
     status = vf2_model2a_read_u32(m, second + 0x1a4u, &flags);
     if (status != VF2_OK) return status;
-    if ((flags & 0x04000000u) == 0u) return VF2_ERROR_UNSUPPORTED;
+    if ((flags & 0x04000000u) == 0u) {
+        uint8_t selector;
+        /* The g0=5, bit-25 path uses the fixed program-ROM table.
+         * Other paths reach the unvalidated nested call at 0x23230. */
+        if (cpu->registers[16] != 5u || (flags & 0x02000000u) == 0u)
+            return VF2_ERROR_UNSUPPORTED;
+        status = vf2_model2a_read(m, first + 0x828u, &selector, 1u);
+        if (status == VF2_OK)
+            status = vf2_model2a_read_u32(m, 0x0201ccfcu + (uint32_t)selector * 4u, &table);
+        if (status != VF2_OK) return status;
+        index = (flags & 0x800u) != 0u ? 42u : 40u;
+        status = vf2_model2a_read_u32(m, 0x23d98u + index * 4u, &value);
+        if (status != VF2_OK) return status;
+        cpu->registers[16] = value;
+        cpu->compare_result = VF2_I960_COMPARE_EQUAL;
+        cpu->arithmetic_control = (cpu->arithmetic_control & ~7u) | 2u;
+        status = vf2_i960_cpu_return_procedure(cpu, m);
+        if (status == VF2_OK) cpu->executed_instructions += index == 42u ? 14u : 12u;
+        return status;
+    }
     status = read_signed_half(m, first + 0x82au, &a);
     if (status == VF2_OK) status = read_signed_half(m, first + 0x26u, &b);
     if (status == VF2_OK) status = read_signed_half(m, second + 0x5b4u, &c);
