@@ -28,8 +28,11 @@ vf2_status vf2_collision_table_leaf(vf2_model2a *m, vf2_i960_cpu *cpu)
     if (status != VF2_OK) return status;
     if ((flags & 0x04000000u) == 0u) {
         uint8_t selector;
+        /* Argument five with bit 25 clear uses the nested command helper. */
+        if (cpu->registers[16] == 5u && (flags & 0x02000000u) == 0u)
+            return vf2_collision_argument5_nested(m, cpu);
         /* The g0=5, bit-25 path uses the fixed program-ROM table.
-         * Other paths reach the unvalidated nested call at 0x23230. */
+         * Other arguments remain unadmitted. */
         if (cpu->registers[16] != 5u || (flags & 0x02000000u) == 0u)
             return VF2_ERROR_UNSUPPORTED;
         status = vf2_model2a_read(m, first + 0x828u, &selector, 1u);
