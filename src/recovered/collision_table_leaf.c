@@ -70,3 +70,48 @@ vf2_status vf2_collision_table_leaf(vf2_model2a *m, vf2_i960_cpu *cpu)
     if (status == VF2_OK) cpu->executed_instructions += count;
     return status;
 }
+
+/* The nested selector adjusts only command 0x2ce, using the second
+ * fighter's saved float. Compare the IEEE-754 encodings directly:
+ * both thresholds are positive and finite. NaNs remain unadmitted. */
+vf2_status vf2_collision_adjust_command(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    uint32_t value, bits, cc, base;
+    uint64_t count;
+    vf2_status status;
+    if (m == NULL || cpu == NULL) return VF2_ERROR_INVALID_ARGUMENT;
+    if (cpu->ip != 0x23238u || cpu->local_frame_depth == 0u ||
+        cpu->local_frame_depth > VF2_I960_MAX_LOCAL_FRAMES ||
+        (cpu->registers[0] & 7u) != 0u) return VF2_ERROR_UNSUPPORTED;
+    value = cpu->registers[16];
+    count = 3u;
+    cc = value > 0x2ceu ? 4u : 1u;
+    if (value == 0x2ceu) {
+        base = cpu->registers[24];
+        if (base != 0x510980u && base != 0x512980u)
+            return VF2_ERROR_UNSUPPORTED;
+        status = vf2_model2a_read_u32(m, base + 0x1f8u, &bits);
+        if (status != VF2_OK) return status;
+        if ((bits & 0x7fffffffu) > 0x7f800000u)
+            return VF2_ERROR_UNSUPPORTED;
+        if ((bits & 0x80000000u) == 0u && bits > 0x3f666666u) {
+            count = 7u;
+            cc = 1u;
+        } else if ((bits & 0x80000000u) == 0u && bits > 0x3f19999au) {
+            count = 11u;
+            cc = 1u;
+            value = 0xa7u;
+        } else {
+            count = 12u;
+            cc = bits == 0x3f19999au ? 2u : 4u;
+            value = 0x2cfu;
+        }
+    }
+    cpu->registers[16] = value;
+    cpu->compare_result = cc == 1u ? VF2_I960_COMPARE_GREATER :
+        cc == 2u ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_LESS;
+    cpu->arithmetic_control = (cpu->arithmetic_control & ~7u) | cc;
+    status = vf2_i960_cpu_return_procedure(cpu, m);
+    if (status == VF2_OK) cpu->executed_instructions += count;
+    return status;
+}

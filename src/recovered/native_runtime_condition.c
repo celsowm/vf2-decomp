@@ -702,7 +702,7 @@ vf2_status vf2_native_runtime_step(
         entry == UINT32_C(0x43d4c) || entry == UINT32_C(0x18b14) ||
         entry == UINT32_C(0x14dac) || entry == UINT32_C(0x18ac8) ||
         entry == UINT32_C(0x18a54) || entry == UINT32_C(0x23070) ||
-        entry == UINT32_C(0x22dac) || entry == UINT32_C(0x230d4)) {
+        entry == UINT32_C(0x22dac) || entry == UINT32_C(0x230d4) || entry == UINT32_C(0x23238)) {
         const uint64_t start_instructions = cpu->executed_instructions;
         const uint64_t start_returns = cpu->procedure_returns;
         const uint64_t start_calls = cpu->procedure_calls;
@@ -710,7 +710,9 @@ vf2_status vf2_native_runtime_step(
         uint64_t returns;
         status = entry == UINT32_C(0x230d4)
             ? vf2_collision_table_leaf(machine, cpu)
-            : vf2_state_leaf_execute(machine, cpu);
+            : entry == UINT32_C(0x23238)
+                ? vf2_collision_adjust_command(machine, cpu)
+                : vf2_state_leaf_execute(machine, cpu);
         if (status != VF2_OK) {
             return status;
         }

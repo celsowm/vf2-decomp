@@ -41,4 +41,53 @@ for(side=0;side<2;side++)for(mode=0;mode<2;mode++)for(i=0;i<256;i++) {
     C(d.equal);cases++;
 }
 {vf2_i960_cpu n,r;vf2_native_runtime_state state={0};vf2_i960_snapshot_diff d={0};C(vf2_model2a_write_u32(&a,0x512980u+0x1a4u,0u)==VF2_OK);C(vf2_model2a_write_u32(&b,0x512980u+0x1a4u,0u)==VF2_OK);vf2_i960_cpu_reset(&n,0,0,0x230d4);n.registers[1]=0x5ff780;n.registers[31]=0x5ff740;n.registers[23]=0x510980;n.registers[24]=0x512980;C(vf2_i960_cpu_enter_procedure(&n,0x230d4,0x1000)==VF2_OK);r=n;C(vf2_native_runtime_step(&a,&n,&state,NULL)==VF2_ERROR_UNSUPPORTED);C(state.blocks_executed==0u && state.recovered_instruction_count==0u);C(vf2_i960_compare_live_state(&r,&b,&n,&a,&d)==VF2_OK && d.equal);}
+/* Exercise all selector branches, float boundaries and unchanged commands. */
+{
+    const uint32_t commands[] = {0u, 0xa7u, 0x2cdu, 0x2ceu, 0x2cfu, 0xffffffffu};
+    const uint32_t floats[] = {0xff800000u, 0xbf800000u, 0x80000001u, 0x80000000u,
+        0u, 1u, 0x3f199999u, 0x3f19999au, 0x3f19999bu, 0x3f666665u,
+        0x3f666666u, 0x3f666667u, 0x3f800000u, 0x7f800000u};
+    for(side=0;side<2;side++)for(i=0;i<sizeof(commands)/sizeof(commands[0]);i++)
+    for(j=0;j<sizeof(floats)/sizeof(floats[0]);j++)for(mode=0;mode<8;mode++) {
+        vf2_i960_cpu n,r;
+        vf2_native_runtime_state state={0};
+        vf2_native_runtime_step_report report={0};
+        vf2_i960_snapshot_diff d={0};
+        uint32_t base=side?0x512980u:0x510980u;
+        C(vf2_model2a_write_u32(&a,base+0x1f8u,floats[j])==VF2_OK);
+        C(vf2_model2a_write_u32(&b,base+0x1f8u,floats[j])==VF2_OK);
+        vf2_i960_cpu_reset(&n,0,0,0x23238u);
+        n.registers[1]=0x5ff780u;n.registers[31]=0x5ff740u;
+        n.registers[24]=base;n.registers[16]=commands[i];
+        n.arithmetic_control=0x100u|mode;
+        C(vf2_i960_cpu_enter_procedure(&n,0x23238u,0x1000u)==VF2_OK);
+        r=n;
+        C(vf2_native_runtime_step(&a,&n,&state,&report)==VF2_OK);
+        for(l=0;l<24&&r.ip!=0x1000u;l++) C(vf2_i960_step(&r,&b,NULL)==VF2_OK);
+        C(r.ip==0x1000u && n.ip==0x1000u);
+        if(r.executed_instructions!=n.executed_instructions) fprintf(stderr,"adjust count %llu vs %llu\n",(unsigned long long)r.executed_instructions,(unsigned long long)n.executed_instructions);
+        C(r.executed_instructions==n.executed_instructions);
+        C(state.blocks_executed==1u && state.recovered_instruction_count==n.executed_instructions && state.recovered_procedure_returns==1u && state.recovered_procedure_calls==0u);
+        C(n.interpreted_instructions==0u && n.lifted_instructions==0u);
+        C(vf2_i960_compare_live_state(&r,&b,&n,&a,&d)==VF2_OK);
+        if(!d.equal) fprintf(stderr,"adjust command %x float %x %s offset %zu exp %x act %x\n",(unsigned)commands[i],(unsigned)floats[j],d.component,d.first_offset,(unsigned)d.expected_value,(unsigned)d.actual_value);
+        C(d.equal);cases++;
+    }
+    /* Unordered floats deliberately reject before mutation. */
+    {
+        vf2_i960_cpu n,r;
+        vf2_native_runtime_state state={0};
+        vf2_i960_snapshot_diff d={0};
+        C(vf2_model2a_write_u32(&a,0x510980u+0x1f8u,0x7fc00000u)==VF2_OK);
+        C(vf2_model2a_write_u32(&b,0x510980u+0x1f8u,0x7fc00000u)==VF2_OK);
+        vf2_i960_cpu_reset(&n,0,0,0x23238u);
+        n.registers[1]=0x5ff780u;n.registers[31]=0x5ff740u;
+        n.registers[24]=0x510980u;n.registers[16]=0x2ceu;
+        C(vf2_i960_cpu_enter_procedure(&n,0x23238u,0x1000u)==VF2_OK);
+        r=n;
+        C(vf2_native_runtime_step(&a,&n,&state,NULL)==VF2_ERROR_UNSUPPORTED);
+        C(state.blocks_executed==0u && state.recovered_instruction_count==0u);
+        C(vf2_i960_compare_live_state(&r,&b,&n,&a,&d)==VF2_OK && d.equal);
+    }
+}
 printf("%u cases passed\n",cases);vf2_model2a_shutdown(&a);vf2_model2a_shutdown(&b);free(rom);free(data);return 0;}
