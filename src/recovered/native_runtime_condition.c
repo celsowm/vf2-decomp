@@ -1,3 +1,4 @@
+#include "vf2/recovered/collision_table_leaf.h"
 #include "vf2/recovered/event_ring.h"
 #include "vf2/recovered/state_leaves.h"
 #define vf2_native_runtime_step vf2_native_runtime_step_condition_impl
@@ -701,13 +702,15 @@ vf2_status vf2_native_runtime_step(
         entry == UINT32_C(0x43d4c) || entry == UINT32_C(0x18b14) ||
         entry == UINT32_C(0x14dac) || entry == UINT32_C(0x18ac8) ||
         entry == UINT32_C(0x18a54) || entry == UINT32_C(0x23070) ||
-        entry == UINT32_C(0x22dac)) {
+        entry == UINT32_C(0x22dac) || entry == UINT32_C(0x230d4)) {
         const uint64_t start_instructions = cpu->executed_instructions;
         const uint64_t start_returns = cpu->procedure_returns;
         const uint64_t start_calls = cpu->procedure_calls;
         uint64_t instructions;
         uint64_t returns;
-        status = vf2_state_leaf_execute(machine, cpu);
+        status = entry == UINT32_C(0x230d4)
+            ? vf2_collision_table_leaf(machine, cpu)
+            : vf2_state_leaf_execute(machine, cpu);
         if (status != VF2_OK) {
             return status;
         }
