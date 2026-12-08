@@ -184,3 +184,43 @@ static vf2_status collision_scaled_damage_tail(vf2_model2a *machine,
     if (status == VF2_OK) *count += (mode & 0x100000u) != 0u ? 9u : 8u;
     return status;
 }
+
+/* The bit-22-set command selection path rejoins the scaled damage tail.
+ * The table helper only reads ROM/RAM and uses ordinary CPU frames.
+ * Stage it on a CPU copy so rejected selections cannot leak frame changes. */
+static vf2_status collision_command_damage_tail(vf2_model2a *machine,
+                                               vf2_i960_cpu *cpu,
+                                               uint64_t *count)
+{
+    const uint32_t first = cpu->registers[23], second = cpu->registers[24];
+    vf2_i960_cpu staged;
+    uint32_t flags, raw;
+    uint64_t child_count;
+    vf2_status status;
+    if (!((first == 0x510980u && second == 0x512980u) ||
+          (first == 0x512980u && second == 0x510980u)) ||
+        cpu->local_frame_depth >= VF2_I960_MAX_LOCAL_FRAMES)
+        return VF2_ERROR_UNSUPPORTED;
+    status = vf2_model2a_read_u32(machine, first + 0x1a4u, &flags);
+    if (status != VF2_OK) return status;
+    if ((flags & 0x400000u) == 0u) return VF2_ERROR_UNSUPPORTED;
+    status = collision_gate_preflight(machine, cpu, &raw);
+    if (status != VF2_OK) return status;
+    staged = *cpu;
+    staged.registers[15] = flags;
+    staged.registers[16] = 5u;
+    status = vf2_i960_cpu_enter_procedure(&staged, 0x230d4u, 0x22d9cu);
+    if (status == VF2_OK) status = vf2_collision_table_leaf(machine, &staged);
+    if (status != VF2_OK) return status;
+    child_count = staged.executed_instructions - cpu->executed_instructions;
+    /* The child already accounted for its instructions. */
+    staged.executed_instructions -= child_count;
+    staged.registers[14] = 0x0c010000u;
+    staged.registers[15] = staged.registers[16] + staged.registers[14];
+    status = vf2_model2a_write_u32(machine, second + 0x198u, staged.registers[15]);
+    if (status != VF2_OK) return status;
+    *cpu = staged;
+    status = collision_scaled_damage_tail(machine, cpu, count);
+    if (status == VF2_OK) *count += 7u + child_count;
+    return status;
+}

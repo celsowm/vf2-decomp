@@ -1,4 +1,5 @@
 #include "vf2/recovered/state_leaves.h"
+#include "vf2/recovered/collision_table_leaf.h"
 #include "fighter_state_leaves.inc"
 #include "damage_leaves.inc"
 
@@ -32,6 +33,9 @@ vf2_status vf2_state_leaf_execute(vf2_model2a *machine, vf2_i960_cpu *cpu)
         status = cpu->ip == UINT32_C(0x18b14)
             ? restore_fighter_position(machine, cpu, base, &count)
             : clear_fighter_field_if_due(machine, cpu, base, &count);
+        break;
+    case UINT32_C(0x22d8c):
+        status = collision_command_damage_tail(machine, cpu, &count);
         break;
     case UINT32_C(0x22dac):
         status = collision_scaled_damage_tail(machine, cpu, &count);
