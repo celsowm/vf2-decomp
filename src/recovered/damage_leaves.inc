@@ -224,3 +224,45 @@ static vf2_status collision_command_damage_tail(vf2_model2a *machine,
     if (status == VF2_OK) *count += 7u + child_count;
     return status;
 }
+
+/* Join at 0x22e24: only the back edge to the argument-five path. */
+static vf2_status collision_command_join(vf2_model2a *machine,
+                                         vf2_i960_cpu *cpu, uint64_t *count)
+{
+    const uint32_t first = cpu->registers[23], second = cpu->registers[24];
+    uint32_t flags1, flags2;
+    vf2_i960_cpu staged;
+    vf2_status status;
+    if (!((first == 0x510980u && second == 0x512980u) ||
+          (first == 0x512980u && second == 0x510980u)))
+        return VF2_ERROR_UNSUPPORTED;
+    status = vf2_model2a_read_u32(machine, first + 0x1a4u, &flags1);
+    if (status != VF2_OK) return status;
+    if ((flags1 & 0x400000u) == 0u) return VF2_ERROR_UNSUPPORTED;
+    status = vf2_model2a_read_u32(machine, second + 0x1a4u, &flags2);
+    if (status != VF2_OK) return status;
+    if ((flags2 & 0x810u) != 0x800u) return VF2_ERROR_UNSUPPORTED;
+    staged = *cpu;
+    staged.registers[15] = flags1;
+    staged.registers[4] = flags2;
+    status = collision_command_damage_tail(machine, &staged, count);
+    if (status != VF2_OK) return status;
+    *cpu = staged;
+    *count += 5u;
+    return VF2_OK;
+}
+
+/* The early exit decrements the enclosing collision counter modulo 2^32. */
+static vf2_status collision_counter_exit(vf2_model2a *machine,
+                                         vf2_i960_cpu *cpu, uint64_t *count)
+{
+    const uint32_t base = cpu->registers[23];
+    uint32_t value;
+    vf2_status status;
+    if (base != 0x510980u && base != 0x512980u) return VF2_ERROR_UNSUPPORTED;
+    status = vf2_model2a_read_u32(machine, base + 0x1234u, &value);
+    if (status != VF2_OK) return status;
+    status = vf2_model2a_write_u32(machine, base + 0x1234u, value - 1u);
+    if (status == VF2_OK) *count = 4u;
+    return status;
+}

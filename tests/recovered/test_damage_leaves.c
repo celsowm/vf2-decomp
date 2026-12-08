@@ -145,7 +145,8 @@ static void command_collision_cases(vf2_model2a *a, vf2_model2a *b)
 {
     const uint32_t amounts[] = {0u, 14u, 40u, 41u, 65535u};
     const uint16_t gates[] = {0u, 1u, 32768u};
-    unsigned side, path, variant, mode, gate, amount, hp, i, step, cases = 0u;
+    unsigned join, side, path, variant, mode, gate, amount, hp, i, step, cases = 0u;
+    for (join = 0; join < 2; ++join)
     for (side = 0; side < 2; ++side)
     for (path = 0; path < 3; ++path)
     for (variant = 0; variant < 2; ++variant)
@@ -160,7 +161,7 @@ static void command_collision_cases(vf2_model2a *a, vf2_model2a *b)
         vf2_model2a *machines[] = {a, b};
         const uint32_t first = side ? 0x512980u : 0x510980u;
         const uint32_t second = side ? 0x510980u : 0x512980u;
-        const uint32_t flags = (path == 0u ? 0x04000000u : path == 1u ? 0x02000000u : 0u) | (variant << 11u);
+        const uint32_t flags = (path == 0u ? 0x04000000u : path == 1u ? 0x02000000u : 0u) | ((join | variant) << 11u);
         const uint8_t g[] = {(uint8_t)gates[gate], (uint8_t)(gates[gate] >> 8u)};
         const uint8_t selector = (uint8_t)(variant ? 29u : 0u), option = 0u, type = 0u;
         for (i = 0; i < 2; ++i) {
@@ -177,7 +178,7 @@ static void command_collision_cases(vf2_model2a *a, vf2_model2a *b)
             CHECK(vf2_model2a_write_u32(m, second + 0x198u, 0xdeadbeefu) == VF2_OK);
             CHECK(vf2_model2a_write_u32(m, second + 0x5dcu, 0x12345678u) == VF2_OK);
         }
-        setup(&n, 0x22d8cu, 0x1234u, first, second);
+        setup(&n, join ? 0x22e24u : 0x22d8cu, 0x1234u, first, second);
         n.registers[11] = amounts[amount];
         r = n;
         CHECK(vf2_native_runtime_step(a, &n, &state, &report) == VF2_OK);
@@ -192,7 +193,7 @@ static void command_collision_cases(vf2_model2a *a, vf2_model2a *b)
         CHECK(r.maximum_local_frame_depth == n.maximum_local_frame_depth);
         CHECK(state.blocks_executed == 1u && state.recovered_instruction_count == n.executed_instructions);
         CHECK(state.recovered_procedure_calls == r.procedure_calls - 1u && state.recovered_procedure_returns == r.procedure_returns);
-        CHECK(report.kind == VF2_NATIVE_RUNTIME_STEP_STATE_LEAF && report.entry_address == 0x22d8cu && report.exit_address == LINK);
+        CHECK(report.kind == VF2_NATIVE_RUNTIME_STEP_STATE_LEAF && report.entry_address == (join ? 0x22e24u : 0x22d8cu) && report.exit_address == LINK);
         CHECK(n.interpreted_instructions == 0u && n.lifted_instructions == 0u);
         CHECK(vf2_i960_compare_live_state(&r, b, &n, a, &diff) == VF2_OK);
         if (!diff.equal) fprintf(stderr, "caller path=%u case=%u diff=%s offset=%zu expected=%x actual=%x\n", path, cases, diff.component, diff.first_offset, (unsigned)diff.expected_value, (unsigned)diff.actual_value);
@@ -221,6 +222,67 @@ static void command_collision_cases(vf2_model2a *a, vf2_model2a *b)
         CHECK(vf2_native_runtime_step(a, &n, &state, NULL) == VF2_ERROR_UNSUPPORTED);
         CHECK(n.executed_instructions == 0u && n.procedure_calls == r.procedure_calls);
         CHECK(state.blocks_executed == 0u && state.recovered_instruction_count == 0u);
+        CHECK(vf2_i960_compare_live_state(&r, b, &n, a, &diff) == VF2_OK && diff.equal);
+    }
+}
+
+static void collision_exit_cases(vf2_model2a *a, vf2_model2a *b)
+{
+    const uint32_t values[] = {0u, 1u, 2u, 0x7fffffffu, 0x80000000u,
+                               0xfffffffeu, 0xffffffffu, 0x12345678u};
+    unsigned side, v, cc, step, cases = 0u;
+    for (side = 0; side < 2; ++side)
+    for (v = 0; v < sizeof(values)/sizeof(values[0]); ++v)
+    for (cc = 0; cc < 8; ++cc) {
+        vf2_i960_cpu n, r;
+        vf2_native_runtime_state state = {0};
+        vf2_native_runtime_step_report report = {0};
+        vf2_i960_snapshot_diff diff = {0};
+        uint32_t actual, base = side ? 0x512980u : 0x510980u;
+        CHECK(vf2_model2a_write_u32(a, base + 0x1234u, values[v]) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(b, base + 0x1234u, values[v]) == VF2_OK);
+        setup(&n, 0x230a0u, 0x1234u, base, side ? 0x510980u : 0x512980u);
+        n.arithmetic_control = 0x100u | cc;
+        r = n;
+        CHECK(vf2_native_runtime_step(a, &n, &state, &report) == VF2_OK);
+        for (step = 0; step < 4; ++step) CHECK(vf2_i960_step(&r, b, NULL) == VF2_OK);
+        CHECK(r.ip == LINK && n.ip == LINK && n.executed_instructions == 4u);
+        CHECK(state.blocks_executed == 1u && state.recovered_instruction_count == 4u);
+        CHECK(state.recovered_procedure_calls == 0u && state.recovered_procedure_returns == 1u);
+        CHECK(report.kind == VF2_NATIVE_RUNTIME_STEP_STATE_LEAF && report.entry_address == 0x230a0u && report.exit_address == LINK);
+        CHECK(n.interpreted_instructions == 0u && n.lifted_instructions == 0u);
+        CHECK(vf2_model2a_read_u32(a, base + 0x1234u, &actual) == VF2_OK && actual == values[v] - 1u);
+        CHECK(vf2_i960_compare_live_state(&r, b, &n, a, &diff) == VF2_OK && diff.equal);
+        ++cases;
+    }
+    printf("collision counter exit: %u cases passed\n", cases);
+}
+
+static void collision_join_rejections(vf2_model2a *a, vf2_model2a *b)
+{
+    unsigned i;
+    for (i = 0; i < 5; ++i) {
+        vf2_i960_cpu n, r;
+        vf2_native_runtime_state state = {0};
+        vf2_i960_snapshot_diff diff = {0};
+        const uint32_t first = i == 0u ? 0u : 0x400000u;
+        const uint32_t second = i == 1u ? 0x810u : i == 2u ? 0u : 0x800u;
+        const uint8_t selector = i == 3u ? 30u : 0u;
+        const uint8_t gate[] = {1u, 0u};
+        CHECK(vf2_model2a_write_u32(a, 0x510980u + 0x1a4u, first) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(b, 0x510980u + 0x1a4u, first) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(a, 0x512980u + 0x1a4u, second) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(b, 0x512980u + 0x1a4u, second) == VF2_OK);
+        CHECK(vf2_model2a_write(a, 0x510980u + 0x828u, &selector, 1u) == VF2_OK);
+        CHECK(vf2_model2a_write(b, 0x510980u + 0x828u, &selector, 1u) == VF2_OK);
+        CHECK(vf2_model2a_write(a, 0x500028u, gate, 2u) == VF2_OK);
+        CHECK(vf2_model2a_write(b, 0x500028u, gate, 2u) == VF2_OK);
+        setup(&n, 0x22e24u, 0u, 0x510980u, 0x512980u);
+        n.registers[11] = i == 4u ? 65536u : 14u;
+        r = n;
+        CHECK(vf2_native_runtime_step(a, &n, &state, NULL) == VF2_ERROR_UNSUPPORTED);
+        CHECK(n.executed_instructions == 0u && state.blocks_executed == 0u);
+        CHECK(state.recovered_instruction_count == 0u && state.recovered_procedure_calls == 0u && state.recovered_procedure_returns == 0u);
         CHECK(vf2_i960_compare_live_state(&r, b, &n, a, &diff) == VF2_OK && diff.equal);
     }
 }
@@ -332,6 +394,8 @@ int main(int argc, char **argv)
                                            0x22dacu, mode << 20u, (uint8_t)type);
                     }
         command_collision_cases(&a, &b);
+        collision_exit_cases(&a, &b);
+        collision_join_rejections(&a, &b);
         /* Reject foreign columns, nonzero commands and out-of-range damage
          * before touching health, tally, frames or counters. The nonzero
          * cell is a temporary synthetic mutation of the in-memory image. */
@@ -381,6 +445,6 @@ done:
     free(rom);
     free(data);
     if (failures) return EXIT_FAILURE;
-    puts(argc == 2 ? "damage and collision: 20086 cases passed" : "damage and collision: 13558 cases passed (no ROM)");
+    puts(argc == 2 ? "damage and collision: 20934 cases passed" : "damage and collision: 13558 cases passed (no ROM)");
     return EXIT_SUCCESS;
 }
