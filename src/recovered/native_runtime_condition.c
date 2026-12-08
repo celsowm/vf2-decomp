@@ -702,7 +702,7 @@ vf2_status vf2_native_runtime_step(
         entry == UINT32_C(0x43d4c) || entry == UINT32_C(0x18b14) ||
         entry == UINT32_C(0x14dac) || entry == UINT32_C(0x18ac8) ||
         entry == UINT32_C(0x18a54) || entry == UINT32_C(0x23070) ||
-        entry == UINT32_C(0x22e24) || entry == UINT32_C(0x230a0) ||
+        entry == UINT32_C(0x22e38) || entry == UINT32_C(0x22e24) || entry == UINT32_C(0x230a0) ||
         entry == UINT32_C(0x22d8c) || entry == UINT32_C(0x22dac) || entry == UINT32_C(0x230d4) || entry == UINT32_C(0x23238)) {
         const uint64_t start_instructions = cpu->executed_instructions;
         const uint64_t start_returns = cpu->procedure_returns;
@@ -725,7 +725,9 @@ vf2_status vf2_native_runtime_step(
         state->recovered_procedure_calls += cpu->procedure_calls - start_calls;
         if (report != NULL) {
             memset(report, 0, sizeof(*report));
-            report->kind = VF2_NATIVE_RUNTIME_STEP_STATE_LEAF;
+            report->kind = entry == UINT32_C(0x22e38)
+                ? VF2_NATIVE_RUNTIME_STEP_STATE_BLOCK
+                : VF2_NATIVE_RUNTIME_STEP_STATE_LEAF;
             report->entry_address = entry;
             report->exit_address = cpu->ip;
             report->recovered_instruction_count = instructions;

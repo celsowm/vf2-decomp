@@ -266,3 +266,50 @@ static vf2_status collision_counter_exit(vf2_model2a *machine,
     if (status == VF2_OK) *count = 4u;
     return status;
 }
+
+/* Argument-four collision prefix: two read-only command selections, then
+ * commit the fighter fields and stop at the next unrecovered call. */
+static vf2_status collision_argument4_prefix(vf2_model2a *machine,
+                                             vf2_i960_cpu *cpu)
+{
+    const uint32_t first = cpu->registers[23], second = cpu->registers[24];
+    vf2_i960_cpu staged = *cpu;
+    uint32_t flags, mode, flags700, scaled;
+    uint8_t bytes[2];
+    vf2_status status;
+    if (!((first == 0x510980u && second == 0x512980u) ||
+          (first == 0x512980u && second == 0x510980u)) ||
+        cpu->local_frame_depth >= VF2_I960_MAX_LOCAL_FRAMES)
+        return VF2_ERROR_UNSUPPORTED;
+    status = vf2_model2a_read_u32(machine, second + 0x1a4u, &flags);
+    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, 0x500068u, &mode);
+    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, second + 0x700u, &flags700);
+    if (status != VF2_OK) return status;
+    staged.registers[16] = 4u;
+    status = vf2_i960_cpu_enter_procedure(&staged, 0x230d4u, 0x22e40u);
+    if (status == VF2_OK) status = vf2_collision_table_leaf(machine, &staged);
+    if (status != VF2_OK) return status;
+    staged.registers[15] = flags;
+    if ((flags & 16u) != 0u) staged.registers[16] = 0x2ceu;
+    status = vf2_i960_cpu_enter_procedure(&staged, 0x23238u, 0x22e50u);
+    if (status == VF2_OK) status = vf2_collision_adjust_command(machine, &staged);
+    if (status != VF2_OK) return status;
+    scaled = ((staged.registers[11] >> 1u) - 7u) * 2u;
+    staged.registers[3] = scaled;
+    staged.registers[14] = (mode & 0x100000u) != 0u ? scaled << 1u : scaled;
+    staged.registers[15] = flags700 | 2u;
+    staged.registers[17] = 17u;
+    bytes[0] = (uint8_t)staged.registers[14];
+    bytes[1] = (uint8_t)(staged.registers[14] >> 8u);
+    status = vf2_model2a_write_u32(machine, second + 0x198u, staged.registers[16] + 0x0c000000u);
+    if (status == VF2_OK) status = vf2_model2a_write(machine, second + 0x5deu, bytes, sizeof(bytes));
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, second + 0x700u, staged.registers[15]);
+    if (status != VF2_OK) return status;
+    staged.compare_result = (mode & 0x100000u) != 0u ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE;
+    staged.arithmetic_control = (staged.arithmetic_control & ~7u) | ((mode & 0x100000u) != 0u ? 2u : 0u);
+    staged.ip = 0x22e90u;
+    staged.executed_instructions += 19u + ((flags & 16u) != 0u ? 1u : 0u) +
+        ((mode & 0x100000u) != 0u ? 1u : 0u);
+    *cpu = staged;
+    return VF2_OK;
+}

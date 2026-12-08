@@ -83,5 +83,8 @@ const char *vf2_native_runtime_step_kind_name(
     if (kind == VF2_NATIVE_RUNTIME_STEP_STATE_LEAF) {
         return "state-leaf";
     }
+    if (kind == VF2_NATIVE_RUNTIME_STEP_STATE_BLOCK) {
+        return "state-block";
+    }
     return vf2_native_runtime_step_kind_name_base(kind);
 }

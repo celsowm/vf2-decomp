@@ -76,7 +76,8 @@ typedef enum vf2_native_runtime_step_kind {
     VF2_NATIVE_RUNTIME_STEP_SCHEDULER_EPILOGUE,
     VF2_NATIVE_RUNTIME_STEP_SCHEDULER_SCAN,
     VF2_NATIVE_RUNTIME_STEP_OBJECT_SERVICE,
-    VF2_NATIVE_RUNTIME_STEP_STATE_LEAF
+    VF2_NATIVE_RUNTIME_STEP_STATE_LEAF,
+    VF2_NATIVE_RUNTIME_STEP_STATE_BLOCK
 } vf2_native_runtime_step_kind;
 
 typedef struct vf2_native_runtime_state {

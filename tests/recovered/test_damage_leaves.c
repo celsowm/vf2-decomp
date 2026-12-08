@@ -287,6 +287,87 @@ static void collision_join_rejections(vf2_model2a *a, vf2_model2a *b)
     }
 }
 
+/* Stop before the next unrecovered call; the outer frame must remain live. */
+static void collision_argument4_cases(vf2_model2a *a, vf2_model2a *b)
+{
+    const uint32_t amounts[] = {0u, 14u, 41u, 65535u, 0xffffffffu};
+    const uint32_t floats[] = {0x3f000000u, 0x3f400000u, 0x3f800000u};
+    unsigned side, path, bit, f, mode, amount, variant, i, step, cases = 0u;
+    for (side = 0; side < 2; ++side)
+    for (path = 0; path < 3; ++path)
+    for (bit = 0; bit < 2; ++bit)
+    for (f = 0; f < 3; ++f)
+    for (mode = 0; mode < 2; ++mode)
+    for (amount = 0; amount < 5; ++amount)
+    for (variant = 0; variant < 2; ++variant) {
+        vf2_i960_cpu n, r;
+        vf2_native_runtime_state state = {0};
+        vf2_native_runtime_step_report report = {0};
+        vf2_i960_snapshot_diff diff = {0};
+        vf2_model2a *machines[] = {a, b};
+        const uint32_t first = side ? 0x512980u : 0x510980u;
+        const uint32_t second = side ? 0x510980u : 0x512980u;
+        const uint32_t flags = (path == 0u ? 0x04000000u : path == 1u ? 0x02000000u : 0u) | (bit << 4u);
+        const uint8_t option = 0u;
+        for (i = 0; i < 2; ++i) {
+            vf2_model2a *m = machines[i];
+            CHECK(vf2_model2a_write_u32(m, 0x50016cu, 0x599000u) == VF2_OK);
+            CHECK(vf2_model2a_write(m, 0x59c351u, &option, 1u) == VF2_OK);
+            CHECK(vf2_model2a_write_u32(m, second + 0x1a4u, flags) == VF2_OK);
+            CHECK(vf2_model2a_write_u32(m, first + 0x828u, variant ? 0x4000001du : 0u) == VF2_OK);
+            CHECK(vf2_model2a_write_u32(m, second + 0x142u, variant << 15u) == VF2_OK);
+            CHECK(vf2_model2a_write_u32(m, second + 0x1f8u, floats[f]) == VF2_OK);
+            CHECK(vf2_model2a_write_u32(m, 0x500068u, mode << 20u) == VF2_OK);
+            CHECK(vf2_model2a_write_u32(m, second + 0x198u, 0xdeadbeefu) == VF2_OK);
+            CHECK(vf2_model2a_write_u32(m, second + 0x5dcu, 0x12345678u) == VF2_OK);
+            CHECK(vf2_model2a_write_u32(m, second + 0x700u, variant ? 0xffffffffu : 0x12345670u) == VF2_OK);
+        }
+        setup(&n, 0x22e38u, 0x1234u, first, second);
+        n.registers[11] = amounts[amount];
+        r = n;
+        CHECK(vf2_native_runtime_step(a, &n, &state, &report) == VF2_OK);
+        for (step = 0; step < 120 && r.ip != 0x22e90u; ++step) {
+            vf2_status status = vf2_i960_step(&r, b, NULL);
+            CHECK(status == VF2_OK);
+            if (status != VF2_OK) break;
+        }
+        CHECK(r.ip == 0x22e90u && n.ip == r.ip && n.local_frame_depth == 1u);
+        if (r.executed_instructions != n.executed_instructions) fprintf(stderr, "arg4 count ref=%llu native=%llu\n", (unsigned long long)r.executed_instructions, (unsigned long long)n.executed_instructions);
+        CHECK(r.executed_instructions == n.executed_instructions);
+        CHECK(r.procedure_calls == n.procedure_calls && r.procedure_returns == n.procedure_returns);
+        CHECK(r.maximum_local_frame_depth == n.maximum_local_frame_depth);
+        CHECK(state.blocks_executed == 1u && state.recovered_instruction_count == n.executed_instructions);
+        CHECK(state.recovered_procedure_calls == r.procedure_calls - 1u && state.recovered_procedure_returns == r.procedure_returns);
+        CHECK(report.kind == VF2_NATIVE_RUNTIME_STEP_STATE_BLOCK && report.entry_address == 0x22e38u && report.exit_address == 0x22e90u);
+        CHECK(n.interpreted_instructions == 0u && n.lifted_instructions == 0u);
+        CHECK(vf2_i960_compare_live_state(&r, b, &n, a, &diff) == VF2_OK);
+        if (!diff.equal) fprintf(stderr, "arg4 case=%u diff=%s offset=%zu expected=%x actual=%x\n", cases, diff.component, diff.first_offset, (unsigned)diff.expected_value, (unsigned)diff.actual_value);
+        CHECK(diff.equal);
+        ++cases;
+        if (failures) return;
+    }
+    printf("collision argument-four prefix: %u cases passed\n", cases);
+    /* A rejected table or second adjustment must not commit staged state. */
+    for (i = 0; i < 2; ++i) {
+        vf2_i960_cpu n, r;
+        vf2_native_runtime_state state = {0};
+        vf2_i960_snapshot_diff diff = {0};
+        uint32_t flags = i ? 0x04000010u : 0u;
+        CHECK(vf2_model2a_write_u32(a, 0x512980u + 0x1a4u, flags) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(b, 0x512980u + 0x1a4u, flags) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(a, 0x510980u + 0x828u, 30u) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(b, 0x510980u + 0x828u, 30u) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(a, 0x512980u + 0x1f8u, 0x7fc00000u) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(b, 0x512980u + 0x1f8u, 0x7fc00000u) == VF2_OK);
+        setup(&n, 0x22e38u, 0x1234u, 0x510980u, 0x512980u);
+        r = n;
+        CHECK(vf2_native_runtime_step(a, &n, &state, NULL) == VF2_ERROR_UNSUPPORTED);
+        CHECK(n.executed_instructions == 0u && n.procedure_calls == r.procedure_calls && n.procedure_returns == r.procedure_returns);
+        CHECK(state.blocks_executed == 0u && state.recovered_instruction_count == 0u);
+        CHECK(vf2_i960_compare_live_state(&r, b, &n, a, &diff) == VF2_OK && diff.equal);
+    }
+}
+
 int main(int argc, char **argv)
 {
     vf2_model2a a = {0}, b = {0};
@@ -396,6 +477,7 @@ int main(int argc, char **argv)
         command_collision_cases(&a, &b);
         collision_exit_cases(&a, &b);
         collision_join_rejections(&a, &b);
+        collision_argument4_cases(&a, &b);
         /* Reject foreign columns, nonzero commands and out-of-range damage
          * before touching health, tally, frames or counters. The nonzero
          * cell is a temporary synthetic mutation of the in-memory image. */
@@ -445,6 +527,6 @@ done:
     free(rom);
     free(data);
     if (failures) return EXIT_FAILURE;
-    puts(argc == 2 ? "damage and collision: 20934 cases passed" : "damage and collision: 13558 cases passed (no ROM)");
+    puts(argc == 2 ? "damage and collision: 21654 cases passed" : "damage and collision: 13558 cases passed (no ROM)");
     return EXIT_SUCCESS;
 }

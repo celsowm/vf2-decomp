@@ -14,6 +14,8 @@ vf2_status vf2_state_leaf_execute(vf2_model2a *machine, vf2_i960_cpu *cpu)
         cpu->local_frame_depth > VF2_I960_MAX_LOCAL_FRAMES ||
         (cpu->registers[0] & 7u) != 0u) return VF2_ERROR_UNSUPPORTED;
     switch (cpu->ip) {
+    case UINT32_C(0x22e38):
+        return collision_argument4_prefix(machine, cpu);
     case UINT32_C(0x54c3c):
     case UINT32_C(0x54c44): {
         const uint8_t value = (uint8_t)cpu->registers[4];
