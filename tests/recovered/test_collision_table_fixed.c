@@ -15,9 +15,11 @@ int main(int argc, char **argv)
     vf2_model2a a = {0}, b = {0};
     uint8_t *rom = NULL, *data = NULL;
     size_t rs = 0, ds = 0;
-    unsigned cases = 0, side, arg, mask, opt, sel, i, step, nested;
+    unsigned cases = 0, side, arg, mask, opt, sel, i, step, nested, marker_index, early_returns = 0u;
     int result = EXIT_FAILURE;
     const uint16_t selectors[] = {0u, 4u, 0x8004u, 0xffffu};
+    const uint8_t markers[] = {0u, 1u, 255u};
+    const uint16_t special_selectors[] = {0u, 4u, 5u, 29u, 0x8000u, 0x8004u, 0x8005u, 0x801du};
     CHECK(argc == 2);
     CHECK(vf2_romset_build_region(argv[1], VF2_REGION_MAINCPU, &rom, &rs) == VF2_OK);
     CHECK(vf2_romset_build_region(argv[1], VF2_REGION_MAIN_DATA, &data, &ds) == VF2_OK);
@@ -30,8 +32,9 @@ int main(int argc, char **argv)
     for (side = 0; side < 2; ++side)
     for (arg = 0; arg < 5; ++arg)
     for (mask = 0; mask < 16; ++mask)
-    for (opt = 0; opt < (nested ? 1u : 4u); ++opt)
-    for (sel = 0; sel < (nested ? 60u : 4u); ++sel) {
+    for (opt = 0; opt < 4u; ++opt)
+    for (marker_index = 0; marker_index < (nested && opt != 0u ? 3u : 1u); ++marker_index)
+    for (sel = 0; sel < (nested ? (opt == 0u ? 60u : 8u) : 4u); ++sel) {
         vf2_i960_cpu n, r;
         vf2_native_runtime_state state = {0};
         vf2_native_runtime_step_report report = {0};
@@ -49,10 +52,11 @@ int main(int argc, char **argv)
             CHECK(vf2_model2a_write(m, 0x59c351u, &option, 1u) == VF2_OK);
             CHECK(vf2_model2a_write_u32(m, first, (mask & 4u) << 4u) == VF2_OK);
             CHECK(vf2_model2a_write_u32(m, second, 0u) == VF2_OK);
-            CHECK(half(m, first + 0x828u, (nested ? (uint16_t)((sel % 30u) | ((sel / 30u) << 15u)) : selectors[sel])) == VF2_OK);
+            CHECK(half(m, first + 0x828u, (nested ? (opt == 0u ? (uint16_t)((sel % 30u) | ((sel / 30u) << 15u)) : special_selectors[sel]) : selectors[sel])) == VF2_OK);
             CHECK(half(m, first + 0x82au, (mask & 8u) != 0u ? 0x4000u : 0u) == VF2_OK);
             CHECK(half(m, first + 0x26u, 0u) == VF2_OK);
             CHECK(half(m, second + 0x5b4u, 0u) == VF2_OK);
+            CHECK(vf2_model2a_write(m, first + 0x85fu, &markers[marker_index], 1u) == VF2_OK);
             CHECK(half(m, second + 0x6dau, opt == 3u ? 1u : 0u) == VF2_OK);
         }
         vf2_i960_cpu_reset(&n, 0u, 0u, 0x230d4u);
@@ -66,7 +70,7 @@ int main(int argc, char **argv)
         CHECK(vf2_native_runtime_step(&a, &n, &state, &report) == VF2_OK);
         CHECK(state.blocks_executed == 1u && state.task_bodies_executed == 0u);
         CHECK(state.recovered_instruction_count == n.executed_instructions);
-        CHECK(state.recovered_procedure_calls == nested && state.recovered_procedure_returns == 1u + nested);
+
         CHECK(report.kind == VF2_NATIVE_RUNTIME_STEP_STATE_LEAF && report.exit_address == 0x1000u);
         for (step = 0; step < 80 && r.ip != 0x1000u; ++step)
             CHECK(vf2_i960_step(&r, &b, NULL) == VF2_OK);
@@ -75,6 +79,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "count ref=%llu native=%llu mask=%u opt=%u sel=%u\n", (unsigned long long)r.executed_instructions, (unsigned long long)n.executed_instructions, mask, opt, sel);
         CHECK(r.executed_instructions == n.executed_instructions);
         CHECK(r.procedure_calls == n.procedure_calls && r.procedure_returns == n.procedure_returns);
+        CHECK(state.recovered_procedure_calls == r.procedure_calls - 1u);
+        CHECK(state.recovered_procedure_returns == r.procedure_returns);
+        if (nested && r.procedure_calls == 1u) {
+            CHECK(opt != 0u && markers[marker_index] == 1u && arg == 2u && n.registers[16] == 0x59u);
+            ++early_returns;
+        }
         CHECK(r.maximum_local_frame_depth == n.maximum_local_frame_depth);
         CHECK(n.interpreted_instructions == 0u && n.lifted_instructions == 0u);
         CHECK(vf2_i960_compare_live_state(&r, &b, &n, &a, &d) == VF2_OK);
@@ -88,7 +98,7 @@ int main(int argc, char **argv)
         vf2_i960_snapshot_diff d = {0};
         uint32_t flags = i >= 3u ? 0u : i == 1u ? 0x04000000u : 0x02000000u;
         uint8_t option = i == 3u ? 0x40u : 0u;
-        uint16_t selector = i == 4u ? 30u : 0u;
+        uint16_t selector = i == 4u ? 30u : i == 3u ? 255u : 0u;
         uint32_t shadow = i == 2u ? 0u : 0x599000u;
         CHECK(vf2_model2a_write_u32(&a, 0x512980u + 0x1a4u, flags) == VF2_OK);
         CHECK(vf2_model2a_write_u32(&b, 0x512980u + 0x1a4u, flags) == VF2_OK);
@@ -108,7 +118,8 @@ int main(int argc, char **argv)
         CHECK(n.executed_instructions == 0u);
         CHECK(vf2_i960_compare_live_state(&r, &b, &n, &a, &d) == VF2_OK && d.equal);
     }
-    printf("%u cases passed\n", cases);
+    CHECK(early_returns > 0u);
+    printf("%u cases passed, %u early returns\n", cases, early_returns);
     result = EXIT_SUCCESS;
 done:
     vf2_model2a_shutdown(&a); vf2_model2a_shutdown(&b);

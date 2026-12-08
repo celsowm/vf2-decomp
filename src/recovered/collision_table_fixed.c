@@ -12,14 +12,14 @@ static vf2_status read_half(vf2_model2a *m, uint32_t addr, uint32_t *value)
 }
 
 /* Arguments 0..4, bit 26 clear. The original selects a fixed or
- * variable table according to bit 25. The nested configuration path
- * is admitted only when persistent option bit 6 is clear. */
+ * variable table according to bit 25, including the persistent
+ * configuration override and the early command-0x59 return. */
 vf2_status vf2_collision_fixed_table(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     uint32_t first, second, flags, shadow, table, selector, global;
     uint32_t a, b, c, f1, f2, index, value, sum, bits;
     int nested;
-    uint8_t low, options;
+    uint8_t low, options, marker;
     uint64_t count = 36u;
     vf2_status status;
     if (m == NULL || cpu == NULL) return VF2_ERROR_INVALID_ARGUMENT;
@@ -45,7 +45,7 @@ vf2_status vf2_collision_fixed_table(vf2_model2a *m, vf2_i960_cpu *cpu)
     if (shadow != 0x599000u) return VF2_ERROR_UNSUPPORTED;
     status = vf2_model2a_read(m, shadow + 0x3351u, &options, 1u);
     if (status != VF2_OK) return status;
-    if (nested && ((options & 0x40u) != 0u || low >= 30u))
+    if (nested && low >= 30u)
         return VF2_ERROR_UNSUPPORTED;
     if ((options & 0x40u) != 0u) {
         status = vf2_model2a_read_u32(m, 0x500828u, &global);
@@ -57,6 +57,7 @@ vf2_status vf2_collision_fixed_table(vf2_model2a *m, vf2_i960_cpu *cpu)
                 status = read_half(m, second + 0x6dau, &value);
                 if (status != VF2_OK) return status;
                 count += value != 0u ? 3u : 2u;
+                if (value != 0u) table = 0x23e48u;
             }
         }
     }
@@ -70,9 +71,28 @@ vf2_status vf2_collision_fixed_table(vf2_model2a *m, vf2_i960_cpu *cpu)
     if ((flags & 8u) != 0u) { index += 4u; ++count; }
     sum = a + b - c + 0x4000u;
     if ((sum & 0x8000u) == 0u) { index += 2u; ++count; }
+    if (nested && (options & 0x40u) != 0u) {
+        status = vf2_model2a_read(m, first + 0x85fu, &marker, 1u);
+        if (status != VF2_OK) return status;
+        count += 2u;
+        if (marker == 1u) {
+            ++count;
+            if (cpu->registers[16] == 2u) {
+                ++count;
+                if (index < 2u) {
+                    cpu->registers[16] = 0x59u;
+                    cpu->compare_result = VF2_I960_COMPARE_GREATER;
+                    cpu->arithmetic_control = (cpu->arithmetic_control & ~7u) | 1u;
+                    status = vf2_i960_cpu_return_procedure(cpu, m);
+                    if (status == VF2_OK) cpu->executed_instructions += count + 4u;
+                    return status;
+                }
+            }
+        }
+    }
     index += cpu->registers[16] * 8u;
     if (nested) {
-        if (table < 0x02000000u || table > 0x023fff60u || (table & 3u) != 0u)
+        if (table != 0x23e48u && (table < 0x02000000u || table > 0x023fff60u || (table & 3u) != 0u))
             return VF2_ERROR_UNSUPPORTED;
         status = vf2_model2a_read_u32(m, table + index * 4u, &value);
         if (status != VF2_OK) return status;
