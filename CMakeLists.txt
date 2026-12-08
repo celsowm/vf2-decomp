@@ -827,6 +827,14 @@ if(VF2_BUILD_TESTS)
     vf2_set_project_warnings(vf2_pol_test_path_a_tests)
     add_test(NAME vf2_pol_test_path_a COMMAND vf2_pol_test_path_a_tests)
 
+    add_executable(vf2_collision_record_call_tests tests/recovered/test_collision_record_call.c)
+    target_link_libraries(vf2_collision_record_call_tests PRIVATE vf2_core)
+    vf2_set_project_warnings(vf2_collision_record_call_tests)
+    if(EXISTS "${VF2_ROM_DIR}")
+        add_test(NAME vf2_collision_record_call_differential
+                 COMMAND vf2_collision_record_call_tests "${VF2_ROM_DIR}")
+    endif()
+
     add_executable(vf2_collision_record_walk_tests tests/recovered/test_collision_record_walk.c)
     target_link_libraries(vf2_collision_record_walk_tests PRIVATE vf2_core)
     vf2_set_project_warnings(vf2_collision_record_walk_tests)

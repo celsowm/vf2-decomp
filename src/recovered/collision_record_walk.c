@@ -48,3 +48,33 @@ vf2_status vf2_collision_record_walk(vf2_model2a *m, vf2_i960_cpu *cpu)
     if (status == VF2_OK) cpu->executed_instructions += count + 1u;
     return status;
 }
+
+/* Call and compare at 0x22e90: preserve the live enclosing frame and
+ * stop at the first instruction of the hit or miss continuation. */
+vf2_status vf2_collision_record_call(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    vf2_i960_cpu staged;
+    vf2_status status;
+    if (m == NULL || cpu == NULL) return VF2_ERROR_INVALID_ARGUMENT;
+    if (cpu->ip != 0x22e90u || cpu->local_frame_depth == 0u ||
+        cpu->local_frame_depth >= VF2_I960_MAX_LOCAL_FRAMES ||
+        (cpu->registers[0] & 7u) != 0u || cpu->registers[17] != 17u)
+        return VF2_ERROR_UNSUPPORTED;
+    staged = *cpu;
+    status = vf2_i960_cpu_enter_procedure(&staged, 0x1ab34u, 0x22e94u);
+    if (status == VF2_OK) status = vf2_collision_record_walk(m, &staged);
+    if (status != VF2_OK) return status;
+    if (staged.ip != 0x22e94u) return VF2_ERROR_UNSUPPORTED;
+    if (staged.registers[16] == 0u) {
+        staged.ip = 0x22edcu;
+        staged.compare_result = VF2_I960_COMPARE_EQUAL;
+        staged.arithmetic_control = (staged.arithmetic_control & ~7u) | 2u;
+    } else {
+        staged.ip = 0x22e98u;
+        staged.compare_result = VF2_I960_COMPARE_LESS;
+        staged.arithmetic_control = (staged.arithmetic_control & ~7u) | 4u;
+    }
+    staged.executed_instructions += 2u;
+    *cpu = staged;
+    return VF2_OK;
+}
