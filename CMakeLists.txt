@@ -196,7 +196,7 @@ add_executable(vf2rom tools/vf2rom/main.c)
 target_link_libraries(vf2rom PRIVATE vf2_core)
 vf2_set_project_warnings(vf2rom)
 
-add_executable(vf2i960 tools/vf2i960/main.c)
+add_executable(vf2i960 tools/vf2i960/main.c tools/vf2i960/tgp_lle.c)
 target_link_libraries(vf2i960 PRIVATE vf2_core)
 vf2_set_project_warnings(vf2i960)
 
@@ -1410,6 +1410,13 @@ if(VF2_BUILD_TESTS)
         add_test(NAME vf2_player_14640_compare_less_live_differential COMMAND vf2_player_14640_compare_less_live_tests "${VF2_ROM_DIR}")
         add_test(NAME vf2_player_14640_compare_tail_live_differential COMMAND vf2_player_14640_compare_tail_live_tests "${VF2_ROM_DIR}")
         add_test(NAME vf2_boot_differential COMMAND vf2i960 compare-boot "${VF2_ROM_DIR}")
+        # TGP device (tools/vf2i960/tgp_lle.c) on the uploaded program: the
+        # interpreter boots past the self-test into the attract phase 0x03.
+        add_test(NAME vf2_tgp_device_boot COMMAND vf2i960 boot-trace "${VF2_ROM_DIR}" 700 0 1)
+        set_tests_properties(vf2_tgp_device_boot PROPERTIES
+            ENVIRONMENT "VF2_TGP_LLE=1"
+            PASS_REGULAR_EXPRESSION "0x50002a=0x03.*TGP device: 3802 program words, 1 boots, [0-9]+ instructions, [0-9]+ words in, [0-9]+ words out, 0 unimplemented"
+            TIMEOUT 300)
         add_test(NAME vf2_initialization_differential COMMAND vf2i960 compare-init "${VF2_ROM_DIR}")
         add_test(NAME vf2_task_registry_differential COMMAND vf2i960 compare-task-registry "${VF2_ROM_DIR}")
         add_test(NAME vf2_task_catalog COMMAND vf2i960 tasks "${VF2_ROM_DIR}")
