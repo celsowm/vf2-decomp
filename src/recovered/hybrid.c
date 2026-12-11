@@ -2957,8 +2957,13 @@ static vf2_status hybrid_execute_player_1428c(
      * corridor enters with F0 0x80000882; the boot corridor enters with
      * F0 0x00000800 and no persistent scratch pointer. No other flag word
      * is admitted. */
+    /* The ROM-built fight park (scripts/fight_fixtures.sh: reset, coin,
+     * start, punch into the first round) enters with F0 0x80000800 and
+     * reaches 0x142c0 at the same 10869 / +10 / +10 with full live-state
+     * equality. */
     if (record_pointer != UINT32_C(0x0201c2fc) || scratch_base == 0u ||
         (player_flags != UINT32_C(0x00000800) &&
+         player_flags != UINT32_C(0x80000800) &&
          player_flags != UINT32_C(0x80000882))) {
         return VF2_ERROR_UNSUPPORTED;
     }
@@ -3418,6 +3423,11 @@ static vf2_status hybrid_execute_player_142c0(
         player == 0u || g1 > 1u) {
         return VF2_ERROR_UNSUPPORTED;
     }
+    /* Refuse the unmeasured fight-phase g1 == 1 shape before any write. */
+    status = hybrid_read_u8(machine, UINT32_C(0x0050002b), &phase);
+    if (status != VF2_OK || ((phase == 6u || phase == 7u) && g1 != 0u)) {
+        return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
+    }
     status = vf2_model2a_write_u32(machine, UINT32_C(0x00550000), 1u);
     if (status == VF2_OK) {
         status = vf2_model2a_read_u32(
@@ -3451,8 +3461,37 @@ static vf2_status hybrid_execute_player_142c0(
     if (status == VF2_OK) {
         status = hybrid_read_u8(machine, UINT32_C(0x0050002b), &phase);
     }
-    if (status != VF2_OK || phase == 6u || phase == 7u) {
-        return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
+    if (status != VF2_OK) {
+        return status;
+    }
+    if (phase == 6u || phase == 7u) {
+        /* Fight-phase skip: 0x142d4/0x142e0 branch past the 0x4b5d0 call
+         * to 0x142e8, set F0 bit 21 and leave at 0x14310 when 0x530005 is
+         * clear. Measured on the ROM-built fight park (phase 7, g1 == 0):
+         * 26 steps / +1 call / +1 ret, r2 still holding the 0x4b838
+         * return address. The g1 == 1 sibling of this path diverges in
+         * 0x4b838 and stays fail-closed. */
+        status = vf2_model2a_read_u32(machine, player, &player_flags);
+        if (status == VF2_OK) {
+            player_flags |= UINT32_C(1) << 21u;
+            status = vf2_model2a_write_u32(machine, player, player_flags);
+        }
+        if (status == VF2_OK) {
+            status = hybrid_read_u8(
+                machine, UINT32_C(0x00530005), &frame_phase
+            );
+        }
+        if (status != VF2_OK || frame_phase != 0u) {
+            return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
+        }
+        cpu->registers[2] = UINT32_C(0x000142c4);
+        cpu->registers[14u] = frame_phase;
+        cpu->registers[15u] = phase;
+        cpu->ip = UINT32_C(0x00014310);
+        cpu->executed_instructions += UINT64_C(26);
+        cpu->procedure_calls += UINT64_C(1);
+        cpu->procedure_returns += UINT64_C(1);
+        return VF2_OK;
     }
     status = hybrid_execute_player_4b5d0(
         machine, player, &table_pointer, &table_last_value

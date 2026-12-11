@@ -12374,6 +12374,11 @@ static int command_coverage(
     uint32_t frame = 0u;
     FILE *out = NULL;
     vf2_status status = VF2_OK;
+    uint32_t stop_ip = 0u;
+    int have_stop_ip = 0;
+    int stopped_at_ip = 0;
+    unsigned long stop_hit_target = 1ul;
+    unsigned long stop_hits = 0ul;
 
     memset(&machine, 0, sizeof(machine));
     memset(&cpu, 0, sizeof(cpu));
@@ -12391,6 +12396,19 @@ static int command_coverage(
         words = image_size / 4u;
         counts = (uint32_t *)calloc(words, sizeof(*counts));
         if (counts == NULL) status = VF2_ERROR_OUT_OF_MEMORY;
+    }
+    /* VF2_COVERAGE_STOP_IP=<hex> [VF2_COVERAGE_STOP_HIT=<n>]: stop just
+     * before the n-th execution (default 1) of that address and write the
+     * output snapshot there, to park a fixture at a routine entry. */
+    {
+        const char *stop_text = getenv("VF2_COVERAGE_STOP_IP");
+        const char *hit_text = getenv("VF2_COVERAGE_STOP_HIT");
+        if (stop_text != NULL && stop_text[0] != '\0') {
+            stop_ip = (uint32_t)strtoul(stop_text, NULL, 0);
+            have_stop_ip = 1;
+            stop_hit_target = hit_text != NULL ? strtoul(hit_text, NULL, 0) : 1ul;
+            if (stop_hit_target == 0ul) stop_hit_target = 1ul;
+        }
     }
     while (status == VF2_OK && frame < frames) {
         uint64_t steps = 0u;
@@ -12418,6 +12436,10 @@ static int command_coverage(
                 break;
             }
             ip = cpu.ip;
+            if (have_stop_ip && ip == stop_ip && ++stop_hits >= stop_hit_target) {
+                stopped_at_ip = 1;
+                break;
+            }
             if (ip < image_size) {
                 if (counts[ip / 4u] == 0u) ++distinct;
                 ++counts[ip / 4u];
@@ -12428,6 +12450,11 @@ static int command_coverage(
             status = vf2_i960_step(&cpu, &machine, NULL);
             if (status != VF2_OK) break;
             if (++steps >= per_frame_budget) { status = VF2_ERROR_UNSUPPORTED; break; }
+        }
+        if (stopped_at_ip) {
+            printf("coverage: stopped at ip 0x%08x (hit %lu) in frame %u\n",
+                   (unsigned)stop_ip, stop_hits, (unsigned)frame);
+            break;
         }
     }
     if (status == VF2_OK) {
