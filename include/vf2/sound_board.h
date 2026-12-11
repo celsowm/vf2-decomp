@@ -87,12 +87,12 @@ typedef struct vf2_sound_stream_maintenance_report {
     /* L2 stream tick (ROM 0x1f16, vector 26) diagnostics, measured
        v0852. descriptors_scanned = worker calls a completed walk made
        (8; 0 when the ring-count gate skipped the body). timers_expired
-       = countdowns that reached zero this tick (the first such body is
-       unmeasured, so a nonzero value comes with a refusal).
-       packets_emitted = prescaler beats filed: 0 while the emit body
-       is refused (never half-applied). escape_records /
-       pointer_handoffs / control_updates / bytes_consumed are retired
-       from the removed per-descriptor model and stay 0. Refusal
+       = countdowns (prescaler included) that reached zero this tick.
+       packets_emitted = ring packets filed by prescaler and workers.
+       escape_records = expired records that reached the 0x215A end
+       path; pointer_handoffs = expired records that advanced the +8
+       pointer list; bytes_consumed = stream bytes walked by expired
+       records without a handoff; control_updates stays 0. Refusal
        detail: refused_stage 0 = none, 1 = prescaler beat emit
        (0x21c2-0x2206), 2 = worker applier (0x1f92-0x1fba);
        refused_record = record index 0..7 (the prescaler lives in
@@ -531,15 +531,16 @@ vf2_status vf2_sound_board_probe_akira_l2_tenth_c(
     vf2_sound_music_c_followup_report *report
 );
 
-/* Original Akira entries #11/#12: B0 0A 40 and 07 FF 40.
+/* Original Akira entries #11/#12: B0 0A 40 and B0 07 7F (running
+ * status), via the general 0x1F7C worker resumed at 0x2130.
  * Opt-in atomic native micro-step; not a finished L2 timer tick. */
 vf2_status vf2_sound_board_probe_akira_l2_next_b0_07(
     vf2_sound_board *board,
     vf2_sound_music_b0_07_report *report
 );
 
-/* Akira #13/#14, original 80 B6 -> 80 36 7F and
- * 07 F8 0A -> 07 F8 0A. The second clears descriptor bit0.
+/* Akira #13/#14: C0 80 -> C0 00 00 and B6 07 F8 -> B6 07 78,
+ * both leaving the status bit0 retry set (0x89).
  * Explicit diagnostic, not a completed L2 tick. */
 vf2_status vf2_sound_board_probe_akira_l2_next_80_07(
     vf2_sound_board *board,
@@ -547,15 +548,17 @@ vf2_status vf2_sound_board_probe_akira_l2_next_80_07(
 );
 
 /* Finish ONLY the original Akira descriptor's first worker:
- * after the 14th packet at 0x212C, 0x2138..0x2158 commits
- * the next music pointer and a variable-length countdown.
+ * from the 14th packet at 0x212C it files packets #15..#32, then
+ * 0x2138..0x2158 commits the next music pointer and countdown.
  * Opt-in isolated probe; NOT the full L2 IRQ/scheduler. */
 vf2_status vf2_sound_board_probe_akira_l2_first_return(
     vf2_sound_board *board,
     vf2_sound_music_first_return_report *report
 );
 
-/* Execute the bounded 0x1f7c stream-interpreter packet paths. */
+/* One L2 stream tick (ROM 0x1F16): prescaler 0x21BA, then the
+ * general 0x1F7C worker on records 0..7, staged and committed only
+ * when every call reaches a modeled exit. */
 vf2_status vf2_sound_board_maintain_streams(
     vf2_sound_board *board,
     vf2_sound_stream_maintenance_report *report

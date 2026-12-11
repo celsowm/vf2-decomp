@@ -1277,7 +1277,8 @@ static void isolate_command(size_t command,
         CHECK(s == VF2_OK);
         CHECK(c == VF2_OK);
         CHECK(report.handled == 1);
-        CHECK(scsp_s == 1u);
+        /* Two descriptors (0x40E0, 0x40F0) match 9E 0A: two voices. */
+        CHECK(scsp_s == 2u);
         CHECK(scsp_c == scsp_s);
         CHECK(memcmp(board.scsp.registers, step_scsp.registers,
                      VF2_SCSP_REGISTER_BYTES) == 0);

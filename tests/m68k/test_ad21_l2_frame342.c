@@ -243,7 +243,15 @@ static void drain_ad21_ba_no_upload(void)
     CHECK(board.sound_ram[0x50001u] == 0x88u);
 }
 
-static void refuse(unsigned kind)
+/* Variants that the earlier bounded expander refused. The general
+ * 0x1F7C worker follows the original 68000 through all but one:
+ * any B-class header byte, a stream entered one byte late (B9 is a
+ * status byte too), a wrapping 8-bit count, an odd ring cursor
+ * (every store is MOVE.B), two armed records and a changed body all
+ * run to the FF 2F end. A broken terminator (FF 2E) makes the worker
+ * walk zeros until it leaves the mapped audio ROM, which is refused
+ * with nothing applied. */
+static void variant(unsigned kind)
 {
     vf2_sound_stream_maintenance_report report;
     uint8_t *record, *desc;
@@ -253,9 +261,9 @@ static void refuse(unsigned kind)
     desc = board.sound_ram + VF2_SOUND_DESCRIPTOR_BASE +
            VF2_SOUND_STREAM_DESCRIPTOR_BYTES;
     switch (kind) {
-    case 0u: record[1u] ^= 1u; break; /* Unknown B/CF header */
-    case 1u: record[50u] ^= 1u; break; /* Bad FF 2F terminator */
-    case 2u: ++desc[7u]; break; /* Unapproved adjacent record */
+    case 0u: record[1u] ^= 1u; break; /* Other B/CF header */
+    case 1u: record[50u] ^= 1u; break; /* Broken FF 2F terminator */
+    case 2u: ++desc[7u]; break; /* Stream entered one byte late */
     case 3u: board.sound_ram[VF2_SOUND_COMMAND_COUNT] = 244u; break;
     case 4u: ++board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR + 1u]; break;
     case 5u: {
@@ -263,17 +271,30 @@ static void refuse(unsigned kind)
         memcpy(other, desc, VF2_SOUND_STREAM_DESCRIPTOR_BYTES);
         break;
     }
-    case 6u: record[5u] ^= 1u; break; /* Incorrect BA body */
+    case 6u: record[5u] ^= 1u; break; /* Changed BA body */
     default: CHECK(0); return;
     }
     memcpy(before, board.sound_ram, sizeof(before));
     memcpy(&scsp_before, &board.scsp, sizeof(scsp_before));
     memset(&report, 0, sizeof(report));
     status = vf2_sound_board_maintain_streams(&board, &report);
-    CHECK(status == VF2_ERROR_UNSUPPORTED);
-    CHECK(report.refused_stage == 2u);
-    CHECK(memcmp(before, board.sound_ram, sizeof(before)) == 0);
-    CHECK(memcmp(&scsp_before, &board.scsp, sizeof(scsp_before)) == 0);
+    if (kind == 1u) {
+        CHECK(status == VF2_ERROR_UNSUPPORTED);
+        CHECK(report.refused_stage == 2u);
+        CHECK(report.refused_record == 1u);
+        CHECK(memcmp(before, board.sound_ram, sizeof(before)) == 0);
+        CHECK(memcmp(&scsp_before, &board.scsp, sizeof(scsp_before)) == 0);
+        return;
+    }
+    CHECK(status == VF2_OK);
+    CHECK(report.refused_stage == 0u);
+    CHECK(report.packets_emitted == (kind == 5u ? 24u : 12u));
+    CHECK(report.escape_records == (kind == 5u ? 2u : 1u));
+    CHECK(desc[0] == 0u && desc[1] == 0xffu);
+    CHECK(report.write_cursor_after ==
+          (kind == 4u ? 0x45u : kind == 5u ? 0x74u : 0x44u));
+    CHECK(board.sound_ram[VF2_SOUND_COMMAND_COUNT] ==
+          (kind == 3u ? 0u : kind == 5u ? 24u : 12u));
 }
 
 int main(void)
@@ -282,9 +303,9 @@ int main(void)
     positive();
     boundary();
     drain_ad21_ba_no_upload();
-    for (i = 0u; i < 7u; ++i) refuse(i);
+    for (i = 0u; i < 7u; ++i) variant(i);
     if (failed == 0) {
-        puts("AD21 B/CF 12 original-shaped commands and seven rollback refusals PASS");
+        puts("AD21 B/CF 12 original-shaped commands and seven variants PASS");
     }
     return failed != 0;
 }
