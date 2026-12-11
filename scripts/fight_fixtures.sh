@@ -28,7 +28,13 @@ VF2_COVERAGE_STOP_IP=0x14288 VF2_COVERAGE_STOP_HIT=2 "$BUILD/vf2i960" coverage "
 # First fa_rob fighter-exchange entry 0x1442c of the round (phase 0x09):
 # the park the vf2_player_1442c/1453c/14640 live tests restore.
 VF2_COVERAGE_STOP_IP=0x1442c "$BUILD/vf2i960" coverage "$ROMS" fight-select.vf2snap 600 /dev/null "5:16,15:0" park-1442c.vf2snap | grep -E "stopped|final"
+# Fighter parks derived from park-1442c by patching one fighter record and
+# stepping the reference to the arm under test (tools/make_player_park.c).
+"$BUILD/make_player_park" "$ROMS" park-1442c.vf2snap park-14640-sib.vf2snap 0x14640 1 f0:0x194:2:1 f0:0x198:4:0 f0:0x654:4:0
+"$BUILD/make_player_park" "$ROMS" park-1442c.vf2snap park-1442c-s25.vf2snap 0x144b0 1 f0:0x197:1:25 f0:0x194:2:0
+"$BUILD/make_player_park" "$ROMS" park-1442c.vf2snap park-1442c-s25-nt.vf2snap 0x144b0 1 f0:0x197:1:25 f0:0x194:2:0 f1:0x808:2:1 f1:0x1aa:2:100
+
 cd ..
 # The tests open out/... relative to the build directory.
 [ -e "$BUILD/out" ] || ln -s "$(pwd)/out" "$BUILD/out"
-echo "fixtures in out/: fight-14288.vf2snap fight-14288-p2.vf2snap park-1442c.vf2snap"
+echo "fixtures in out/: fight-14288.vf2snap fight-14288-p2.vf2snap park-1442c.vf2snap park-14640-sib.vf2snap park-1442c-s25.vf2snap park-1442c-s25-nt.vf2snap"

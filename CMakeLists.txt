@@ -219,6 +219,9 @@ vf2_set_project_warnings(vf2m68k)
 add_executable(make_orchestrator_snap tools/make_orchestrator_snap.c)
 target_link_libraries(make_orchestrator_snap PRIVATE vf2_core)
 vf2_set_project_warnings(make_orchestrator_snap)
+add_executable(make_player_park tools/make_player_park.c)
+target_link_libraries(make_player_park PRIVATE vf2_core)
+vf2_set_project_warnings(make_player_park)
 
 # Build-time i960->C recompiler (plan phase 4, Option B; docs/VF2LIFT.md).
 # The tool always builds; the generated C is opt-in and never committed.

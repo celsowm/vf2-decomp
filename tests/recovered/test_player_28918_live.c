@@ -7,15 +7,15 @@
  *     --set-reg r0=0 ... (all other regs 0) --set-u16 <fighter>+0x1AA=<ctr> \
  *     --until 0x28274
  *     F0 counter 2  -> 1088 steps, ip == 0x28274
- *     F1 counter 2  -> 1920 steps, ip == 0x28274
+ *     F1 counter 2  -> 1920 steps, ip == 0x28274 (1168 on park-1442c,
+ *                      whose second fighter uses selector 0x4ca)
  *     F0 counter 0  -> 1058 steps, ip == 0x28274
  *     F0 counter 30 -> 1060 steps, ip == 0x28274
  *
- * The fixture restores the measured live snapshot
- * out/player-14288-natres.vf2snap (fighter curve tables at 0x520000 /
- * 0x5207c8; if the file is absent, regenerate it via the 0x14288
- * corridor recipe in fa_player_downstream_dual_base_v0706.md and the
- * 0x14288 live tests), applies the counter mutation, zeroes registers
+ * The original out/player-14288-natres.vf2snap park was lost.  The
+ * fixture now restores out/park-1442c.vf2snap (built from the ROM by
+ * scripts/fight_fixtures.sh, after both fighters have expanded their
+ * curve tables at 0x520000 / 0x5207c8), applies the counter mutation, zeroes registers
  * except sp/fp/g7/g11/g12, runs the reference 0x27d00 -> 0x28274
  * window, then proves the native
  * vf2_hybrid_player_28918_execute_for_test chain step/call/ret-locked
@@ -117,9 +117,9 @@ static void run_rom_case(
     }
     ok = (vf2_i960_snapshot_read_file(
               &snap,
-              "D:/ia/vf2-decomp/out/player-14288-natres.vf2snap") == VF2_OK ||
+              "D:/ia/vf2-decomp/out/park-1442c.vf2snap") == VF2_OK ||
           vf2_i960_snapshot_read_file(
-              &snap, "out/player-14288-natres.vf2snap") == VF2_OK);
+              &snap, "out/park-1442c.vf2snap") == VF2_OK);
     CHECK(ok);
     if (!ok) {
         vf2_model2a_shutdown(&reference_machine);
@@ -276,7 +276,7 @@ static void run_rom_differential(const char *rom_directory)
     run_rom_case(main_rom, main_rom_size, main_data, main_data_size,
                  UINT32_C(0x00510980), 2u, UINT64_C(1088));
     run_rom_case(main_rom, main_rom_size, main_data, main_data_size,
-                 UINT32_C(0x00512980), 2u, UINT64_C(1920));
+                 UINT32_C(0x00512980), 2u, UINT64_C(1168));
     run_rom_case(main_rom, main_rom_size, main_data, main_data_size,
                  UINT32_C(0x00510980), 0u, UINT64_C(1058));
     run_rom_case(main_rom, main_rom_size, main_data, main_data_size,

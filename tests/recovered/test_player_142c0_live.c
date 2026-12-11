@@ -26,7 +26,12 @@
  *   span.  At the boundary the ROM leaves r15 == game phase (byte
  *   0x0050002b) and r14 == frame phase (byte 0x00530005, 0 here).
  *
- * The fixture restores the measured live snapshot out/pre14288.vf2snap
+ * The original out/pre14288.vf2snap park was lost.  The fixture now
+ * restores out/fight-14288.vf2snap (built from the ROM by
+ * scripts/fight_fixtures.sh), which reaches 0x142c0 in the same 10869
+ * steps / +10 calls.  That park is in a game phase that skips the 0x4b5d0
+ * lookup (26-step / +1-call body), so a second run forces game phase 9 at
+ * the body entry to take it (54 steps / +3 calls).  It loads the park
  * into both machines and runs the reference interpreter against the
  * native wrappers through 0x14310.  No synthetic work-RAM seed is
  * constructed; ROM/main_data differences versus the frozen snapshot are
@@ -51,8 +56,8 @@
 #define PLAYER_142C0_RETURN UINT32_C(0x00014310)
 
 #define REF_TOTAL_TO_BODY UINT64_C(10869)
-#define REF_TOTAL_TO_RETURN UINT64_C(10925)
-#define REF_BODY_STEPS UINT64_C(56)
+#define REF_BODY_STEPS_SKIP UINT64_C(26)
+#define REF_BODY_STEPS UINT64_C(54)
 #define REF_BODY_CALLS UINT64_C(3)
 #define REF_BODY_RETS UINT64_C(3)
 
@@ -90,7 +95,10 @@ static void run_rom_case(
     size_t main_rom_size,
     const uint8_t *main_data,
     size_t main_data_size,
-    int use_g1_one
+    int use_g1_one,
+    int force_phase,
+    uint64_t body_steps,
+    uint64_t body_calls
 )
 {
     vf2_model2a reference_machine;
@@ -125,9 +133,9 @@ static void run_rom_case(
     }
     ok = (vf2_i960_snapshot_read_file(
               &snap,
-              "D:/ia/vf2-decomp/out/pre14288.vf2snap") == VF2_OK ||
+              "D:/ia/vf2-decomp/out/fight-14288.vf2snap") == VF2_OK ||
           vf2_i960_snapshot_read_file(
-              &snap, "out/pre14288.vf2snap") == VF2_OK);
+              &snap, "out/fight-14288.vf2snap") == VF2_OK);
     CHECK(ok);
     if (!ok) {
         vf2_model2a_shutdown(&reference_machine);
@@ -223,8 +231,15 @@ static void run_rom_case(
     CHECK(compare_status == VF2_OK);
     CHECK(diff.equal);
 
-    /* Reference: step the 0x142c0 body to its 0x14310 return
-     * (56 steps / +3 calls / +3 rets). */
+    if (force_phase >= 0) {
+        const uint8_t phase = (uint8_t)force_phase;
+        CHECK(vf2_model2a_write(&reference_machine, UINT32_C(0x0050002b),
+                                &phase, 1u) == VF2_OK);
+        CHECK(vf2_model2a_write(&native_machine, UINT32_C(0x0050002b),
+                                &phase, 1u) == VF2_OK);
+    }
+
+    /* Reference: step the 0x142c0 body to its 0x14310 return. */
     steps = 0u;
     while (reference_cpu.ip != PLAYER_142C0_RETURN && steps < 2048u) {
         reference_status =
@@ -239,9 +254,11 @@ static void run_rom_case(
     reference_instructions =
         reference_cpu.executed_instructions - snap_instructions;
     CHECK(reference_instructions ==
-          REF_TOTAL_TO_RETURN - (use_g1_one ? UINT64_C(1) : UINT64_C(0)));
-    CHECK(reference_cpu.procedure_calls - snap_calls == UINT64_C(13));
-    CHECK(reference_cpu.procedure_returns - snap_returns == UINT64_C(13));
+          REF_TOTAL_TO_BODY + body_steps + (use_g1_one ? 1u : 0u));
+    CHECK(reference_cpu.procedure_calls - snap_calls ==
+          UINT64_C(10) + body_calls);
+    CHECK(reference_cpu.procedure_returns - snap_returns ==
+          UINT64_C(10) + body_calls);
 
     /* Native: the 0x142c0 body. */
     native_status = vf2_hybrid_player_142c0_execute_for_test(
@@ -251,12 +268,15 @@ static void run_rom_case(
     native_instructions =
         native_cpu.executed_instructions - snap_instructions;
     CHECK(native_instructions ==
-          REF_TOTAL_TO_RETURN - (use_g1_one ? UINT64_C(1) : UINT64_C(0)));
-    CHECK(native_cpu.procedure_calls - snap_calls == UINT64_C(13));
-    CHECK(native_cpu.procedure_returns - snap_returns == UINT64_C(13));
+          REF_TOTAL_TO_BODY + body_steps + (use_g1_one ? 1u : 0u));
+    CHECK(native_cpu.procedure_calls - snap_calls ==
+          UINT64_C(10) + body_calls);
+    CHECK(native_cpu.procedure_returns - snap_returns ==
+          UINT64_C(10) + body_calls);
 
     printf(
-        "player-142c0-live ref=%llu native=%llu calls=%llu/%llu rets=%llu/%llu\n",
+        "player-142c0-live phase=%d ref=%llu native=%llu calls=%llu/%llu rets=%llu/%llu\n",
+        force_phase,
         (unsigned long long)reference_instructions,
         (unsigned long long)native_instructions,
         (unsigned long long)(reference_cpu.procedure_calls - snap_calls),
@@ -311,8 +331,12 @@ static void run_rom_differential(const char *rom_directory, int use_g1_one)
         return;
     }
 
+    /* The fight park is in a game phase (6 or 7) that skips the 0x4b5d0
+     * table lookup; the forced phase 9 run takes it. */
     run_rom_case(main_rom, main_rom_size, main_data, main_data_size,
-                 use_g1_one);
+                 use_g1_one, -1, REF_BODY_STEPS_SKIP, UINT64_C(1));
+    run_rom_case(main_rom, main_rom_size, main_data, main_data_size,
+                 use_g1_one, 9, REF_BODY_STEPS, REF_BODY_CALLS);
 
     free(main_rom);
     free(main_data);

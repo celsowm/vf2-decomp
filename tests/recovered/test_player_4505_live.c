@@ -39,8 +39,10 @@
  *   (+0x10 = 0x501500, +0x0c = 0x142f4, g0 = +0x640, g1 = +0x04,
  *   g2 = +0x1b0; 7 steps, no calls, no CC write) -> 0x142c0.
  *
- * The fixture restores the measured base, natres and boot snapshots
- * (entry +0x1a4 == 0, CC=NONE) into both machines and runs the reference
+ * The original pre14288/natres/boot parks were lost.  The fixture now
+ * restores out/fight-14288.vf2snap (built from the ROM by
+ * scripts/fight_fixtures.sh; same 1622-step corridor and 10869-step head
+ * span, entry +0x1a4 == 0, CC=NONE) into both machines and runs the reference
  * interpreter against the native corridor; no synthetic work-RAM seed is
  * constructed.
  * ROM/main_data differences versus the frozen snapshots are served by the
@@ -272,9 +274,8 @@ static void run_rom_case(
     size_t main_data_size
 )
 {
-    /* Both machines restore the measured live snapshot
-     * out/pre14288.vf2snap (parked at 0x14288 via the 0x13f08 prefix
-     * drive); ROM images are re-attached after restore exactly like
+    /* Both machines restore the ROM-built fight park
+     * out/fight-14288.vf2snap (parked at 0x14288); ROM images are re-attached after restore exactly like
      * the probe harness and the coli snapshot fixtures.  No synthetic
      * work-RAM seed: the snapshot carries the full live entry state
      * (entry +0x1a4 == 0, CC=NONE). */
@@ -315,9 +316,9 @@ static void run_rom_case(
         ? vf2_i960_snapshot_read_file(&snap, test_snapshot_path) == VF2_OK
         : (vf2_i960_snapshot_read_file(
                &snap,
-               "D:/ia/vf2-decomp/out/pre14288.vf2snap") == VF2_OK ||
+               "D:/ia/vf2-decomp/out/fight-14288.vf2snap") == VF2_OK ||
            vf2_i960_snapshot_read_file(
-               &snap, "out/pre14288.vf2snap") == VF2_OK);
+               &snap, "out/fight-14288.vf2snap") == VF2_OK);
     CHECK(ok);
     if (!ok) {
         vf2_model2a_shutdown(&reference_machine);
@@ -609,12 +610,10 @@ static void run_rom_differential(const char *rom_directory)
     test_initial_state_flags = 0u;
     test_corridor_only = 0;
     test_selector = UINT32_C(0x00000505);
+    /* The natres and boot parks of earlier versions were lost; the fight
+     * parks built by scripts/fight_fixtures.sh cover both fighters in the
+     * vf2_player_fight_14288 tests. */
     run_rom_case(main_rom, main_rom_size, main_data, main_data_size);
-    test_snapshot_path = "D:/ia/vf2-decomp/out/pre14288-natres.vf2snap";
-    run_rom_case(main_rom, main_rom_size, main_data, main_data_size);
-    test_snapshot_path = "D:/ia/vf2-decomp/out/pre14288-boot.vf2snap";
-    run_rom_case(main_rom, main_rom_size, main_data, main_data_size);
-    test_snapshot_path = NULL;
     test_selector = UINT32_C(0x00000284);
     test_corridor_only = 1;
     test_initial_state_flags = 0u;
