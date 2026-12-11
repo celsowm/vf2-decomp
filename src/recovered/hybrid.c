@@ -1,6 +1,7 @@
 #include "vf2/hybrid.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -1357,6 +1358,717 @@ uint32_t vf2_hybrid_player_19ef8_measured_mask_at_for_test(size_t index)
     return vf2_hybrid_player_19ef8_measured_masks[index];
 }
 
+/* ROM 0x26ef0: pose stream expansion and census, translated instruction
+ * by instruction.  The routine reads the 0x2120004 stream for the
+ * +0x1a8 selector, expands 20 x 3 two-bit codes into the scratch block at
+ * +0xbd8 (+0x78c), stores the stream cursors at +0x780/+0x784/+0x788,
+ * and then walks the codes:
+ *   > 5  r7 += 12 * stream byte (g2++)        (0x27090)
+ *   == 5 r7 += 4 * stream byte (g2++)         (0x270ac)
+ *   == 4 r7 += 4 (one skipped word)           (0x27084)
+ *   == 3 no data                              (0x27080)
+ *   == 2 four cvtri'd words -> table target   (0x27024), group ends
+ *   == 1 three cvtri'd words -> table target  (0x26fe4), group ends
+ *   == 0 ldt (r7) -> stt +0x80(g7)            (0x26fd4), group ends
+ * A group-ending code advances g5 by 3 from its current byte, exactly as
+ * the ROM does.  Every store is buffered and every read goes through the
+ * buffer, so a refused conversion (cvtri of a non-finite or out-of-range
+ * real) leaves memory untouched.  The count includes the routine's own
+ * `ret` but not the caller's `call`. */
+#define PLAYER_26EF0_MAX_WRITES 1024u
+
+typedef struct player_26ef0_store {
+    uint32_t address;
+    uint32_t size;
+    uint8_t bytes[12];
+} player_26ef0_store;
+
+typedef struct player_26ef0_state {
+    vf2_model2a *machine;
+    player_26ef0_store writes[PLAYER_26EF0_MAX_WRITES];
+    size_t write_count;
+} player_26ef0_state;
+
+typedef struct player_26ef0_result {
+    uint64_t steps;
+    uint32_t g2;
+    uint32_t g5;
+    uint32_t g6;
+} player_26ef0_result;
+
+static vf2_status player_26ef0_read(
+    const player_26ef0_state *state,
+    uint32_t address,
+    uint8_t *destination,
+    uint32_t size
+)
+{
+    uint32_t offset = 0u;
+    vf2_status status = vf2_model2a_read(
+        state->machine, address, destination, size
+    );
+    size_t index = 0u;
+
+    if (status != VF2_OK) {
+        return status;
+    }
+    /* Later buffered stores win, so apply them oldest first. */
+    for (index = 0u; index < state->write_count; ++index) {
+        const player_26ef0_store *write = &state->writes[index];
+        for (offset = 0u; offset < size; ++offset) {
+            const uint32_t byte_address = address + offset;
+            if (byte_address >= write->address &&
+                byte_address - write->address < write->size) {
+                destination[offset] =
+                    write->bytes[byte_address - write->address];
+            }
+        }
+    }
+    return VF2_OK;
+}
+
+static vf2_status player_26ef0_read_u8(
+    const player_26ef0_state *state, uint32_t address, uint32_t *value
+)
+{
+    uint8_t byte = 0u;
+    const vf2_status status = player_26ef0_read(state, address, &byte, 1u);
+    *value = byte;
+    return status;
+}
+
+static vf2_status player_26ef0_read_u32(
+    const player_26ef0_state *state, uint32_t address, uint32_t *value
+)
+{
+    uint8_t bytes[4] = {0u, 0u, 0u, 0u};
+    const vf2_status status = player_26ef0_read(state, address, bytes, 4u);
+    *value = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8u) |
+             ((uint32_t)bytes[2] << 16u) | ((uint32_t)bytes[3] << 24u);
+    return status;
+}
+
+static vf2_status player_26ef0_write(
+    player_26ef0_state *state,
+    uint32_t address,
+    const uint8_t *bytes,
+    uint32_t size
+)
+{
+    player_26ef0_store *write = NULL;
+
+    if (state->write_count >= PLAYER_26EF0_MAX_WRITES ||
+        size > sizeof(write->bytes)) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    write = &state->writes[state->write_count++];
+    write->address = address;
+    write->size = size;
+    memcpy(write->bytes, bytes, size);
+    return VF2_OK;
+}
+
+static vf2_status player_26ef0_write_u32(
+    player_26ef0_state *state, uint32_t address, uint32_t value
+)
+{
+    const uint8_t bytes[4] = {
+        (uint8_t)value, (uint8_t)(value >> 8u),
+        (uint8_t)(value >> 16u), (uint8_t)(value >> 24u)
+    };
+    return player_26ef0_write(state, address, bytes, 4u);
+}
+
+/* 0x26fe4 / 0x2702c shared head: set bit (r3 - 12) in +0xbdc and fetch
+ * the 0x29724 jump word.  The ROM `setbit` uses the low five bits. */
+static vf2_status player_26ef0_mark_target(
+    player_26ef0_state *state,
+    uint32_t player,
+    uint32_t outer,
+    uint32_t *target
+)
+{
+    const uint32_t index = outer - 12u;
+    uint32_t mark = 0u;
+    uint32_t jump_word = 0u;
+    uint8_t mark_byte = 0u;
+    vf2_status status = player_26ef0_read_u8(
+        state, player + UINT32_C(0xbdc), &mark
+    );
+
+    if (status != VF2_OK) {
+        return status;
+    }
+    mark |= UINT32_C(1) << (index & 31u);
+    mark_byte = (uint8_t)mark;
+    status = player_26ef0_write(
+        state, player + UINT32_C(0xbdc), &mark_byte, 1u
+    );
+    if (status == VF2_OK) {
+        status = player_26ef0_read_u32(
+            state, UINT32_C(0x00029724) + index * UINT32_C(4), &jump_word
+        );
+    }
+    *target = jump_word + player;
+    return status;
+}
+
+static vf2_status player_26ef0_store_converted(
+    player_26ef0_state *state,
+    const vf2_i960_cpu *cpu,
+    uint32_t target,
+    const uint32_t *bits,
+    uint32_t count
+)
+{
+    uint8_t halfwords[8] = {0u};
+    uint32_t index = 0u;
+    vf2_status status = VF2_OK;
+
+    for (index = 0u; status == VF2_OK && index < count; ++index) {
+        uint32_t converted = 0u;
+        status = hybrid_player_convert_real_to_integer(
+            cpu, bits[index], &converted
+        );
+        halfwords[index * 2u] = (uint8_t)converted;
+        halfwords[index * 2u + 1u] = (uint8_t)(converted >> 8u);
+    }
+    return status == VF2_OK
+        ? player_26ef0_write(state, target, halfwords, count * 2u)
+        : status;
+}
+
+static vf2_status player_26ef0_body(
+    player_26ef0_state *state_pointer,
+    const vf2_i960_cpu *cpu,
+    uint32_t player,
+    uint32_t scratch_base,
+    uint32_t entry_g2,
+    uint32_t entry_g5,
+    player_26ef0_result *result
+)
+{
+    vf2_model2a *machine = state_pointer->machine;
+    uint8_t selector_bytes[2] = {0u, 0u};
+    int32_t selector = 0;
+    uint32_t r9 = 0u;
+    uint32_t r8 = 0u;
+    uint32_t r7 = 0u;
+    uint32_t r11 = 0u;
+    uint32_t r12 = 0u;
+    uint32_t g5 = 0u;
+    uint32_t g2 = entry_g2;
+    uint32_t outer = 0u;
+    uint32_t inner = 0u;
+    uint64_t steps = 2u; /* ldos, cmpobe */
+    vf2_status status = VF2_OK;
+
+    status = vf2_model2a_read(
+        machine, player + UINT32_C(0x1a8), selector_bytes, 2u
+    );
+    if (status != VF2_OK) {
+        return status;
+    }
+    selector = (int32_t)(int16_t)(uint16_t)(
+        (uint16_t)selector_bytes[0] | ((uint16_t)selector_bytes[1] << 8u));
+    if (selector == 0) {
+        /* 0x26ef4 `cmpobe 0,r5` -> 0x270d0 `ret`. */
+        result->steps = steps + 1u;
+        result->g2 = entry_g2;
+        result->g5 = entry_g5;
+        result->g6 = cpu->registers[VF2_I960_G0_REGISTER + 6u];
+        return VF2_OK;
+    }
+    status = player_26ef0_read_u32(
+        state_pointer,
+        UINT32_C(0x02120004) + (uint32_t)selector * UINT32_C(4),
+        &r9
+    );
+    if (status != VF2_OK) {
+        return status;
+    }
+    r9 += 2u;
+    r8 = r9 + 20u;
+    g5 = scratch_base + UINT32_C(0x78c);
+    steps += 9u; /* ld .. mov 0,r3 */
+
+    /* 0x26f20..0x26f74: 20 status bytes, three two-bit codes each. */
+    for (outer = 0u; status == VF2_OK && outer < 20u; ++outer) {
+        uint32_t shift = 0u;
+        steps += 1u; /* mov 0,r6 */
+        for (shift = 0u; status == VF2_OK && shift < 6u; shift += 2u) {
+            uint32_t raw = 0u;
+            uint32_t code = 0u;
+            uint32_t mode = 0u;
+            uint8_t code_byte = 0u;
+
+            status = player_26ef0_read_u8(state_pointer, r9, &raw);
+            if (status != VF2_OK) {
+                break;
+            }
+            steps += 4u; /* ldob, shro, and, cmpobe */
+            mode = (raw >> 6u) & 3u;
+            if (mode != 0u) {
+                code = mode - 1u;
+                steps += 2u; /* subo, b */
+            } else {
+                code = ((raw >> shift) & 3u) + 3u;
+                steps += 3u; /* shro, and, addo */
+            }
+            code_byte = (uint8_t)code;
+            status = player_26ef0_write(state_pointer, g5, &code_byte, 1u);
+            ++g5;
+            steps += 3u; /* stob, addo, cmpobge */
+            if (status == VF2_OK && code > 4u) {
+                uint32_t count = 0u;
+                status = player_26ef0_read_u8(state_pointer, r8, &count);
+                r11 += count;
+                ++r8;
+                ++r12;
+                steps += 4u;
+            }
+            steps += 2u; /* addo 2,r6; cmpobg */
+        }
+        ++r9;
+        steps += 3u; /* addo r9, addo r3, cmpobg */
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+
+    /* 0x26f78..0x26fb0. */
+    status = player_26ef0_write_u32(state_pointer, scratch_base + UINT32_C(0x784), r9);
+    {
+        const uint32_t pad = (4u - ((r12 + 22u) & 3u)) & 3u;
+        r8 += pad;
+    }
+    if (status == VF2_OK) {
+        status = player_26ef0_write_u32(
+            state_pointer, scratch_base + UINT32_C(0x788), r8
+        );
+    }
+    r7 = r8 + (r11 << 2u);
+    if (status == VF2_OK) {
+        status = player_26ef0_write_u32(
+            state_pointer, scratch_base + UINT32_C(0x780), r7
+        );
+    }
+    g2 = r9;
+    g5 = scratch_base + UINT32_C(0x78c);
+    if (status == VF2_OK) {
+        const uint8_t zero = 0u;
+        status = player_26ef0_write(
+            state_pointer, player + UINT32_C(0xbdc), &zero, 1u
+        );
+    }
+    steps += 15u;
+
+    /* 0x26fb4..0x270cc census. */
+    for (outer = 0u; status == VF2_OK && outer < 20u; ++outer) {
+        steps += 1u; /* mov r10,r9 */
+        for (inner = 0u; status == VF2_OK && inner < 3u; ++inner) {
+            uint32_t code = 0u;
+            int group_ends = 0;
+
+            status = player_26ef0_read_u8(state_pointer, g5, &code);
+            if (status != VF2_OK) {
+                break;
+            }
+            steps += 2u; /* ldob, cmpobl 5 */
+            if (code > 5u) {
+                uint32_t count = 0u;
+                status = player_26ef0_read_u8(state_pointer, g2, &count);
+                ++g2;
+                r7 += count * 12u;
+                steps += 7u;
+            } else if (code == 5u) {
+                uint32_t count = 0u;
+                status = player_26ef0_read_u8(state_pointer, g2, &count);
+                ++g2;
+                r7 += count * 4u;
+                steps += 1u + 4u;
+            } else if (code == 4u) {
+                uint32_t skipped = 0u;
+                status = player_26ef0_read_u32(state_pointer, r7, &skipped);
+                r7 += 4u;
+                steps += 2u + 3u;
+            } else if (code == 3u) {
+                steps += 3u + 1u;
+            } else if (code == 2u) {
+                uint32_t target = 0u;
+                uint32_t bits[4] = {0u, 0u, 0u, 0u};
+                uint32_t word = 0u;
+                status = player_26ef0_read_u32(state_pointer, r7, &bits[0]);
+                r7 += 4u;
+                for (word = 1u; status == VF2_OK && word < 4u; ++word) {
+                    status = player_26ef0_read_u32(
+                        state_pointer, r7 + word * 4u, &bits[word]
+                    );
+                }
+                if (status == VF2_OK) {
+                    status = player_26ef0_mark_target(
+                        state_pointer, player, outer, &target
+                    );
+                }
+                if (status == VF2_OK) {
+                    status = player_26ef0_store_converted(
+                        state_pointer, cpu, target, bits, 4u
+                    );
+                }
+                r7 += 16u;
+                steps += 4u + 20u;
+                group_ends = 1;
+            } else if (code == 1u) {
+                uint32_t target = 0u;
+                uint32_t bits[3] = {0u, 0u, 0u};
+                uint32_t word = 0u;
+                status = player_26ef0_mark_target(
+                    state_pointer, player, outer, &target
+                );
+                for (word = 0u; status == VF2_OK && word < 3u; ++word) {
+                    status = player_26ef0_read_u32(
+                        state_pointer, r7 + word * 4u, &bits[word]
+                    );
+                }
+                if (status == VF2_OK) {
+                    status = player_26ef0_store_converted(
+                        state_pointer, cpu, target, bits, 3u
+                    );
+                }
+                r7 += 12u;
+                steps += 5u + 15u;
+                group_ends = 1;
+            } else {
+                uint8_t triple[12] = {0u};
+                status = player_26ef0_read(state_pointer, r7, triple, 12u);
+                if (status == VF2_OK) {
+                    status = player_26ef0_write(
+                        state_pointer, player + UINT32_C(0x80), triple, 12u
+                    );
+                }
+                r7 += 12u;
+                steps += 5u + 4u;
+                group_ends = 1;
+            }
+            if (group_ends) {
+                g5 += 3u;
+                steps += 2u; /* addo 3,g5; b 0x270c8 */
+                break;
+            }
+            ++g5;
+            steps += 3u; /* addo g5, addo r9, cmpobg */
+        }
+        steps += 2u; /* addo r3, cmpobg */
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    steps += 1u; /* ret */
+
+    {
+        size_t index = 0u;
+        for (index = 0u; status == VF2_OK && index < state_pointer->write_count;
+             ++index) {
+            status = vf2_model2a_write(
+                machine, state_pointer->writes[index].address,
+                state_pointer->writes[index].bytes, state_pointer->writes[index].size
+            );
+        }
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    result->steps = steps;
+    result->g2 = g2;
+    result->g5 = g5;
+    result->g6 = scratch_base;
+    return VF2_OK;
+}
+
+static vf2_status player_execute_26ef0(
+    vf2_model2a *machine,
+    const vf2_i960_cpu *cpu,
+    uint32_t player,
+    uint32_t scratch_base,
+    uint32_t entry_g2,
+    uint32_t entry_g5,
+    player_26ef0_result *result
+)
+{
+    player_26ef0_state *heap_state = NULL;
+    vf2_status status = VF2_OK;
+
+    if (machine == NULL || cpu == NULL || result == NULL) {
+        return VF2_ERROR_INVALID_ARGUMENT;
+    }
+    heap_state = (player_26ef0_state *)calloc(1u, sizeof(*heap_state));
+    if (heap_state == NULL) {
+        return VF2_ERROR_OUT_OF_MEMORY;
+    }
+    heap_state->machine = machine;
+    status = player_26ef0_body(heap_state, cpu, player, scratch_base,
+                               entry_g2, entry_g5, result);
+    free(heap_state);
+    return status;
+}
+
+/* ROM 0x27b5c: per-slot record expander called five times by the
+ * 0x270d4 wrapper, translated instruction by instruction with the same
+ * buffered stores as 0x26ef0.  The expansion half matches 0x26ef0 but
+ * uses the fixed scratch block 0x50e2d0 and keeps its cursors in
+ * registers.  The census copies words to g3:
+ *   > 5  copy (r7), r7 += 12 * stream byte (g2++)   (0x27c60)
+ *   == 5 copy (r7), r7 += 4 * stream byte (g2++)    (0x27c88)
+ *   == 4 copy (r7), r7 += 4                         (0x27c4c)
+ *   == 3 store zero                                 (0x27c40)
+ *   == 2 group ends, no data                        (0x27c38)
+ *   <= 1 copy three words, group ends               (0x27c28)
+ * and the tail converts the 36 words from g3 - 0xf0 in place with
+ * cvtri/stis (the low halfword of each word is replaced).  The count includes the routine's `ret`. */
+typedef struct player_27b5c_result {
+    uint64_t steps;
+    uint32_t g2;
+    uint32_t g3;
+    uint32_t g5;
+    uint32_t g6;
+} player_27b5c_result;
+
+static vf2_status player_execute_27b5c(
+    player_26ef0_state *state,
+    const vf2_i960_cpu *cpu,
+    uint32_t selector_word,
+    uint32_t destination,
+    player_27b5c_result *result
+)
+{
+    const uint32_t scratch_base = UINT32_C(0x0050e2d0);
+    uint32_t r9 = 0u;
+    uint32_t r8 = 0u;
+    uint32_t r7 = 0u;
+    uint32_t r11 = 0u;
+    uint32_t r12 = 0u;
+    uint32_t g5 = scratch_base + UINT32_C(0x78c);
+    uint32_t g3 = destination;
+    uint32_t g2 = 0u;
+    uint32_t outer = 0u;
+    uint32_t inner = 0u;
+    uint32_t counter = 0u;
+    uint64_t steps = 9u; /* ld .. mov 0,r3 */
+    vf2_status status = VF2_OK;
+
+    status = player_26ef0_read_u32(
+        state, UINT32_C(0x02120004) + selector_word * UINT32_C(4), &r9
+    );
+    if (status != VF2_OK) {
+        return status;
+    }
+    r9 += 2u;
+    r8 = r9 + 20u;
+
+    for (outer = 0u; status == VF2_OK && outer < 20u; ++outer) {
+        uint32_t shift = 0u;
+        steps += 1u;
+        for (shift = 0u; status == VF2_OK && shift < 6u; shift += 2u) {
+            uint32_t raw = 0u;
+            uint32_t code = 0u;
+            uint32_t mode = 0u;
+            uint8_t code_byte = 0u;
+
+            status = player_26ef0_read_u8(state, r9, &raw);
+            if (status != VF2_OK) {
+                break;
+            }
+            steps += 4u;
+            mode = (raw >> 6u) & 3u;
+            if (mode != 0u) {
+                code = mode - 1u;
+                steps += 2u;
+            } else {
+                code = ((raw >> shift) & 3u) + 3u;
+                steps += 3u;
+            }
+            code_byte = (uint8_t)code;
+            status = player_26ef0_write(state, g5, &code_byte, 1u);
+            ++g5;
+            steps += 3u;
+            if (status == VF2_OK && code > 4u) {
+                uint32_t count = 0u;
+                status = player_26ef0_read_u8(state, r8, &count);
+                r11 += count;
+                ++r8;
+                ++r12;
+                steps += 4u;
+            }
+            steps += 2u;
+        }
+        ++r9;
+        steps += 3u;
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    r8 += (4u - ((r12 + 22u) & 3u)) & 3u;
+    r7 = r8 + (r11 << 2u);
+    g2 = r9;
+    g5 = scratch_base + UINT32_C(0x78c);
+    steps += 11u; /* 0x27be0 .. 0x27c08 */
+
+    for (outer = 0u; status == VF2_OK && outer < 20u; ++outer) {
+        steps += 1u; /* mov r10,r9 */
+        for (inner = 0u; status == VF2_OK && inner < 3u; ++inner) {
+            uint32_t code = 0u;
+            uint32_t word = 0u;
+
+            status = player_26ef0_read_u8(state, g5, &code);
+            if (status != VF2_OK) {
+                break;
+            }
+            steps += 2u;
+            if (code > 5u || code == 5u) {
+                uint32_t count = 0u;
+                status = player_26ef0_read_u32(state, r7, &word);
+                if (status == VF2_OK) {
+                    status = player_26ef0_write_u32(state, g3, word);
+                }
+                g3 += 4u;
+                if (status == VF2_OK) {
+                    status = player_26ef0_read_u8(state, g2, &count);
+                }
+                ++g2;
+                r7 += count * (code > 5u ? 12u : 4u);
+                steps += code > 5u ? 10u : 1u + 7u;
+            } else if (code == 4u) {
+                status = player_26ef0_read_u32(state, r7, &word);
+                r7 += 4u;
+                if (status == VF2_OK) {
+                    status = player_26ef0_write_u32(state, g3, word);
+                }
+                g3 += 4u;
+                steps += 2u + 5u;
+            } else if (code == 3u) {
+                status = player_26ef0_write_u32(state, g3, 0u);
+                g3 += 4u;
+                steps += 3u + 3u;
+            } else {
+                if (code <= 1u) {
+                    uint8_t triple[12] = {0u};
+                    status = player_26ef0_read(state, r7, triple, 12u);
+                    if (status == VF2_OK) {
+                        status = player_26ef0_write(state, g3, triple, 12u);
+                    }
+                    r7 += 12u;
+                    g3 += 12u;
+                    steps += 4u;
+                }
+                g5 += 3u;
+                steps += 4u + 2u; /* ladder, addo 3,g5; b 0x27cb0 */
+                break;
+            }
+            ++g5;
+            steps += 3u;
+        }
+        steps += 2u;
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+
+    /* 0x27cb8..0x27cd8: convert 36 words in place. */
+    g3 -= UINT32_C(0xf0);
+    steps += 3u;
+    for (counter = 0u; status == VF2_OK && counter < 36u; ++counter) {
+        uint32_t bits = 0u;
+        uint32_t converted = 0u;
+        status = player_26ef0_read_u32(state, g3, &bits);
+        if (status == VF2_OK) {
+            status = hybrid_player_convert_real_to_integer(
+                cpu, bits, &converted
+            );
+        }
+        if (status == VF2_OK) {
+            /* `stis` stores the low halfword only. */
+            const uint8_t halfword[2] = {
+                (uint8_t)converted, (uint8_t)(converted >> 8u)
+            };
+            status = player_26ef0_write(state, g3, halfword, 2u);
+        }
+        g3 += 4u;
+        steps += 6u;
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    result->steps = steps + 1u; /* ret */
+    result->g2 = g2;
+    result->g3 = g3;
+    result->g5 = g5;
+    result->g6 = scratch_base;
+    return VF2_OK;
+}
+
+/* ROM 0x270d4..0x2712c: five 0x27b5c slots from the +0x1a0 record into
+ * +0xbd8 + 0x1e0/0x2d0/0x3c0/0x4b0/0x5a0.  Stores are applied only once
+ * all five slots succeed.  Counts include the wrapper's `ret`. */
+static vf2_status player_execute_270d4_general(
+    vf2_model2a *machine,
+    const vf2_i960_cpu *cpu,
+    uint32_t record_pointer,
+    uint32_t scratch_base,
+    player_27b5c_result *last,
+    uint64_t *steps
+)
+{
+    static const uint32_t record_offsets[5] = {
+        UINT32_C(0), UINT32_C(2), UINT32_C(0x10),
+        UINT32_C(0x14), UINT32_C(0x3e)
+    };
+    static const uint32_t destination_offsets[5] = {
+        UINT32_C(0x1e0), UINT32_C(0x2d0), UINT32_C(0x3c0),
+        UINT32_C(0x4b0), UINT32_C(0x5a0)
+    };
+    player_26ef0_state *state = NULL;
+    uint64_t total = 2u; /* ld +0x1a0, ld +0xbd8 */
+    size_t index = 0u;
+    vf2_status status = VF2_OK;
+
+    if (machine == NULL || cpu == NULL || last == NULL || steps == NULL) {
+        return VF2_ERROR_INVALID_ARGUMENT;
+    }
+    state = (player_26ef0_state *)calloc(1u, sizeof(*state));
+    if (state == NULL) {
+        return VF2_ERROR_OUT_OF_MEMORY;
+    }
+    state->machine = machine;
+    for (index = 0u; status == VF2_OK && index < 5u; ++index) {
+        uint8_t bytes[2] = {0u, 0u};
+        status = player_26ef0_read(
+            state, record_pointer + record_offsets[index], bytes, 2u
+        );
+        if (status == VF2_OK) {
+            /* `ldos` sign-extends the selector word. */
+            const int32_t selector = (int32_t)(int16_t)(uint16_t)(
+                (uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8u));
+            status = player_execute_27b5c(
+                state, cpu, (uint32_t)selector,
+                scratch_base + destination_offsets[index], last
+            );
+        }
+        total += 3u + last->steps; /* ldos, lda, call */
+    }
+    for (index = 0u; status == VF2_OK && index < state->write_count;
+         ++index) {
+        status = vf2_model2a_write(
+            machine, state->writes[index].address,
+            state->writes[index].bytes, state->writes[index].size
+        );
+    }
+    free(state);
+    if (status == VF2_OK) {
+        *steps = total + 1u; /* ret */
+    }
+    return status;
+}
+
 static vf2_status hybrid_execute_player_19ef8(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu
@@ -1393,6 +2105,8 @@ static vf2_status hybrid_execute_player_19ef8(
     uint8_t record_byte_10 = 0u;
     uint16_t table_value = 0u;
     size_t index = 0u;
+    player_26ef0_result general_26ef0 = {0u, 0u, 0u, 0u};
+    int general_26ef0_used = 0;
     vf2_status status = VF2_OK;
 
     /* v0389: the primary live ROM selector at this corridor is 0x505
@@ -1400,9 +2114,15 @@ static vf2_status hybrid_execute_player_19ef8(
      * 0x284 sibling is admitted separately below; a forced 0x4505 value
      * diverges into the 0x27048 cvtri fault and stays fail-closed. */
     {
+        /* Other live selectors (the second fighter's 0x4ca) are
+         * admitted when their data record has the 0x505 shape; the
+         * setup plan is checked below and 0x26ef0 runs generally. */
         const int selector_ok =
             selector == UINT32_C(0x00000505) ||
-            selector == UINT32_C(0x00000284) || selector1_continuation;
+            selector == UINT32_C(0x00000284) || selector1_continuation ||
+            (selector > UINT32_C(1) &&
+             selector < UINT32_C(0x2000) &&
+             cpu->ip == UINT32_C(0x00014288));
         if (machine == NULL || cpu == NULL ||
             ((!selector1_continuation &&
               cpu->ip != UINT32_C(0x00014288)) ||
@@ -1579,7 +2299,7 @@ static vf2_status hybrid_execute_player_19ef8(
             (runtime_flags & (UINT32_C(1) << 20u)) != 0u ||
             (board_flags & (UINT32_C(1) << 16u)) != 0u ||
             (packed_value != UINT32_C(0x00000200)) ||
-            !((table_selector == UINT32_C(0x00000505) &&
+            !((selector != UINT32_C(0x00000284) &&
                (source_bytes[4] | source_bytes[5] | source_bytes[6] |
                 source_bytes[7]) == 0u) ||
               (selector == UINT32_C(0x00000284) && source_bytes[4] == 0u &&
@@ -1633,27 +2353,35 @@ static vf2_status hybrid_execute_player_19ef8(
         /* Live 0x505 stream: opcode 1 at 0x200e8af (01 ff ff, via
          * the 0x1a408 inline path) then opcode 8 at 0x200e8b2 (via
          * the 0x1a398 addo-1/store path). */
-        if (status == VF2_OK &&
-            ((selector == UINT32_C(0x00000284)
-                  ? (setup_plan.terminator != 0u ||
-                     setup_plan.final_cursor != data_pointer + UINT32_C(11))
-                  : (setup_plan.terminator != 8u ||
-                     setup_plan.final_cursor != UINT32_C(0x0200e8b3))))) {
-            status = VF2_ERROR_UNSUPPORTED;
+        /* Only the measured plans are admitted: 0x284 runs opcode 1
+         * then opcode 0; every other selector runs opcode 1 (three
+         * bytes at data + 8) then opcode 8, ending at data + 12, which
+         * fixes the setup's step count. */
+        if (status == VF2_OK) {
+            uint8_t first_opcode = 0u;
+            status = hybrid_read_u8(
+                machine, data_pointer + UINT32_C(8), &first_opcode
+            );
+            if (status == VF2_OK &&
+                (first_opcode != 1u || setup_plan.opcode_count != 2u ||
+                 (selector == UINT32_C(0x00000284)
+                      ? (setup_plan.terminator != 0u ||
+                         setup_plan.final_cursor !=
+                             data_pointer + UINT32_C(11))
+                      : (setup_plan.terminator != 8u ||
+                         setup_plan.final_cursor !=
+                             data_pointer + UINT32_C(12))))) {
+                status = VF2_ERROR_UNSUPPORTED;
+            }
         }
         if (status == VF2_OK) {
             status = vf2_model2a_write_u32(
-                machine, player + UINT32_C(0x82c),
-                selector == UINT32_C(0x00000284)
-                    ? data_pointer + UINT32_C(11)
-                    : UINT32_C(0x0200e8b3)
+                machine, player + UINT32_C(0x82c), setup_plan.final_cursor
             );
             if (status == VF2_OK) {
                 status = vf2_model2a_write_u32(
                     machine, player + UINT32_C(0x6d0),
-                    selector == UINT32_C(0x00000284)
-                        ? data_pointer + UINT32_C(11)
-                        : UINT32_C(0x0200e8b3)
+                    setup_plan.final_cursor
                 );
             }
         }
@@ -1729,6 +2457,19 @@ player_19ef8_common_26ef0:
                 status = VF2_ERROR_UNSUPPORTED;
             }
         }
+    }
+    /* General path: the faithful 0x26ef0 translation above.  The 0x284
+     * and selector-1 shapes keep their measured replay below. */
+    if (status == VF2_OK && selector != UINT32_C(0x00000284) &&
+        !selector1_continuation) {
+        status = player_execute_26ef0(
+            machine, cpu, player, scratch_base,
+            cpu->registers[VF2_I960_G0_REGISTER + 2u],
+            cpu->registers[VF2_I960_G0_REGISTER + 5u],
+            &general_26ef0
+        );
+        general_26ef0_used = 1;
+        goto player_19ef8_after_26ef0;
     }
     scratch_r9 = table_pointer + 2u;
     scratch_r8 = scratch_r9 + 20u;
@@ -1992,6 +2733,7 @@ player_19ef8_common_26ef0:
             }
         }
     }
+player_19ef8_after_26ef0:
     if (status == VF2_OK) {
         status = vf2_model2a_write(
             machine, player + UINT32_C(0xbe4), "\0", 1u
@@ -2036,7 +2778,7 @@ player_19ef8_common_26ef0:
      * occurrences and ends at table_pointer + 0x37). The census long count
      * above is that occurrence count, so only the measured advances are
      * admitted; anything else stays fail-closed. */
-    if (status == VF2_OK &&
+    if (status == VF2_OK && !general_26ef0_used &&
         scratch_count != (selector == UINT32_C(0x00000284) ? 33u
                           : (selector == UINT32_C(1) ? 35u : 5u))) {
         status = VF2_ERROR_UNSUPPORTED;
@@ -2133,6 +2875,11 @@ player_19ef8_common_26ef0:
                                        : table_pointer + UINT32_C(27));
     cpu->registers[VF2_I960_G0_REGISTER + 5u] = scratch_base + 0x7c8u;
     cpu->registers[VF2_I960_G0_REGISTER + 6u] = scratch_base;
+    if (general_26ef0_used) {
+        cpu->registers[VF2_I960_G0_REGISTER + 2u] = general_26ef0.g2;
+        cpu->registers[VF2_I960_G0_REGISTER + 5u] = general_26ef0.g5;
+        cpu->registers[VF2_I960_G0_REGISTER + 6u] = general_26ef0.g6;
+    }
     if (selector1_continuation) {
         cpu->registers[2] = UINT32_C(0x0001428c);
         status = vf2_i960_cpu_return_procedure(cpu, machine);
@@ -2168,7 +2915,11 @@ player_19ef8_common_26ef0:
          * `bbs` at 0x1a0d0). */
         cpu->compare_result = VF2_I960_COMPARE_NONE;
         cpu->arithmetic_control &= ~UINT32_C(7);
-        cpu->executed_instructions += UINT64_C(1622);
+        /* 138 corridor steps outside 0x26ef0 plus the routine's own
+         * count (1484 on the 0x505 stream). */
+        cpu->executed_instructions += general_26ef0_used
+            ? UINT64_C(138) + general_26ef0.steps
+            : UINT64_C(1622);
         if ((initial_state_flags & (UINT32_C(1) << 5u)) != 0u) {
             cpu->executed_instructions += UINT64_C(9);
         }
@@ -2918,6 +3669,8 @@ static vf2_status hybrid_execute_player_1428c(
     uint32_t player_flags = 0u;
     uint32_t selector = 0u;
     uint8_t player_byte = 0u;
+    player_27b5c_result wrapper_last = {0u, 0u, 0u, 0u, 0u};
+    uint64_t wrapper_steps = 0u;
     vf2_status status = VF2_OK;
 
     /* v0390 measured 0x1428c -> 0x142c0 head entry gate.  The CPU must
@@ -2961,7 +3714,10 @@ static vf2_status hybrid_execute_player_1428c(
      * start, punch into the first round) enters with F0 0x80000800 and
      * reaches 0x142c0 at the same 10869 / +10 / +10 with full live-state
      * equality. */
-    if (record_pointer != UINT32_C(0x0201c2fc) || scratch_base == 0u ||
+    /* The five 0x27b5c slots now run through the faithful translation,
+     * so any nonzero record (the second fighter's included) is admitted;
+     * the record selectors drive the step count. */
+    if (record_pointer == 0u || scratch_base == 0u ||
         (player_flags != UINT32_C(0x00000800) &&
          player_flags != UINT32_C(0x80000800) &&
          player_flags != UINT32_C(0x80000882))) {
@@ -2981,15 +3737,10 @@ static vf2_status hybrid_execute_player_1428c(
             machine, player + UINT32_C(0x0c), UINT32_C(0x000142f4)
         );
     }
-    /* v0390: gate each slot on its measured record selector
-     * (v0358/v0359: 0x0505/0x0039/0x00f1/0x00e7/0x00af). */
-    {
-        static const uint16_t measured_selectors[5] = {
-            UINT16_C(0x0505), UINT16_C(0x0039), UINT16_C(0x00f1),
-            UINT16_C(0x00e7), UINT16_C(0x00af)
-        };
-        status = hybrid_execute_player_270d4_slots(
-            machine, cpu, record_pointer, scratch_base, measured_selectors
+    if (status == VF2_OK) {
+        status = player_execute_270d4_general(
+            machine, cpu, record_pointer, scratch_base,
+            &wrapper_last, &wrapper_steps
         );
     }
     if (status == VF2_OK) {
@@ -3016,12 +3767,9 @@ static vf2_status hybrid_execute_player_1428c(
 
     cpu->registers[2] = UINT32_C(0x0001429c);
     cpu->registers[15] = UINT32_C(0x000142f4);
-    cpu->registers[19] = player == UINT32_C(0x00512980)
-        ? UINT32_C(0x00520df8) : UINT32_C(0x00520630);
-    cpu->registers[VF2_I960_G0_REGISTER + 5u] =
-        UINT32_C(0x0050ea98);
-    cpu->registers[VF2_I960_G0_REGISTER + 6u] =
-        UINT32_C(0x0050e2d0);
+    cpu->registers[VF2_I960_G0_REGISTER + 3u] = wrapper_last.g3;
+    cpu->registers[VF2_I960_G0_REGISTER + 5u] = wrapper_last.g5;
+    cpu->registers[VF2_I960_G0_REGISTER + 6u] = wrapper_last.g6;
     cpu->local_frames[2].registers[2] = UINT32_C(0x0001429c);
     cpu->local_frames[2].registers[15] = player_flags;
     cpu->local_frames[3].registers[2] = UINT32_C(0x0002712c);
@@ -3041,7 +3789,9 @@ static vf2_status hybrid_execute_player_1428c(
      * with AC low bits in lockstep. */
     hybrid_set_compare_result(cpu, VF2_I960_COMPARE_EQUAL);
     cpu->ip = UINT32_C(0x000142c0);
-    cpu->executed_instructions += UINT64_C(9247);
+    /* 3 head instructions + call + wrapper (9236 with its ret on the
+     * 0x505 record) + 7 tail instructions. */
+    cpu->executed_instructions += UINT64_C(11) + wrapper_steps;
     cpu->procedure_calls += UINT64_C(6);
     cpu->procedure_returns += UINT64_C(6);
     return VF2_OK;
