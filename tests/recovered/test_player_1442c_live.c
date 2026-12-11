@@ -45,15 +45,18 @@
 
 /* 0x14640 +0x194 != 0 sibling (v0394): restores out/park-14640-sib.vf2snap
  * (parked at 0x14640, g7 = fighter0, +0x194 = 1) and proves the native
- * helper byte-exact to the 0x1438c return: 14 steps / +1 return. */
+ * helper byte-exact to its return: 14 steps / +1 return.  The park is
+ * derived from park-1442c by scripts/fight_fixtures.sh (first 0x14640 call
+ * of the body, so the helper returns to 0x14438). */
 #define SIB_ENTRY UINT32_C(0x00014640)
-#define SIB_RETURN UINT32_C(0x0001438c)
+#define SIB_RETURN UINT32_C(0x00014438)
 #define SIB_TOTAL UINT64_C(14)
 #define SIB_CALLS UINT64_C(0)
 #define SIB_RETS UINT64_C(1)
 
 /* 0x144b0 state-25 arm (v0395): restores out/park-1442c-s25.vf2snap
- * (parked at 0x144b0, fighter0 +0x197 == 25, +0x194 == 0) and proves the
+ * (parked at 0x144b0, fighter0 +0x197 == 25, +0x194 == 0; derived from
+ * park-1442c by scripts/fight_fixtures.sh) and proves the
  * native arm byte-exact to the 0x1463c boundary: 53 steps / +1 call /
  * +1 return (the 0x19ef8 call). */
 #define S25_ENTRY UINT32_C(0x000144b0)
@@ -63,7 +66,7 @@
 #define S25_RETS UINT64_C(1)
 
 /* 0x144b0 state-25 cmpobl-not-taken sibling (v0397): restores
- * out/park-1442c-s25-nt.vf2snap (parked at 0x144b0, same state-25 shape
+ * out/park-1442c-s25-nt.vf2snap (derived like the s25 park; parked at 0x144b0, same state-25 shape
  * but fighter1 +0x808 == 1 and +0x1aa == 100, so r13=100 > r3=0 and the
  * 0x1450c cmpobl does not take).  The native arm stores r5 to +0x194(f1)
  * and rejoins the 0x14628 exit: 47 steps / +1 call / +1 return. */

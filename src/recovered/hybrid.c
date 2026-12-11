@@ -2335,6 +2335,52 @@ static vf2_status hybrid_execute_player_19ef8(
             status = vf2_model2a_write_u32(machine, player, player_flags);
         }
     }
+    /* ROM 0x19fac..0x19fd0: with incoming +0x1a4 bit 6 set and r10 == 0
+     * (the prologue clears it), +0x26 += +0x812 as signed halfwords. */
+    if (status == VF2_OK &&
+        (initial_state_flags & (UINT32_C(1) << 6u)) != 0u) {
+        uint16_t field_26 = 0u;
+        uint16_t field_812 = 0u;
+        status = hybrid_read_u16(machine, player + UINT32_C(0x26),
+                                 &field_26);
+        if (status == VF2_OK) {
+            status = hybrid_read_u16(machine, player + UINT32_C(0x812),
+                                     &field_812);
+        }
+        if (status == VF2_OK) {
+            status = hybrid_write_u16(
+                machine, player + UINT32_C(0x26),
+                (uint16_t)(field_26 + field_812));
+        }
+    }
+    /* ROM 0x19fd4..0x19ff4: with incoming +0x1a4 bit 5 set, copy
+     * +0x1f4 -> +0x18 and +0x1fc -> +0x20 and clear +0x80 and +0x88. */
+    if (status == VF2_OK &&
+        (initial_state_flags & (UINT32_C(1) << 5u)) != 0u) {
+        uint32_t copied = 0u;
+        status = vf2_model2a_read_u32(machine, player + UINT32_C(0x1f4),
+                                      &copied);
+        if (status == VF2_OK) {
+            status = vf2_model2a_write_u32(
+                machine, player + UINT32_C(0x18), copied);
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_read_u32(
+                machine, player + UINT32_C(0x1fc), &copied);
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_write_u32(
+                machine, player + UINT32_C(0x20), copied);
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_write_u32(
+                machine, player + UINT32_C(0x80), 0u);
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_write_u32(
+                machine, player + UINT32_C(0x88), 0u);
+        }
+    }
 
     /* 0x1a1e4 selector-setup interpreter. ROM masks the selector at
      * 0x1a034 before setup/+0x1a8 (v0342).  Live selector bit 14 is
@@ -2401,9 +2447,8 @@ static vf2_status hybrid_execute_player_19ef8(
      * setup has already replaced +0x1a4 with the live 0x505 base word
      * (0x200).  The original r7 entry word is still used by the outer
      * prologue: bit 5 sets +0x1a4 bit 7 after setup, while bit 23 copies
-     * the measured global word at 0x50a010 into +0x1c.  Bits 6 and 21
-     * take their measured branch arms but leave no additional memory
-     * change on this live table shape. */
+     * the measured global word at 0x50a010 into +0x1c.  The bit 5/6/21
+     * prologue stores are applied before the setup call above. */
     if (status == VF2_OK &&
         (initial_state_flags & (UINT32_C(1) << 5u)) != 0u) {
         uint32_t state_after_setup = 0u;
