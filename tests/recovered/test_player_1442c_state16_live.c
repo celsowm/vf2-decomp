@@ -34,6 +34,12 @@ static void write_u8(vf2_model2a *m, uint32_t a, uint8_t v)
     CHECK(vf2_model2a_write(m, a, &v, 1u) == VF2_OK);
 }
 
+static void write_u16(vf2_model2a *m, uint32_t a, uint16_t v)
+{
+    const uint8_t b[2] = {(uint8_t)v, (uint8_t)(v >> 8u)};
+    CHECK(vf2_model2a_write(m, a, b, sizeof(b)) == VF2_OK);
+}
+
 static void write_u32(vf2_model2a *m, uint32_t a, uint32_t v)
 {
     const uint8_t b[4] = {
@@ -114,6 +120,19 @@ static void run_case(const uint8_t *rom, size_t rom_size,
     write_u32(&nm, f1 + UINT32_C(0x654), 0u);
     write_u32(&rm, UINT32_C(0x00500028), board28);
     write_u32(&nm, UINT32_C(0x00500028), board28);
+    if (state1 == 25u) {
+        /* The swapped state-25 arm compares +0x1aa(f0) with
+         * +0x808(f0) - +0x858(f1) - 1 at 0x1450c.  Pin them so the
+         * cmpobl takes the 0x14518 arm into the state-16 tail on any
+         * ROM-built park (scripts/fight_fixtures.sh), not only on the
+         * original local snapshot. */
+        write_u16(&rm, f0 + UINT32_C(0x1aa), 0u);
+        write_u16(&nm, f0 + UINT32_C(0x1aa), 0u);
+        write_u16(&rm, f0 + UINT32_C(0x808), 2u);
+        write_u16(&nm, f0 + UINT32_C(0x808), 2u);
+        write_u16(&rm, f1 + UINT32_C(0x858), 0u);
+        write_u16(&nm, f1 + UINT32_C(0x858), 0u);
+    }
 
     base_steps = snap.cpu.executed_instructions;
     base_calls = snap.cpu.procedure_calls;

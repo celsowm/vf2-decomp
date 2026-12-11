@@ -8712,7 +8712,11 @@ static vf2_status hybrid_execute_player_144b0_with_states(
     }
 
     /* 0x14520/0x14524 and 0x14628/0x1462c restore g7=g8 to originals;
-     * 0x14630 mov 0,r3 ; 0x14634/0x14638 clear both +0x198. */
+     * 0x14630 mov 0,r3 ; 0x14634/0x14638 clear both +0x198.  r7/r8 keep
+     * the state bytes loaded before any swap (the swapped state-16 /
+     * state-25 row enters with them reversed relative to g7/g8). */
+    cpu->registers[7] = (uint32_t)path_state0;
+    cpu->registers[8] = (uint32_t)path_state1;
     cpu->registers[VF2_I960_G0_REGISTER + 7u] = r10;
     cpu->registers[VF2_I960_G0_REGISTER + 8u] = r11;
     cpu->registers[3] = 0u;

@@ -6,7 +6,7 @@
 #   reset -> 1100 boot frames -> two coins -> START -> player select
 #   -> PUNCH -> first fa_player entry 0x14288 of the round (phase 0x08).
 # Usage: scripts/fight_fixtures.sh /path/to/vf2 [build-dir]
-# Then: ctest --test-dir <build-dir> -R vf2_player_fight_
+# Then: ctest --test-dir <build-dir> -R "vf2_player_(fight_|1442c|1453c|14640)"
 set -e
 ROMS=${1:?usage: fight_fixtures.sh /path/to/vf2 [build-dir]}
 case "$ROMS" in /*) ;; *) ROMS="$(pwd)/$ROMS" ;; esac
@@ -25,7 +25,10 @@ VF2_COVERAGE_STOP_IP=0x14288 "$BUILD/vf2i960" coverage "$ROMS" fight-select.vf2s
 # Second fa_player entry of the same frame: the other fighter (player
 # 0x512980, selector 0x4ca).
 VF2_COVERAGE_STOP_IP=0x14288 VF2_COVERAGE_STOP_HIT=2 "$BUILD/vf2i960" coverage "$ROMS" fight-select.vf2snap 600 /dev/null "5:16,15:0" fight-14288-p2.vf2snap | grep -E "stopped|final"
+# First fa_rob fighter-exchange entry 0x1442c of the round (phase 0x09):
+# the park the vf2_player_1442c/1453c/14640 live tests restore.
+VF2_COVERAGE_STOP_IP=0x1442c "$BUILD/vf2i960" coverage "$ROMS" fight-select.vf2snap 600 /dev/null "5:16,15:0" park-1442c.vf2snap | grep -E "stopped|final"
 cd ..
 # The tests open out/... relative to the build directory.
 [ -e "$BUILD/out" ] || ln -s "$(pwd)/out" "$BUILD/out"
-echo "fixtures in out/: fight-14288.vf2snap fight-14288-p2.vf2snap"
+echo "fixtures in out/: fight-14288.vf2snap fight-14288-p2.vf2snap park-1442c.vf2snap"
