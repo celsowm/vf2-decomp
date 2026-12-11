@@ -71,3 +71,16 @@ same set of tests fails before and after, all for reasons outside this
 slice (missing local `out/*.vf2snap` fixtures, which are never
 committed, and `vf2_m68k_*` probes). No live-match reachability or
 static coverage claim.
+
+## Live collision task check (added with scripts/coli_fixtures.sh)
+
+`scripts/coli_fixtures.sh` rebuilds `out/coli-parked-221e8.vf2snap` and
+`out/coli-midbody-22210.vf2snap` from the ROM alone (byte-identical on
+two runs; the midbody probe retires the documented 9,158 instructions).
+With them, on master aafbe43, `vf2_coli_whole_task_live_differential`
+(13 fighter modes), `vf2_coli_238a4_live_differential`,
+`vf2_coli_2396c_live_differential`, `vf2_coli_23524_live_differential`
+and `vf2_coli_midbody_tail_live_differential` all pass, so the live
+collision task still matches the reference with the 0x22f28 and 0x22fbc
+recoveries in place. `vf2_coli_225cc_live_differential` still needs
+`out/coli-225cc-entry.vf2snap`, which the script does not build.
