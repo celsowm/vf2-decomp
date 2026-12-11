@@ -1,3 +1,4 @@
+#include "vf2/recovered/collision_bound.h"
 #include "vf2/recovered/collision_scale.h"
 #include "vf2/recovered/collision_record_walk.h"
 #include "vf2/recovered/collision_table_leaf.h"
@@ -700,7 +701,7 @@ vf2_status vf2_native_runtime_step(
             machine, cpu, state, report
         );
     }
-    if (entry == UINT32_C(0x22e98) || entry == UINT32_C(0x22edc) ||
+    if (entry == UINT32_C(0x22e98) || entry == UINT32_C(0x22edc) || entry == UINT32_C(0x22f28) ||
         entry == UINT32_C(0x22e90) || entry == UINT32_C(0x1ab34) || entry == UINT32_C(0x54c3c) || entry == UINT32_C(0x54c44) ||
         entry == UINT32_C(0x43d4c) || entry == UINT32_C(0x18b14) ||
         entry == UINT32_C(0x14dac) || entry == UINT32_C(0x18ac8) ||
@@ -712,7 +713,9 @@ vf2_status vf2_native_runtime_step(
         const uint64_t start_calls = cpu->procedure_calls;
         uint64_t instructions;
         uint64_t returns;
-        status = (entry == UINT32_C(0x22e98) || entry == UINT32_C(0x22edc))
+        status = entry == UINT32_C(0x22f28)
+            ? vf2_collision_bound(machine, cpu)
+            : (entry == UINT32_C(0x22e98) || entry == UINT32_C(0x22edc))
             ? vf2_collision_scale(machine, cpu)
             : entry == UINT32_C(0x22e90)
             ? vf2_collision_record_call(machine, cpu)
@@ -735,7 +738,8 @@ vf2_status vf2_native_runtime_step(
         if (report != NULL) {
             memset(report, 0, sizeof(*report));
             report->kind = (entry == UINT32_C(0x22e38) || entry == UINT32_C(0x22e90) ||
-                            entry == UINT32_C(0x22e98) || entry == UINT32_C(0x22edc))
+                            entry == UINT32_C(0x22e98) || entry == UINT32_C(0x22edc) ||
+                            entry == UINT32_C(0x22f28))
                 ? VF2_NATIVE_RUNTIME_STEP_STATE_BLOCK
                 : VF2_NATIVE_RUNTIME_STEP_STATE_LEAF;
             report->entry_address = entry;
