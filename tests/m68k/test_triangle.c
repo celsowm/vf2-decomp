@@ -194,20 +194,15 @@ static void run_l1_case(
         EXPECT_TRUE(0);
     }
     /* The movem save area [0x7ECC,0x7F00) holds pushed entry regs on
-       the stepper side (C has no register file): d3-d7/a0-a4 entry
-       zeros, a5 = 0x100000, a6 = 0x1000, a7 = 0x7F00. The ISR always
-       balances the stack (rte), so the area is identical on every
-       leg; the old ori.b-bodge pin was a +4 artefact. */
+       the stepper side (C has no register file). The ISR's
+       MOVEM.L d0-d7/a0-a4,-(a7) has predecrement mask 0xFFF8
+       (reversed: bit15=d0 ... bit3=a4), so the 13 saved longs are
+       all entry zeros; a5-a7 are not saved. The ISR always balances
+       the stack (rte), so the area is identical on every leg. */
     {
-        static const uint8_t zeros[40] = { 0 };
+        static const uint8_t zeros[52] = { 0 };
         const uint8_t *s = board_s.sound_ram + 0x7eccu;
         EXPECT_TRUE(memcmp(s, zeros, sizeof(zeros)) == 0);
-        EXPECT_TRUE(s[40] == 0x00u && s[41] == 0x10u && s[42] == 0x00u &&
-                    s[43] == 0x00u);
-        EXPECT_TRUE(s[44] == 0x00u && s[45] == 0x00u && s[46] == 0x10u &&
-                    s[47] == 0x00u);
-        EXPECT_TRUE(s[48] == 0x00u && s[49] == 0x00u && s[50] == 0x7fu &&
-                    s[51] == 0x00u);
     }
     EXPECT_TRUE(scsp_equal(&board_c.scsp, &board_s.scsp));
 }
@@ -485,7 +480,8 @@ static void test_upload_first(
     rc[VF2_SOUND_COMMAND_CURSOR] = 0u;
     rc[VF2_SOUND_COMMAND_CURSOR + 1u] = 0u;
     rc[VF2_SOUND_COMMAND_RING_BASE] = 0xbau;
-    rc[VF2_SOUND_COMMAND_RING_BASE + 1u] = 0u;
+    rc[VF2_SOUND_COMMAND_RING_BASE + 1u] = 0x3au;
+    rc[VF2_SOUND_COMMAND_RING_BASE + 2u] = 0u;
     /* The drain routes every class through a descriptor match
        (command&0xf = 0xa here, S2a byte-match on [1]); B0 needs no
        descriptor FIELDS. */
@@ -639,7 +635,8 @@ static void run_upload_synth_case(
     rc[VF2_SOUND_COMMAND_CURSOR] = 0u;
     rc[VF2_SOUND_COMMAND_CURSOR + 1u] = 0u;
     rc[VF2_SOUND_COMMAND_RING_BASE] = 0xbau;
-    rc[VF2_SOUND_COMMAND_RING_BASE + 1u] = payload;
+    rc[VF2_SOUND_COMMAND_RING_BASE + 1u] = 0x3au;
+    rc[VF2_SOUND_COMMAND_RING_BASE + 2u] = payload;
     rc[VF2_SOUND_COMMAND_DESCRIPTOR_BASE] = 0x80u;
     rc[VF2_SOUND_COMMAND_DESCRIPTOR_BASE + 1u] = 0x0au;
     rc[VF2_SOUND_COMMAND_DESCRIPTOR_BASE + 2u] = 0x0au;

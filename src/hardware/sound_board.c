@@ -1,7 +1,6 @@
 #include "vf2/sound_board.h"
 #include "vf2/m68k_step.h"
 #include "sound_a0_descriptor.h"
-#include "sound_l2_ad.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -1412,6 +1411,442 @@ vf2_status vf2_sound_board_maintain_voices(
     return VF2_OK;
 }
 
+/* ---------------------------------------------------------------
+ * General ORIGINAL music L2 stream worker (ROM 0x1F7C..0x2198) and
+ * prescaler (0x21BA..0x2240), recovered instruction by instruction
+ * from the owner ROM:
+ *
+ *   0x1F7C  BTST #7,0(A2); BNE; RTS          inactive record
+ *   0x1F88  SUBQ.W #1,2(A2); BEQ; RTS        countdown
+ *   0x1F92  MOVEA.L 4(A2),A3                 stream pointer
+ *   0x1F96  BCLR #0,0(A2)                    LOOP: retry flag off
+ *   0x1F9C  MOVE.B (A3)+,D2; BMI             status or running status
+ *           MOVE.B 1(A2),D2; SUBQ.L #1,A3
+ *   0x1FA8  MOVE.B D2,1(A2); class = D2>>4 -> table 0x1FBC:
+ *           0-7,9,A,E -> 0x2080  8 -> 0x2052  B -> 0x1FFC
+ *           C,D -> 0x20AC        F -> 0x20DA
+ *   emitters file D2 and up to two bytes at 0x1000+(cursor&0xFFF),
+ *   clearing bit 7 of a marked argument and setting record bit 0;
+ *   0x211C  third byte, cursor = (cursor+4)&0xFFF, count += 1
+ *   0x2130  bit 0 set -> LOOP; else duration byte: 0 -> LOOP,
+ *           bit 7 -> ((b&0x7F)<<7)|next; commit word +2 and A3 +4
+ *   0x20DA  F7 skip n; F0 scan to F7; FF 2F end, FF n skip n;
+ *           other F* end
+ *   0x215A  end: bit 3 clear -> status 0; else the +8 pointer list
+ *           (FFFFFFFF stop, FFFFFFF1 indirect, FFFFFFF2 clear
+ *           records, otherwise next stream)
+ *
+ * The 68000 MOVE #imm,SR brackets around ring filing carry no RAM
+ * state. All work is staged (ring, cursor/count, the 0x3000 record
+ * page) and committed only when the whole tick completes, so an
+ * unreadable pointer or an out-of-range ring cursor refuses with no
+ * mutation. Stream/list reads from staged RAM are refused rather
+ * than guessed (the original would observe the partial writes).
+ * --------------------------------------------------------------- */
+#define VF2_MUSIC_RING_BYTES 0x1000u
+#define VF2_MUSIC_RECORD_PAGE 0x100u
+#define VF2_MUSIC_LOOP_LIMIT 65536u
+
+typedef struct music_stage {
+    uint8_t ring[VF2_MUSIC_RING_BYTES];
+    uint8_t records[VF2_MUSIC_RECORD_PAGE];
+    uint16_t cursor;
+    uint8_t count;
+    size_t packets;
+} music_stage;
+
+typedef struct music_worker_result {
+    uint32_t a3;
+    size_t packets;
+    int exit_kind; /* 0 gate, 1 countdown, 2 commit, 3 end, 4 f2 clear,
+                      5 stopped at the requested 0x212C visit */
+} music_worker_result;
+
+static void music_stage_load(const vf2_sound_board *board, music_stage *st)
+{
+    memcpy(st->ring, board->sound_ram + VF2_SOUND_COMMAND_RING_BASE,
+           sizeof(st->ring));
+    memcpy(st->records, board->sound_ram + VF2_SOUND_DESCRIPTOR_BASE,
+           sizeof(st->records));
+    st->cursor = read_be16(board->sound_ram +
+                           VF2_SOUND_COMMAND_WRITE_CURSOR);
+    st->count = board->sound_ram[VF2_SOUND_COMMAND_COUNT];
+    st->packets = 0u;
+}
+
+static void music_stage_commit(vf2_sound_board *board,
+                               const music_stage *st)
+{
+    memcpy(board->sound_ram + VF2_SOUND_COMMAND_RING_BASE, st->ring,
+           sizeof(st->ring));
+    memcpy(board->sound_ram + VF2_SOUND_DESCRIPTOR_BASE, st->records,
+           sizeof(st->records));
+    write_be16(board->sound_ram + VF2_SOUND_COMMAND_WRITE_CURSOR,
+               st->cursor);
+    board->sound_ram[VF2_SOUND_COMMAND_COUNT] = st->count;
+}
+
+/* Byte read on the sound 68000 data bus for stream/list pointers:
+ * sound RAM outside the staged regions, or the program ROM window. */
+static int music_read8(const vf2_sound_board *board, uint32_t address,
+                       uint8_t *value)
+{
+    address &= UINT32_C(0xffffff);
+    if (address >= VF2_SOUND_AUDIO_ROM_BASE) {
+        uint32_t offset = address - VF2_SOUND_AUDIO_ROM_BASE;
+        if (board->audio_rom == NULL ||
+            (size_t)offset >= board->audio_rom_size) {
+            return 0;
+        }
+        *value = board->audio_rom[offset];
+        return 1;
+    }
+    if (address >= VF2_SOUND_RAM_BYTES) {
+        return 0;
+    }
+    if ((address >= VF2_SOUND_COMMAND_RING_BASE &&
+         address < VF2_SOUND_COMMAND_RING_BASE + VF2_MUSIC_RING_BYTES) ||
+        (address >= VF2_SOUND_COMMAND_WRITE_CURSOR &&
+         address <= VF2_SOUND_COMMAND_COUNT) ||
+        (address >= VF2_SOUND_DESCRIPTOR_BASE &&
+         address < VF2_SOUND_DESCRIPTOR_BASE + VF2_MUSIC_RECORD_PAGE)) {
+        return 0;
+    }
+    *value = board->sound_ram[address];
+    return 1;
+}
+
+static int music_read32(const vf2_sound_board *board, uint32_t address,
+                        uint32_t *value)
+{
+    uint8_t b[4];
+    size_t i;
+    if ((address & 1u) != 0u) {
+        return 0; /* 68000 address error */
+    }
+    for (i = 0u; i < 4u; ++i) {
+        if (!music_read8(board, address + (uint32_t)i, &b[i])) {
+            return 0;
+        }
+    }
+    *value = read_be32(b);
+    return 1;
+}
+
+static int music_emit_byte(music_stage *st, uint16_t *at, uint8_t value)
+{
+    if (*at >= VF2_MUSIC_RING_BYTES) {
+        return 0; /* would spill past the ring into 0x2000+ */
+    }
+    st->ring[*at] = value;
+    *at = (uint16_t)(*at + 1u);
+    return 1;
+}
+
+static void music_emit_finish(music_stage *st)
+{
+    st->cursor = (uint16_t)((st->cursor + 4u) & 0x0fffu);
+    st->count = (uint8_t)(st->count + 1u);
+    ++st->packets;
+}
+
+/* Run one worker call on staged record `index` (0..7). entry 0 is
+ * 0x1F7C; entry 1 resumes at 0x2130 with a live A3 (after a 0x212C
+ * stop). stop_at_packet > 0 stops at that 0x212C visit of this call.
+ * Returns 1 on a modeled exit, 0 to refuse. */
+static int music_worker_run(const vf2_sound_board *board, music_stage *st,
+                            size_t index, int entry, uint32_t a3_in,
+                            size_t stop_at_packet,
+                            music_worker_result *out)
+{
+    uint8_t *rec = st->records + index * 0x20u;
+    uint32_t a3 = a3_in;
+    uint32_t loops = 0u;
+    size_t emitted = 0u;
+    *out = (music_worker_result){0};
+    if (entry == 0) {
+        uint16_t countdown;
+        if ((rec[0] & 0x80u) == 0u) {
+            out->exit_kind = 0;
+            return 1;
+        }
+        countdown = (uint16_t)(read_be16(rec + 2u) - 1u);
+        write_be16(rec + 2u, countdown);
+        if (countdown != 0u) {
+            out->exit_kind = 1;
+            return 1;
+        }
+        a3 = read_be32(rec + 4u);
+        goto loop;
+    }
+    goto post;
+
+loop:
+    for (;;) {
+        uint8_t d2 = 0u;
+        uint8_t b = 0u;
+        uint8_t cls;
+        uint16_t at;
+        if (++loops > VF2_MUSIC_LOOP_LIMIT) {
+            return 0;
+        }
+        rec[0] = (uint8_t)(rec[0] & 0xfeu);
+        if (!music_read8(board, a3, &d2)) {
+            return 0;
+        }
+        a3 = (a3 + 1u) & UINT32_C(0xffffff);
+        if ((d2 & 0x80u) == 0u) {
+            d2 = rec[1];
+            a3 = (a3 - 1u) & UINT32_C(0xffffff);
+        }
+        rec[1] = d2;
+        cls = (uint8_t)(d2 >> 4u);
+        if (cls == 0x0fu) {
+            /* 0x20DA */
+            if (d2 == 0xf7u) {
+                if (!music_read8(board, a3, &b)) {
+                    return 0;
+                }
+                a3 = (a3 + 1u + b) & UINT32_C(0xffffff);
+                goto post;
+            }
+            if (d2 == 0xf0u) {
+                do {
+                    if (++loops > VF2_MUSIC_LOOP_LIMIT ||
+                        !music_read8(board, a3, &b)) {
+                        return 0;
+                    }
+                    a3 = (a3 + 1u) & UINT32_C(0xffffff);
+                } while (b != 0xf7u);
+                goto post;
+            }
+            if (d2 == 0xffu) {
+                if (!music_read8(board, a3, &b)) {
+                    return 0;
+                }
+                a3 = (a3 + 1u) & UINT32_C(0xffffff);
+                if (b != 0x2fu) {
+                    if (!music_read8(board, a3, &b)) {
+                        return 0;
+                    }
+                    a3 = (a3 + 1u + b) & UINT32_C(0xffffff);
+                    goto post;
+                }
+            }
+            goto end;
+        }
+        /* Emitters: 0x1FFC / 0x2052 / 0x2080 / 0x20AC. */
+        at = (uint16_t)(st->cursor & 0x0fffu);
+        if (!music_emit_byte(st, &at, d2)) {
+            return 0;
+        }
+        if (cls == 0x0bu) {
+            if (!music_read8(board, a3, &b)) {
+                return 0;
+            }
+            a3 = (a3 + 1u) & UINT32_C(0xffffff);
+            if (!music_emit_byte(st, &at, b)) {
+                return 0;
+            }
+            if (b == 0x10u) {
+                if (!music_read8(board, a3, &d2)) {
+                    return 0;
+                }
+                a3 = (a3 + 1u) & UINT32_C(0xffffff);
+                if (rec[0x0cu] != 0u) {
+                    d2 = rec[0x0eu];
+                } else {
+                    rec[0x0eu] = (uint8_t)(d2 & 0x7fu);
+                }
+            } else {
+                if (!music_read8(board, a3, &d2)) {
+                    return 0;
+                }
+                a3 = (a3 + 1u) & UINT32_C(0xffffff);
+            }
+            if ((d2 & 0x80u) != 0u) {
+                d2 = (uint8_t)(d2 & 0x7fu);
+                rec[0] = (uint8_t)(rec[0] | 1u);
+            }
+        } else if (cls == 0x08u) {
+            if (!music_read8(board, a3, &d2)) {
+                return 0;
+            }
+            a3 = (a3 + 1u) & UINT32_C(0xffffff);
+            if ((d2 & 0x80u) != 0u) {
+                d2 = (uint8_t)(d2 & 0x7fu);
+                rec[0] = (uint8_t)(rec[0] | 1u);
+            }
+            if (!music_emit_byte(st, &at, d2)) {
+                return 0;
+            }
+            d2 = 0x7fu;
+        } else if (cls == 0x0cu || cls == 0x0du) {
+            if (!music_read8(board, a3, &d2)) {
+                return 0;
+            }
+            a3 = (a3 + 1u) & UINT32_C(0xffffff);
+            if ((d2 & 0x80u) != 0u) {
+                d2 = (uint8_t)(d2 & 0x7fu);
+                rec[0] = (uint8_t)(rec[0] | 1u);
+            }
+            if (!music_emit_byte(st, &at, d2)) {
+                return 0;
+            }
+            d2 = 0u;
+        } else {
+            if (!music_read8(board, a3, &b)) {
+                return 0;
+            }
+            a3 = (a3 + 1u) & UINT32_C(0xffffff);
+            if (!music_emit_byte(st, &at, b)) {
+                return 0;
+            }
+            if (!music_read8(board, a3, &d2)) {
+                return 0;
+            }
+            a3 = (a3 + 1u) & UINT32_C(0xffffff);
+            if ((d2 & 0x80u) != 0u) {
+                d2 = (uint8_t)(d2 & 0x7fu);
+                rec[0] = (uint8_t)(rec[0] | 1u);
+            }
+        }
+        /* 0x211C..0x212C */
+        if (!music_emit_byte(st, &at, d2)) {
+            return 0;
+        }
+        music_emit_finish(st);
+        ++emitted;
+        if (stop_at_packet != 0u && emitted == stop_at_packet) {
+            out->a3 = a3;
+            out->packets = emitted;
+            out->exit_kind = 5;
+            return 1;
+        }
+        goto post;
+    }
+
+post:
+    /* 0x2130 */
+    if ((rec[0] & 1u) != 0u) {
+        goto loop;
+    }
+    {
+        uint8_t b = 0u;
+        uint16_t duration;
+        if (!music_read8(board, a3, &b)) {
+            return 0;
+        }
+        a3 = (a3 + 1u) & UINT32_C(0xffffff);
+        if (b == 0u) {
+            goto loop;
+        }
+        duration = b;
+        if ((b & 0x80u) != 0u) {
+            uint8_t low = 0u;
+            if (!music_read8(board, a3, &low)) {
+                return 0;
+            }
+            a3 = (a3 + 1u) & UINT32_C(0xffffff);
+            duration = (uint16_t)(((uint16_t)(b & 0x7fu) << 7u) | low);
+        }
+        write_be16(rec + 2u, duration);
+        write_be32(rec + 4u, a3);
+        out->a3 = a3;
+        out->packets = emitted;
+        out->exit_kind = 2;
+        return 1;
+    }
+
+end:
+    /* 0x215A */
+    if ((rec[0] & 0x08u) == 0u) {
+        rec[0] = 0u;
+        out->a3 = a3;
+        out->packets = emitted;
+        out->exit_kind = 3;
+        return 1;
+    }
+    {
+        uint32_t a4 = read_be32(rec + 8u);
+        uint32_t d2 = 0u;
+        if (!music_read32(board, a4, &d2)) {
+            return 0;
+        }
+        if (d2 == UINT32_C(0xffffffff)) {
+            rec[0] = 0u;
+            out->a3 = a3;
+            out->packets = emitted;
+            out->exit_kind = 3;
+            return 1;
+        }
+        if (d2 == UINT32_C(0xfffffff1)) {
+            uint32_t a0 = 0u;
+            if (!music_read32(board, a4 + 4u, &a0) ||
+                !music_read32(board, a0, &a3)) {
+                return 0;
+            }
+            write_be32(rec + 8u, a0 + 4u);
+            a3 &= UINT32_C(0xffffff);
+            goto loop;
+        }
+        if (d2 == UINT32_C(0xfffffff2)) {
+            memset(st->records, 0, sizeof(st->records));
+            out->a3 = a3;
+            out->packets = emitted;
+            out->exit_kind = 4;
+            return 1;
+        }
+        a3 = d2 & UINT32_C(0xffffff);
+        write_be32(rec + 8u, a4 + 4u);
+        goto loop;
+    }
+}
+
+/* Prescaler 0x21BA on record 0. Returns 1 when modeled. */
+static int music_prescaler_run(music_stage *st, size_t *packets)
+{
+    uint8_t *rec = st->records;
+    uint16_t at;
+    *packets = 0u;
+    if (rec[0x0cu] == 0u) {
+        return 1;
+    }
+    rec[0x0du] = (uint8_t)(rec[0x0du] - 1u);
+    if (rec[0x0du] != 0u) {
+        return 1;
+    }
+    rec[0x0eu] = (uint8_t)(rec[0x0eu] - 4u);
+    at = (uint16_t)(st->cursor & 0x0fffu);
+    if ((at & 1u) != 0u) {
+        return 0; /* word/long store to an odd address */
+    }
+    if ((rec[0x0eu] & 0x80u) != 0u) {
+        /* 0x2208: stream end, MOVE.L #$BE507E00 fills all four. */
+        rec[0] = (uint8_t)(rec[0] & 0x7fu);
+        rec[0x0cu] = 0u;
+        if (at > VF2_MUSIC_RING_BYTES - 4u) {
+            return 0;
+        }
+        st->ring[at] = 0xbeu;
+        st->ring[at + 1u] = 0x50u;
+        st->ring[at + 2u] = 0x7eu;
+        st->ring[at + 3u] = 0u;
+    } else {
+        /* 0x21D2: MOVE.W #$BE10 then the +0E beat byte. */
+        if (at > VF2_MUSIC_RING_BYTES - 3u) {
+            return 0;
+        }
+        st->ring[at] = 0xbeu;
+        st->ring[at + 1u] = 0x10u;
+        st->ring[at + 2u] = rec[0x0eu];
+        rec[0x0du] = rec[0x0cu];
+    }
+    music_emit_finish(st);
+    *packets = 1u;
+    return 1;
+}
+
 /* L2 stream tick (ROM 0x1f16..0x1f7a, vector 26), measured v0852.
    Head (0x1f16): movem spill (frame 0x7ecc..0x7eff), then two
    unconditional SCSP pokes -- 0x0418 = 0x00ce and 0x0422 = 0x0040,
@@ -1528,11 +1963,15 @@ vf2_status vf2_sound_board_probe_akira_l2_first_b(
 
 /* Continuation of Akira's first L2 B-class command at 68000
  * PC 0x212C. The bit0 retry at 0x2136 preserves live A3;
- * the next two packets are BE 20 80 and BE 10 72 00.
- * At the original special BE10 branch 0x201C..0x203E,
- * 0x72 is STORED to stream descriptor +0E and the emitted
- * BE10 packet carries 00, not 72. This is a standalone
- * micro-probe; it does NOT finish the original music tick.
+ * the next two packets are BE 20 80 and BE 10 72.
+ * At the original special BE10 branch 0x201E..0x203A, 0x72
+ * is read once, STORED to stream descriptor +0E (descriptor
+ * +0C is zero) and, after BRA.W 0x2040 (60 00 00 04), the same
+ * D2 = 0x72 is emitted as the packet's third byte. Bit 7 is
+ * clear, so A3 stops at stream+9 at the 0x212C stop PC; the
+ * following 00 is the 0x213A duration byte, read only after
+ * the stop. This is a standalone micro-probe; it does NOT
+ * finish the original music tick.
  *
  * Strictly validate original source, prior first ring packet,
  * countdown, status, capacity and aligned cursor before any
@@ -1590,7 +2029,7 @@ vf2_status vf2_sound_board_probe_akira_l2_next_two_b(
     }
     *report = (vf2_sound_music_followup_report){0};
     report->stream_before = stream;
-    report->a3_after = stream + UINT32_C(10);
+    report->a3_after = stream + UINT32_C(9);
     report->cursor_before = cursor;
     report->cursor_after = (uint16_t)(
         (cursor + UINT16_C(8)) & UINT16_C(0x0fff));
@@ -1599,7 +2038,7 @@ vf2_status vf2_sound_board_probe_akira_l2_next_two_b(
     report->packet[2] = 0u;
     report->packet[3] = UINT8_C(0xbe);
     report->packet[4] = UINT8_C(0x10);
-    report->packet[5] = 0u;
+    report->packet[5] = UINT8_C(0x72);
     report->status_after = UINT8_C(0x88);
     report->duration_byte = UINT8_C(0x72);
     {
@@ -1652,7 +2091,7 @@ vf2_status vf2_sound_board_probe_akira_l2_first_9f(
     static const uint8_t three[9] = {
         UINT8_C(0xbe), UINT8_C(0x50), UINT8_C(0x7e),
         UINT8_C(0xbe), UINT8_C(0x20), UINT8_C(0x00),
-        UINT8_C(0xbe), UINT8_C(0x10), UINT8_C(0x00)
+        UINT8_C(0xbe), UINT8_C(0x10), UINT8_C(0x72)
     };
     if (board == NULL || report == NULL || board->audio_rom == NULL) {
         return VF2_ERROR_INVALID_ARGUMENT;
@@ -1762,7 +2201,7 @@ vf2_status vf2_sound_board_probe_akira_l2_next_two_9f(
     static const uint8_t prior_packets[12] = {
         UINT8_C(0xbe), UINT8_C(0x50), UINT8_C(0x7e),
         UINT8_C(0xbe), UINT8_C(0x20), 0u,
-        UINT8_C(0xbe), UINT8_C(0x10), 0u,
+        UINT8_C(0xbe), UINT8_C(0x10), UINT8_C(0x72),
         UINT8_C(0x9f), UINT8_C(0x48), UINT8_C(0x77)
     };
     uint8_t *ram;
@@ -1878,7 +2317,7 @@ vf2_status vf2_sound_board_probe_akira_l2_first_mixed_c(
     static const uint8_t six_packets[18] = {
         UINT8_C(0xbe),UINT8_C(0x50),UINT8_C(0x7e),
         UINT8_C(0xbe),UINT8_C(0x20),0u,
-        UINT8_C(0xbe),UINT8_C(0x10),0u,
+        UINT8_C(0xbe),UINT8_C(0x10),UINT8_C(0x72),
         UINT8_C(0x9f),UINT8_C(0x48),UINT8_C(0x77),
         UINT8_C(0x9f),UINT8_C(0x2e),UINT8_C(0x40),
         UINT8_C(0x9f),UINT8_C(0x33),UINT8_C(0x7f)
@@ -1976,7 +2415,7 @@ vf2_status vf2_sound_board_probe_akira_l2_tenth_c(
     };
     static const uint8_t prior_packets[27] = {
         0xbeu,0x50u,0x7eu,0xbeu,0x20u,0x00u,
-        0xbeu,0x10u,0x00u,0x9fu,0x48u,0x77u,
+        0xbeu,0x10u,0x72u,0x9fu,0x48u,0x77u,
         0x9fu,0x2eu,0x40u,0x9fu,0x33u,0x7fu,
         0xc1u,0x01u,0x00u,0x9fu,0x2bu,0x6eu,
         0xc3u,0x02u,0x00u
@@ -2046,311 +2485,246 @@ vf2_status vf2_sound_board_probe_akira_l2_tenth_c(
     return VF2_OK;
 }
 
-/* Original Akira packets #11 and #12 at A3=0x61578F:
- * B0 0A C0 -> B0 0A 40 via the class-B handler 0x1FFC,
- * 07 FF C0 -> 07 FF 40 via the class-0 handler 0x2080.
- * Both marked input arguments request the status bit0 retry.
- * This explicitly called micro-step does NOT finish the original
- * L2 worker, mutate the temporary CPU A3 or drive PCM output. */
+/* Shared preflight for the Akira first-stream micro-steps below:
+ * the descriptor still points at the audited stream 0x615773 (whose
+ * first `prefix_bytes` must match, covering what the step reads), the
+ * countdown has expired, the beat byte is 0x72 and the ring holds
+ * the exact `count` earlier packets ending at the write cursor. */
+static const uint8_t akira_stream_prefix[41] = {
+    0xbeu,0x50u,0xfeu,0xbeu,0x20u,0x80u,
+    0xbeu,0x10u,0x72u,0x00u,
+    0x9fu,0x48u,0xf7u,0x9fu,0x2eu,0xc0u,
+    0x9fu,0x33u,0xffu,
+    0xc1u,0x81u,0x9fu,0x2bu,0xeeu,0xc3u,0x82u,
+    0xc8u,0x8du,
+    0xb0u,0x0au,0xc0u,0x07u,0xffu,0xc0u,
+    0x80u,0xb6u,0x07u,0xf8u,0x0au,0xacu,0xc7u
+};
+
+/* The first fourteen packets the original worker files for that
+ * stream (stepper-verified, ROM 0x1F7C..0x212C). */
+static const uint8_t akira_first_packets[42] = {
+    0xbeu,0x50u,0x7eu,0xbeu,0x20u,0x00u,
+    0xbeu,0x10u,0x72u,0x9fu,0x48u,0x77u,
+    0x9fu,0x2eu,0x40u,0x9fu,0x33u,0x7fu,
+    0xc1u,0x01u,0x00u,0x9fu,0x2bu,0x6eu,
+    0xc3u,0x02u,0x00u,0xc8u,0x0du,0x00u,
+    0xb0u,0x0au,0x40u,0xb0u,0x07u,0x7fu,
+    0xc0u,0x00u,0x00u,0xb6u,0x07u,0x78u
+};
+
+static vf2_status akira_resume_preflight(
+    const vf2_sound_board *board,
+    uint8_t running_status,
+    uint8_t count,
+    size_t prefix_bytes
+)
+{
+    const uint8_t *ram = board->sound_ram;
+    const uint8_t *desc = ram + VF2_SOUND_DESCRIPTOR_BASE;
+    const uint32_t stream = read_be32(desc + 4u);
+    const uint16_t cursor = read_be16(ram + VF2_SOUND_COMMAND_WRITE_CURSOR);
+    size_t offset;
+    size_t i;
+    if (stream != UINT32_C(0x615773) ||
+        desc[0] != UINT8_C(0x89) ||
+        desc[1] != running_status ||
+        read_be16(desc + 2u) != 0u ||
+        desc[0x0cu] != 0u ||
+        desc[0x0eu] != UINT8_C(0x72) ||
+        ram[VF2_SOUND_COMMAND_COUNT] != count ||
+        (size_t)count * 3u > sizeof(akira_first_packets) ||
+        (cursor & UINT16_C(3)) != 0u ||
+        cursor > UINT16_C(0x0ffc)) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    offset = (size_t)(stream - VF2_SOUND_AUDIO_ROM_BASE);
+    if (offset > board->audio_rom_size ||
+        prefix_bytes > sizeof(akira_stream_prefix) ||
+        board->audio_rom_size - offset < prefix_bytes ||
+        memcmp(board->audio_rom + offset, akira_stream_prefix,
+               prefix_bytes) != 0) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    for (i = 0u; i < count; ++i) {
+        const uint16_t ix = (uint16_t)(
+            (cursor + UINT16_C(0x1000) -
+             (uint16_t)(4u * ((size_t)count - i))) & UINT16_C(0x0fff));
+        if (memcmp(ram + VF2_SOUND_COMMAND_RING_BASE + ix,
+                   akira_first_packets + 3u * i, 3u) != 0) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+    }
+    return VF2_OK;
+}
+
+/* Resume the general worker at 0x2130 (status bit0 is set, so the
+ * original loops straight back to 0x1F96) with the live CPU A3. */
+static vf2_status akira_resume_worker(
+    vf2_sound_board *board,
+    uint32_t a3,
+    size_t stop_at_packet,
+    music_worker_result *result
+)
+{
+    music_stage *stage = malloc(sizeof(*stage));
+    if (stage == NULL) {
+        return VF2_ERROR_OUT_OF_MEMORY;
+    }
+    music_stage_load(board, stage);
+    if (!music_worker_run(board, stage, 0u, 1, a3, stop_at_packet,
+                          result) ||
+        (stop_at_packet != 0u && result->exit_kind != 5)) {
+        free(stage);
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    music_stage_commit(board, stage);
+    free(stage);
+    return VF2_OK;
+}
+
+static void akira_fill_pair(
+    const vf2_sound_board *board,
+    uint16_t cursor_before,
+    uint8_t packet[6]
+)
+{
+    size_t i;
+    for (i = 0u; i < 2u; ++i) {
+        const uint16_t ix = (uint16_t)(
+            (cursor_before + (uint16_t)(4u * i)) & UINT16_C(0x0fff));
+        memcpy(packet + 3u * i,
+               board->sound_ram + VF2_SOUND_COMMAND_RING_BASE + ix, 3u);
+    }
+}
+
+/* Original Akira packets #11 and #12. The 10th 0x212C stop leaves
+ * A3=0x61578F with status bit0 set, so 0x2130 loops to 0x1F96:
+ *   B0 0A C0       class B (0x1FFC) -> B0 0A 40, bit0 again
+ *   07 FF          running status B0 (0x1FA4 SUBQ.L #1,A3), class B
+ *                  -> B0 07 7F, bit0 again
+ * and stops at the 12th 0x212C with A3=0x615794. */
 vf2_status vf2_sound_board_probe_akira_l2_next_b0_07(
     vf2_sound_board *board,
     vf2_sound_music_b0_07_report *report
 )
 {
-    static const uint8_t original_prefix[34] = {
-        0xbeu,0x50u,0xfeu,0xbeu,0x20u,0x80u,
-        0xbeu,0x10u,0x72u,0x00u,
-        0x9fu,0x48u,0xf7u,0x9fu,0x2eu,0xc0u,
-        0x9fu,0x33u,0xffu,
-        0xc1u,0x81u,0x9fu,0x2bu,0xeeu,0xc3u,0x82u,
-        0xc8u,0x8du,
-        0xb0u,0x0au,0xc0u,0x07u,0xffu,0xc0u
-    };
-    static const uint8_t ten_packets[30] = {
-        0xbeu,0x50u,0x7eu,0xbeu,0x20u,0x00u,
-        0xbeu,0x10u,0x00u,0x9fu,0x48u,0x77u,
-        0x9fu,0x2eu,0x40u,0x9fu,0x33u,0x7fu,
-        0xc1u,0x01u,0x00u,0x9fu,0x2bu,0x6eu,
-        0xc3u,0x02u,0x00u,0xc8u,0x0du,0x00u
-    };
-    uint8_t *ram;
-    uint8_t *desc;
+    music_worker_result result;
     uint32_t stream;
     uint16_t cursor;
-    size_t offset;
-    size_t i;
-
+    vf2_status status;
     if (board == NULL || report == NULL || board->audio_rom == NULL) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
-    ram = board->sound_ram;
-    desc = ram + VF2_SOUND_DESCRIPTOR_BASE;
-    stream = read_be32(desc + 4u);
-    cursor = read_be16(ram + VF2_SOUND_COMMAND_WRITE_CURSOR);
-    if (stream != UINT32_C(0x615773) ||
-        desc[0] != UINT8_C(0x89) ||
-        desc[1] != UINT8_C(0xc8) ||
-        read_be16(desc + 2u) != 0u ||
-        desc[0x0eu] != UINT8_C(0x72) ||
-        ram[VF2_SOUND_COMMAND_COUNT] != 10u ||
-        (cursor & UINT16_C(3)) != 0u ||
-        cursor > UINT16_C(0x0ffc)) {
-        return VF2_ERROR_UNSUPPORTED;
+    status = akira_resume_preflight(board, UINT8_C(0xc8), 10u, 34u);
+    if (status != VF2_OK) {
+        return status;
     }
-    offset = (size_t)(stream - VF2_SOUND_AUDIO_ROM_BASE);
-    if (offset > board->audio_rom_size ||
-        board->audio_rom_size - offset < sizeof(original_prefix) ||
-        memcmp(board->audio_rom + offset, original_prefix,
-               sizeof(original_prefix)) != 0) {
-        return VF2_ERROR_UNSUPPORTED;
-    }
-    for (i = 0u; i < 10u; ++i) {
-        const uint16_t ix = (uint16_t)(
-            (cursor + UINT16_C(0x1000) -
-             (uint16_t)(40u - 4u*i)) & UINT16_C(0x0fff));
-        if (memcmp(ram + VF2_SOUND_COMMAND_RING_BASE + ix,
-                   ten_packets + 3u*i, 3u) != 0) {
-            return VF2_ERROR_UNSUPPORTED;
-        }
+    stream = read_be32(board->sound_ram + VF2_SOUND_DESCRIPTOR_BASE + 4u);
+    cursor = read_be16(board->sound_ram + VF2_SOUND_COMMAND_WRITE_CURSOR);
+    status = akira_resume_worker(board, stream + 28u, 2u, &result);
+    if (status != VF2_OK) {
+        return status;
     }
     *report = (vf2_sound_music_b0_07_report){0};
     report->stream_before = stream;
-    report->a3_after = stream + (uint32_t)sizeof(original_prefix);
+    report->a3_after = result.a3;
     report->cursor_before = cursor;
     report->cursor_after =
-        (uint16_t)((cursor + UINT16_C(8)) & UINT16_C(0x0fff));
-    report->packet[0] = original_prefix[28];
-    report->packet[1] = original_prefix[29];
-    report->packet[2] = (uint8_t)(original_prefix[30] & UINT8_C(0x7f));
-    report->packet[3] = original_prefix[31];
-    report->packet[4] = original_prefix[32];
-    report->packet[5] = (uint8_t)(original_prefix[33] & UINT8_C(0x7f));
-    report->status_after = (uint8_t)(desc[0] | UINT8_C(1));
-
-    /* The original shared emitter writes exactly 3 bytes
-     * of each 4-byte entry. Preflight is complete before
-     * either slot is modified, including across ring wrap. */
-    for (i = 0u; i < 2u; ++i) {
-        const uint16_t ix = (uint16_t)(
-            (cursor + (uint16_t)(4u*i)) & UINT16_C(0x0fff));
-        memcpy(ram + VF2_SOUND_COMMAND_RING_BASE + ix,
-               report->packet + 3u*i, 3u);
-    }
-    desc[0] = report->status_after;
-    desc[1] = report->packet[3];
-    write_be16(ram + VF2_SOUND_COMMAND_WRITE_CURSOR,
-               report->cursor_after);
-    ram[VF2_SOUND_COMMAND_COUNT] = 12u;
+        read_be16(board->sound_ram + VF2_SOUND_COMMAND_WRITE_CURSOR);
+    akira_fill_pair(board, cursor, report->packet);
+    report->status_after = board->sound_ram[VF2_SOUND_DESCRIPTOR_BASE];
     return VF2_OK;
 }
 
-/* Next genuine Akira commands after packet #12:
- * Class 8 (0x2052) consumes 80 B6, masks B6 to 36
- * and sets D2=7F before the shared 0x211C emitter.
- * Class 0 (0x2080) consumes 07 F8 0A without a tagged
- * high bit; the original 0x1F96 retry-clear therefore
- * leaves descriptor status 0x88 at the 14th 0x212C.
- * No inference about subsequent L2 worker return is made. */
+/* Original Akira packets #13 and #14 from A3=0x615794:
+ *   C0 80          class C (0x20AC) -> C0 00 00, bit0
+ *   B6 07 F8       class B -> B6 07 78, bit0
+ * stopping at the 14th 0x212C with A3=0x615799, status 0x89. */
 vf2_status vf2_sound_board_probe_akira_l2_next_80_07(
     vf2_sound_board *board,
     vf2_sound_music_80_07_report *report
 )
 {
-    static const uint8_t original_prefix[39] = {
-        0xbeu,0x50u,0xfeu,0xbeu,0x20u,0x80u,
-        0xbeu,0x10u,0x72u,0x00u,
-        0x9fu,0x48u,0xf7u,0x9fu,0x2eu,0xc0u,
-        0x9fu,0x33u,0xffu,
-        0xc1u,0x81u,0x9fu,0x2bu,0xeeu,0xc3u,0x82u,
-        0xc8u,0x8du,
-        0xb0u,0x0au,0xc0u,0x07u,0xffu,0xc0u,
-        0x80u,0xb6u,0x07u,0xf8u,0x0au
-    };
-    static const uint8_t previous[36] = {
-        0xbeu,0x50u,0x7eu,0xbeu,0x20u,0x00u,
-        0xbeu,0x10u,0x00u,0x9fu,0x48u,0x77u,
-        0x9fu,0x2eu,0x40u,0x9fu,0x33u,0x7fu,
-        0xc1u,0x01u,0x00u,0x9fu,0x2bu,0x6eu,
-        0xc3u,0x02u,0x00u,0xc8u,0x0du,0x00u,
-        0xb0u,0x0au,0x40u,0x07u,0xffu,0x40u
-    };
-    uint8_t *ram;
-    uint8_t *desc;
+    music_worker_result result;
     uint32_t stream;
     uint16_t cursor;
-    size_t offset;
-    size_t i;
+    vf2_status status;
     if (board == NULL || report == NULL || board->audio_rom == NULL) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
-    ram = board->sound_ram;
-    desc = ram + VF2_SOUND_DESCRIPTOR_BASE;
-    stream = read_be32(desc + 4u);
-    cursor = read_be16(ram + VF2_SOUND_COMMAND_WRITE_CURSOR);
-    if (stream != UINT32_C(0x615773) ||
-        desc[0] != UINT8_C(0x89) ||
-        desc[1] != UINT8_C(0x07) ||
-        read_be16(desc + 2u) != 0u ||
-        desc[0x0eu] != UINT8_C(0x72) ||
-        ram[VF2_SOUND_COMMAND_COUNT] != 12u ||
-        (cursor & UINT16_C(3)) != 0u ||
-        cursor > UINT16_C(0x0ffc)) {
-        return VF2_ERROR_UNSUPPORTED;
+    status = akira_resume_preflight(board, UINT8_C(0xb0), 12u, 38u);
+    if (status != VF2_OK) {
+        return status;
     }
-    offset = (size_t)(stream - VF2_SOUND_AUDIO_ROM_BASE);
-    if (offset > board->audio_rom_size ||
-        board->audio_rom_size - offset < sizeof(original_prefix) ||
-        memcmp(board->audio_rom + offset, original_prefix,
-               sizeof(original_prefix)) != 0) {
-        return VF2_ERROR_UNSUPPORTED;
+    stream = read_be32(board->sound_ram + VF2_SOUND_DESCRIPTOR_BASE + 4u);
+    cursor = read_be16(board->sound_ram + VF2_SOUND_COMMAND_WRITE_CURSOR);
+    status = akira_resume_worker(board, stream + 33u, 2u, &result);
+    if (status != VF2_OK) {
+        return status;
     }
-    for (i = 0u; i < 12u; ++i) {
-        const uint16_t ix = (uint16_t)(
-            (cursor + UINT16_C(0x1000) -
-             (uint16_t)(48u - 4u*i)) & UINT16_C(0x0fff));
-        if (memcmp(ram + VF2_SOUND_COMMAND_RING_BASE + ix,
-                   previous + 3u*i, 3u) != 0) {
-            return VF2_ERROR_UNSUPPORTED;
-        }
-    }
-
     *report = (vf2_sound_music_80_07_report){0};
     report->stream_before = stream;
-    report->a3_after = stream + (uint32_t)sizeof(original_prefix);
+    report->a3_after = result.a3;
     report->cursor_before = cursor;
     report->cursor_after =
-        (uint16_t)((cursor + UINT16_C(8)) & UINT16_C(0x0fff));
-    report->packet[0] = original_prefix[34];
-    report->packet[1] = (uint8_t)(original_prefix[35] & UINT8_C(0x7f));
-    report->packet[2] = UINT8_C(0x7f); /* class 8 fixed D2 */
-    report->packet[3] = original_prefix[36];
-    report->packet[4] = original_prefix[37];
-    report->packet[5] = original_prefix[38];
-    report->status_after = UINT8_C(0x88);
-
-    /* Preflight complete. Only three bytes of each ring entry
-     * are written, preserving the trailing bookkeeping byte. */
-    for (i = 0u; i < 2u; ++i) {
-        const uint16_t ix = (uint16_t)(
-            (cursor + (uint16_t)(i*4u)) & UINT16_C(0x0fff));
-        memcpy(ram + VF2_SOUND_COMMAND_RING_BASE + ix,
-               report->packet + 3u*i, 3u);
-    }
-    desc[0] = report->status_after;
-    desc[1] = report->packet[3];
-    write_be16(ram + VF2_SOUND_COMMAND_WRITE_CURSOR,
-               report->cursor_after);
-    ram[VF2_SOUND_COMMAND_COUNT] = 14u;
+        read_be16(board->sound_ram + VF2_SOUND_COMMAND_WRITE_CURSOR);
+    akira_fill_pair(board, cursor, report->packet);
+    report->status_after = board->sound_ram[VF2_SOUND_DESCRIPTOR_BASE];
     return VF2_OK;
 }
 
-/* After the first fourteen Akira packet emissions, the
- * original 68000 reaches 0x212C with status bit0 cleared.
- * The 0x2138 branch reads a nonzero length byte AC, clears
- * bit7, shifts 2C left by seven, ORs the following C7 byte
- * and commits the resulting 0x16C7 word to descriptor+2.
- * MOVE.L A3,4(A2) commits 0x61579C to descriptor+4.
- * At stop PC 0x2158, this worker is about to RTS.
- *
- * Only the ROM-audited first descriptor/stream is handled.
- * Preflight full stream identity and fourteen prior FIFO
- * entries. Do not attach this probe to the live scheduler. */
+/* Finish the first Akira worker call from the 14th 0x212C stop
+ * (A3=0x615799). The general worker files packets #15..#32 and
+ * reaches 0x2158 with duration 0x01B2 and A3=0x6157CC committed to
+ * descriptor +2/+4. Nothing else of the scheduler is attached. */
 vf2_status vf2_sound_board_probe_akira_l2_first_return(
     vf2_sound_board *board,
     vf2_sound_music_first_return_report *report
 )
 {
-    static const uint8_t original_prefix[41] = {
-        0xbeu,0x50u,0xfeu,0xbeu,0x20u,0x80u,
-        0xbeu,0x10u,0x72u,0x00u,
-        0x9fu,0x48u,0xf7u,0x9fu,0x2eu,0xc0u,
-        0x9fu,0x33u,0xffu,
-        0xc1u,0x81u,0x9fu,0x2bu,0xeeu,0xc3u,0x82u,
-        0xc8u,0x8du,
-        0xb0u,0x0au,0xc0u,0x07u,0xffu,0xc0u,
-        0x80u,0xb6u,0x07u,0xf8u,0x0au,
-        0xacu,0xc7u
-    };
-    static const uint8_t fourteen[42] = {
-        0xbeu,0x50u,0x7eu,0xbeu,0x20u,0x00u,
-        0xbeu,0x10u,0x00u,0x9fu,0x48u,0x77u,
-        0x9fu,0x2eu,0x40u,0x9fu,0x33u,0x7fu,
-        0xc1u,0x01u,0x00u,0x9fu,0x2bu,0x6eu,
-        0xc3u,0x02u,0x00u,0xc8u,0x0du,0x00u,
-        0xb0u,0x0au,0x40u,0x07u,0xffu,0x40u,
-        0x80u,0x36u,0x7fu,0x07u,0xf8u,0x0au
-    };
-    uint8_t *ram;
-    uint8_t *desc;
+    music_worker_result result;
     uint32_t stream;
-    uint16_t cursor;
-    uint16_t countdown;
-    size_t offset;
-    size_t i;
+    vf2_status status;
     if (board == NULL || report == NULL || board->audio_rom == NULL) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
-    ram = board->sound_ram;
-    desc = ram + VF2_SOUND_DESCRIPTOR_BASE;
-    stream = read_be32(desc + 4u);
-    cursor = read_be16(ram + VF2_SOUND_COMMAND_WRITE_CURSOR);
-    if (stream != UINT32_C(0x615773) ||
-        desc[0] != UINT8_C(0x88) ||
-        desc[1] != UINT8_C(0x07) ||
-        read_be16(desc + 2u) != 0u ||
-        desc[0x0eu] != UINT8_C(0x72) ||
-        ram[VF2_SOUND_COMMAND_COUNT] != 14u ||
-        (cursor & UINT16_C(3)) != 0u ||
-        cursor > UINT16_C(0x0ffc)) {
-        return VF2_ERROR_UNSUPPORTED;
+    status = akira_resume_preflight(board, UINT8_C(0xb6), 14u, 41u);
+    if (status != VF2_OK) {
+        return status;
     }
-    offset = (size_t)(stream - VF2_SOUND_AUDIO_ROM_BASE);
-    if (offset > board->audio_rom_size ||
-        board->audio_rom_size - offset < sizeof(original_prefix) ||
-        memcmp(board->audio_rom + offset, original_prefix,
-               sizeof(original_prefix)) != 0) {
-        return VF2_ERROR_UNSUPPORTED;
+    stream = read_be32(board->sound_ram + VF2_SOUND_DESCRIPTOR_BASE + 4u);
+    status = akira_resume_worker(board, stream + 38u, 0u, &result);
+    if (status != VF2_OK) {
+        return status;
     }
-    for (i = 0u; i < 14u; ++i) {
-        const uint16_t ix = (uint16_t)(
-            (cursor + UINT16_C(0x1000) -
-             (uint16_t)(56u - 4u*i)) & UINT16_C(0x0fff));
-        if (memcmp(ram + VF2_SOUND_COMMAND_RING_BASE + ix,
-                   fourteen + 3u*i, 3u) != 0) {
-            return VF2_ERROR_UNSUPPORTED;
-        }
+    if (result.exit_kind != 2) {
+        return VF2_ERROR_UNSUPPORTED; /* unreachable for this stream */
     }
-    /* Original 68000: BCLR #7,D2; LSL.W #7,D2;
-     * OR.B (A3)+,D2; MOVE.W D2,2(A2); MOVE.L A3,4(A2). */
-    countdown = (uint16_t)(
-        ((uint16_t)(original_prefix[39] & UINT8_C(0x7f)) << 7u) |
-        (uint16_t)original_prefix[40]);
     *report = (vf2_sound_music_first_return_report){0};
     report->stream_before = stream;
-    report->stream_after = stream + (uint32_t)sizeof(original_prefix);
-    report->countdown_after = countdown;
-    report->cursor = cursor;
-    report->pending_count = ram[VF2_SOUND_COMMAND_COUNT];
-    write_be16(desc + 2u, countdown);
-    write_be32(desc + 4u, report->stream_after);
+    report->stream_after = read_be32(
+        board->sound_ram + VF2_SOUND_DESCRIPTOR_BASE + 4u);
+    report->countdown_after = read_be16(
+        board->sound_ram + VF2_SOUND_DESCRIPTOR_BASE + 2u);
+    report->cursor =
+        read_be16(board->sound_ram + VF2_SOUND_COMMAND_WRITE_CURSOR);
+    report->pending_count = board->sound_ram[VF2_SOUND_COMMAND_COUNT];
     return VF2_OK;
 }
 
+/* L2 stream tick body (ROM 0x1F16..0x1F7A): SCSP 0x418/0x422 pokes,
+ * then, when the pending-packet count is below 0xFF, the prescaler
+ * 0x21BA on record 0 followed by the 0x1F7C worker on records 0..7 in
+ * order. The whole body is staged and committed only when every call
+ * reaches a modeled exit; otherwise nothing (RAM or SCSP) changes. */
 vf2_status vf2_sound_board_maintain_streams(
     vf2_sound_board *board,
     vf2_sound_stream_maintenance_report *report
 )
 {
-    uint8_t *records = NULL;
+    music_stage *stage = NULL;
     size_t index = 0u;
-    size_t ad_index = SIZE_MAX;
-    uint8_t ad_packets[6] = {0u};
-    uint8_t ad21_packets[36] = {0u};
-    int ad21_mode = 0;
-    int prescaler_beat = 0;
-    uint8_t next_beat_value = 0u;
-    uint16_t beat_cursor = 0u;
-    uint16_t ad_cursor = 0u;
 
     if (board == NULL || report == NULL) {
         return VF2_ERROR_INVALID_ARGUMENT;
@@ -2361,158 +2735,80 @@ vf2_status vf2_sound_board_maintain_streams(
         board->sound_ram + VF2_SOUND_COMMAND_WRITE_CURSOR
     );
     report->write_cursor_after = report->write_cursor_before;
-    records = board->sound_ram + VF2_SOUND_DESCRIPTOR_BASE;
-    /* 0x1f26-0x1f2e: byte gate, == 0xff skips the body. */
+    /* 0x1F26..0x1F2E: BCC skips the body when count >= 0xFF. */
     if (board->sound_ram[VF2_SOUND_COMMAND_COUNT] != 0xffu) {
-        /* Preflight both live-body handoffs before any mutation. */
-        if (records[0x0cu] != 0u && records[0x0du] == 1u) {
-            /* Original 0x21CA subtracts four from the byte at
-             * record 0 +0E, then BMI selects an unported
-             * stream-end path. Admit only the nonnegative BE 10
-             * beat branch already executed by the original-68000
-             * owner-ROM fixture. Keep the end branch fail-closed.
-             * Ring slots are four bytes; the fourth is untouched. */
-            next_beat_value = (uint8_t)(records[0x0eu] - 4u);
-            beat_cursor = (uint16_t)(read_be16(
-                board->sound_ram + VF2_SOUND_COMMAND_WRITE_CURSOR
-            ) & 0x0fffu);
-            if (next_beat_value >= UINT8_C(0x80) ||
-                (beat_cursor & UINT16_C(3)) != 0u) {
-                report->timers_expired = 1u;
-                report->refused_stage = 1u;
-                report->refused_record = 0u;
-                return VF2_ERROR_UNSUPPORTED;
-            }
-            prescaler_beat = 1;
+        size_t prescaler_packets = 0u;
+        stage = malloc(sizeof(*stage));
+        if (stage == NULL) {
+            return VF2_ERROR_OUT_OF_MEMORY;
         }
-        for (index = 0u; index < 8u; ++index) {
-            uint8_t *record = records + index * 0x20u;
-            if ((record[0] & 0x80u) != 0u && read_be16(record + 2u) == 1u) {
-                /* Original A0 12-byte streams: B handler at 0x1ffc,
-                 * default 90 at 0x2080, FF 2F terminator 0x2192.
-                 * Do not admit arbitrary worker bodies or more than
-                 * one pending handoff per bounded tick. */
-                uint32_t next = read_be32(record + 4u);
-                uint8_t candidate[6] = {0u};
-                ad_cursor = (uint16_t)(read_be16(board->sound_ram +
-                          VF2_SOUND_COMMAND_WRITE_CURSOR) & 0x0fffu);
-                if (index >= 1u && index <= 6u && ad_index == SIZE_MAX &&
-                    (ad_cursor & 3u) == 0u &&
-                    board->sound_ram[VF2_SOUND_COMMAND_COUNT] <= 253u &&
-                    vf2_sound_l2_ad_expand(board->audio_rom,
-                          board->audio_rom_size, next, candidate)) {
-                    memcpy(ad_packets, candidate, sizeof(ad_packets));
-                    ad_index = index;
-                } else if (index == 1u && ad_index == SIZE_MAX &&
-                    (ad_cursor & 3u) == 0u &&
-                    board->sound_ram[VF2_SOUND_COMMAND_COUNT] <= 243u &&
-                    vf2_sound_l2_ad21_expand(board->audio_rom,
-                          board->audio_rom_size, next, ad21_packets)) {
-                    /* Original AD21->B/CF record at 0x60A6B3. This
-                     * is deliberately NOT the AD23/AD24 8F grammar.
-                     * All 12 files must fit the ring and count,
-                     * preflighted before mutating either. */
-                    ad_index = index;
-                    ad21_mode = 1;
-                } else {
-                    report->timers_expired = 1u;
-                    report->refused_stage = 2u;
-                    report->refused_record = (uint8_t)index;
-                    return VF2_ERROR_UNSUPPORTED;
-                }
-            }
+        music_stage_load(board, stage);
+        if (stage->records[0x0cu] != 0u && stage->records[0x0du] == 1u) {
+            report->timers_expired += 1u;
         }
-        /* Simultaneously expiring prescaler and stream-worker
-         * packet writers have not been differentially measured.
-         * Refuse the entire tick before either ring mutation. */
-        if (prescaler_beat && ad_index != SIZE_MAX) {
+        if (!music_prescaler_run(stage, &prescaler_packets)) {
+            *report = (vf2_sound_stream_maintenance_report){0};
+            report->write_cursor_before = read_be16(
+                board->sound_ram + VF2_SOUND_COMMAND_WRITE_CURSOR);
+            report->write_cursor_after = report->write_cursor_before;
             report->timers_expired = 1u;
             report->refused_stage = 1u;
             report->refused_record = 0u;
+            free(stage);
             return VF2_ERROR_UNSUPPORTED;
         }
-        /* The original prescaler emits BE 10 <beat> and reloads
-         * +0D from +0C; it owns one four-byte ring slot. Do not
-         * replace this with the unmeasured stream-end packet. */
-        if (prescaler_beat) {
-            uint8_t *ring = board->sound_ram +
-                            VF2_SOUND_COMMAND_RING_BASE;
-            const uint16_t next_cursor =
-                (uint16_t)((beat_cursor + 4u) & 0x0fffu);
-            ring[beat_cursor] = UINT8_C(0xbe);
-            ring[beat_cursor + 1u] = UINT8_C(0x10);
-            ring[beat_cursor + 2u] = next_beat_value;
-            records[0x0du] = records[0x0cu];
-            records[0x0eu] = next_beat_value;
-            write_be16(board->sound_ram +
-                       VF2_SOUND_COMMAND_WRITE_CURSOR, next_cursor);
-            board->sound_ram[VF2_SOUND_COMMAND_COUNT] =
-                (uint8_t)(board->sound_ram[VF2_SOUND_COMMAND_COUNT] + 1u);
-            report->timers_expired = 1u;
-            report->packets_emitted = 1u;
-            report->write_cursor_after = next_cursor;
-        } else if (records[0x0cu] != 0u) {
-            records[0x0du] = (uint8_t)(records[0x0du] - 1u);
-        }
         for (index = 0u; index < 8u; ++index) {
-            uint8_t *record = records + index * 0x20u;
-            if ((record[0] & 0x80u) != 0u) {
-                if (index == ad_index) {
-                    size_t packet = 0u;
-                    uint8_t *ring = board->sound_ram + VF2_SOUND_COMMAND_RING_BASE;
-                    size_t packet_count = ad21_mode ? 12u : 2u;
-                    const uint8_t *packets = ad21_mode ?
-                        ad21_packets : ad_packets;
-                    for (packet = 0u; packet < packet_count; ++packet) {
-                        uint16_t at = (uint16_t)((ad_cursor +
-                                                   (uint16_t)(4u * packet)) &
-                                                  0x0fffu);
-                        /* Original MOVE.B stores three packet bytes.
-                         * The fourth sound-ring byte is untouched. */
-                        ring[at] = packets[packet * 3u];
-                        ring[at + 1u] = packets[packet * 3u + 1u];
-                        ring[at + 2u] = packets[packet * 3u + 2u];
-                    }
-                    write_be16(board->sound_ram +
-                               VF2_SOUND_COMMAND_WRITE_CURSOR,
-                               (uint16_t)((ad_cursor +
-                                    (uint16_t)(4u * packet_count)) & 0x0fffu));
-                    board->sound_ram[VF2_SOUND_COMMAND_COUNT] =
-                        (uint8_t)(board->sound_ram[VF2_SOUND_COMMAND_COUNT] +
-                                  (uint8_t)packet_count);
-                    /* 0x1f9c files EVERY negative stream class
-                     * byte into descriptor[+1], including 0xff.
-                     * The terminating ff 2f therefore leaves 0xff
-                     * in +1 after 0x2192 clears status. Measured
-                     * against the original 68000 at 0x2198. */
-                    record[0] = 0u;
-                    record[1] = UINT8_C(0xff);
-                    write_be16(record + 2u, 0u);
-                    report->timers_expired = 1u;
-                    report->packets_emitted = packet_count;
-                    /* 8F two-packet path has its original ten-byte
-                     * accounting. The CF 12-packet stream count
-                     * is deferred until the interpreter's exact
-                     * per-byte accounting is independently traced. */
-                    report->bytes_consumed = ad21_mode ? 0u : 10u;
-                    report->write_cursor_after =
-                        (uint16_t)((ad_cursor +
-                                    (uint16_t)(4u * packet_count)) & 0x0fffu);
-                } else {
-                    write_be16(record + 2u,
-                               (uint16_t)(read_be16(record + 2u) - 1u));
+            uint8_t *rec = stage->records + index * 0x20u;
+            const uint32_t start = read_be32(rec + 4u);
+            const uint32_t list_before = read_be32(rec + 8u);
+            const int expires = (rec[0] & 0x80u) != 0u &&
+                                read_be16(rec + 2u) == 1u;
+            music_worker_result result;
+            if (expires) {
+                report->timers_expired += 1u;
+            }
+            if (!music_worker_run(board, stage, index, 0, 0u, 0u,
+                                  &result)) {
+                const size_t expired = report->timers_expired;
+                *report = (vf2_sound_stream_maintenance_report){0};
+                report->write_cursor_before = read_be16(
+                    board->sound_ram + VF2_SOUND_COMMAND_WRITE_CURSOR);
+                report->write_cursor_after = report->write_cursor_before;
+                report->timers_expired = expired;
+                report->refused_stage = 2u;
+                report->refused_record = (uint8_t)index;
+                free(stage);
+                return VF2_ERROR_UNSUPPORTED;
+            }
+            if (expires) {
+                if (read_be32(stage->records + index * 0x20u + 8u) !=
+                    list_before) {
+                    report->pointer_handoffs += 1u;
+                } else if (result.exit_kind == 2 || result.exit_kind == 3) {
+                    report->bytes_consumed +=
+                        (size_t)((result.a3 - start) & UINT32_C(0xffffff));
+                }
+                if (result.exit_kind == 3 || result.exit_kind == 4) {
+                    report->escape_records += 1u;
                 }
             }
         }
+        report->packets_emitted = stage->packets;
         report->descriptors_scanned = 8u;
     }
-    /* 0x1f1a/0x1f20: applied on every tick that is not refused (the
+    /* 0x1F1A/0x1F20: applied on every tick that is not refused (the
        gate skip still leaves the head's pokes applied). */
     if (vf2_scsp_write_u16(&board->scsp, UINT32_C(0x418), UINT16_C(0xce)) !=
             VF2_OK ||
         vf2_scsp_write_u16(&board->scsp, UINT32_C(0x422), UINT16_C(0x40)) !=
             VF2_OK) {
+        free(stage);
         return VF2_ERROR_OUT_OF_BOUNDS;
+    }
+    if (stage != NULL) {
+        music_stage_commit(board, stage);
+        report->write_cursor_after = stage->cursor;
+        free(stage);
     }
     return VF2_OK;
 }
@@ -3781,14 +4077,19 @@ static vf2_status sound_board_run_engine_key(
      * reloads D5 from table+4. A2 comes from voice+0x0C
      * at original 0xC7C. Both original subroutines
      * are now recovered as isolated differential C routines.
-     * Compose ONLY for that verified command with slot 0;
-     * other 90-class allocator cases retain the CB2 refusal.
+     * Compose ONLY for that verified command; its two matching
+     * descriptors take voices 0x2800 (slot 0) and 0x2810 (slot
+     * 0x20). Other 90-class allocator cases keep the CB2 refusal.
      * Preflight both 512-byte regions BEFORE any page transfer. */
     if (board->allow_verified_90_allocator != 0u &&
         report->command == UINT8_C(0x9e) &&
         report->payload == UINT8_C(0x0a) &&
-        slot == 0u &&
-        voice == ram + VF2_SOUND_VOICE_TABLE_BASE &&
+        (slot & 1u) == 0u &&
+        voice >= ram + VF2_SOUND_VOICE_TABLE_BASE &&
+        voice < ram + VF2_SOUND_VOICE_TABLE_BASE +
+            VF2_SOUND_VOICE_COUNT * VF2_SOUND_VOICE_BYTES &&
+        ((size_t)(voice - (ram + VF2_SOUND_VOICE_TABLE_BASE)) %
+            VF2_SOUND_VOICE_BYTES) == 0u &&
         board->sample_rom != NULL &&
         board->scsp.sample_rom == board->sample_rom) {
         uint16_t read_cursor = (uint16_t)(
@@ -3816,7 +4117,10 @@ static vf2_status sound_board_run_engine_key(
                 return status;
             }
             status = vf2_sound_board_finalize_engine_copy_d72(
-                board, 0u, source, destination);
+                board,
+                (size_t)(voice - (ram + VF2_SOUND_VOICE_TABLE_BASE)) /
+                    VF2_SOUND_VOICE_BYTES,
+                source, destination);
             if (status != VF2_OK) {
                 return status;
             }
@@ -4150,20 +4454,19 @@ static vf2_status sound_board_run_allocator_0f12(
             ram[UINT32_C(0x251a) + 2u] = (uint8_t)(next >> 8u);
             ram[UINT32_C(0x251a) + 3u] = (uint8_t)next;
             report->handler_address = UINT32_C(0x00000fac);
-            /* Verified natural frame-342 9E 0A 7F:
-             * the ORIGINAL 68000 arrives at 0xFAC with D4=0,
-             * A1=0x2800 and a free, even slot-0 voice. ROM
-             * BRA.W at FAC enters the already recovered A8C
-             * setup author, which reaches the SCSP KEYON path.
-             * Do NOT generalize to allocator arrivals with
-             * unknown D4 residue, odd slots, other commands,
-             * or missing full audio/sample bank. Default-off
-             * preserves the established fail-closed behavior. */
+            /* Verified natural frame-342 9E 0A 7F: ROM BRA.W
+             * at FAC enters the A8C setup author, which reloads
+             * D4 from the voice's own slot word (MOVE.W (A1),D4
+             * at 0xA92), so no D4 residue reaches the SCSP
+             * stores. The two matching descriptors take voices
+             * 0x2800 and 0x2810. Odd slot words would
+             * address-error and stay refused, as do other
+             * commands and a missing audio/sample bank.
+             * Default-off keeps the fail-closed behavior. */
             if (board->allow_verified_90_allocator != 0u &&
                 report->command == UINT8_C(0x9e) &&
                 report->payload == UINT8_C(0x0a) &&
-                record == VF2_SOUND_VOICE_TABLE_BASE &&
-                read_be16(ram + record) == 0u &&
+                (read_be16(ram + record) & 1u) == 0u &&
                 board->audio_rom != NULL &&
                 board->audio_rom_size >= UINT32_C(0x80000) &&
                 board->sample_rom != NULL &&
@@ -5475,21 +5778,11 @@ vf2_status vf2_sound_board_dispatch_next(
                 *report = local;
                 return status;
             }
-            /* Verified original frame-342 9E0A7F completes a real
-             * MOVEM+KEYON tail at D90. The original 68000 returns
-             * directly to the drain retirement at this terminal
-             * point; it does NOT descend into another matching
-             * descriptor's FAC allocator. Continuing the generic
-             * C loop incorrectly files three more lookup bytes
-             * and refuses an already completed sound packet.
-             * This stop is narrowly scoped to the explicitly
-             * admitted and fully completed D90 path. */
-            if (board->allow_verified_90_allocator != 0u &&
-                local.command == UINT8_C(0x9e) &&
-                local.payload == UINT8_C(0x0a) &&
-                local.handler_address == UINT32_C(0x00000d90)) {
-                break;
-            }
+            /* The drain (0x7EE..0x7F6) saves and restores D0/D7/A0/A3
+             * around every handler (MOVEM.L $8190,-(A7) / $0981), so
+             * after a completed 90 voice the scan resumes at the next
+             * descriptor and a second matching descriptor layers a
+             * second voice (frame-342 9E 0A 7F: 0x40E0 and 0x40F0). */
         } else if (local.command_class != 0x80u &&
                    local.command_class != 0xa0u &&
                    local.command_class != 0xb0u &&

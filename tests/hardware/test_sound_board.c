@@ -423,7 +423,7 @@ static void test_akira_mixed_c_first_three(void)
     static const uint8_t expected[] = {
         0xbeu,0x50u,0x7eu,
         0xbeu,0x20u,0x00u,
-        0xbeu,0x10u,0x00u,
+        0xbeu,0x10u,0x72u,
         0x9fu,0x48u,0x77u,
         0x9fu,0x2eu,0x40u,
         0x9fu,0x33u,0x7fu,
@@ -544,7 +544,7 @@ static void test_akira_tenth_c_original_prefix(void)
     };
     static const uint8_t prior[27] = {
         0xbeu,0x50u,0x7eu,0xbeu,0x20u,0x00u,
-        0xbeu,0x10u,0x00u,0x9fu,0x48u,0x77u,
+        0xbeu,0x10u,0x72u,0x9fu,0x48u,0x77u,
         0x9fu,0x2eu,0x40u,0x9fu,0x33u,0x7fu,
         0xc1u,0x01u,0x00u,0x9fu,0x2bu,0x6eu,
         0xc3u,0x02u,0x00u
@@ -661,7 +661,7 @@ static void test_akira_next_b0_07_native(void)
     };
     static const uint8_t ten[30] = {
         0xbeu,0x50u,0x7eu,0xbeu,0x20u,0x00u,
-        0xbeu,0x10u,0x00u,0x9fu,0x48u,0x77u,
+        0xbeu,0x10u,0x72u,0x9fu,0x48u,0x77u,
         0x9fu,0x2eu,0x40u,0x9fu,0x33u,0x7fu,
         0xc1u,0x01u,0x00u,0x9fu,0x2bu,0x6eu,
         0xc3u,0x02u,0x00u,0xc8u,0x0du,0x00u
@@ -724,13 +724,13 @@ static void test_akira_next_b0_07_native(void)
     EXPECT_TRUE(vf2_sound_board_probe_akira_l2_next_b0_07(
         &board,&p6)==VF2_OK);
     EXPECT_TRUE(p6.stream_before==UINT32_C(0x615773) &&
-                p6.a3_after==UINT32_C(0x615795) &&
+                p6.a3_after==UINT32_C(0x615794) &&
                 p6.cursor_before==40u && p6.cursor_after==48u &&
                 p6.status_after==0x89u);
     EXPECT_TRUE(p6.packet[0]==0xb0u && p6.packet[1]==0x0au &&
-                p6.packet[2]==0x40u && p6.packet[3]==0x07u &&
-                p6.packet[4]==0xffu && p6.packet[5]==0x40u);
-    EXPECT_TRUE(d[0]==0x89u && d[1]==0x07u &&
+                p6.packet[2]==0x40u && p6.packet[3]==0xb0u &&
+                p6.packet[4]==0x07u && p6.packet[5]==0x7fu);
+    EXPECT_TRUE(d[0]==0x89u && d[1]==0xb0u &&
                 d[4]==0u && d[5]==0x61u &&
                 d[6]==0x57u && d[7]==0x73u &&
                 d[0x0eu]==0x72u &&
@@ -766,14 +766,14 @@ static void test_akira_next_b0_07_native(void)
                 board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+0xffdu]==0x0au &&
                 board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+0xffeu]==0x40u &&
                 board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+0xfffu]==0x93u &&
-                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE]==0x07u &&
-                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+1u]==0xffu &&
-                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+2u]==0x40u &&
+                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE]==0xb0u &&
+                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+1u]==0x07u &&
+                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+2u]==0x7fu &&
                 board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+3u]==0x94u);
 }
 
-/* At the 14th emission class-8 has a fixed third byte 7F.
- * The following untagged class-0 entry leaves status 0x88. */
+/* Packets #13/#14: class C files C0 00 00 from C0 80 and class B
+ * files B6 07 78 from B6 07 F8; both keep the bit0 retry (0x89). */
 static void test_akira_next_80_07_native(void)
 {
     static vf2_sound_board board;
@@ -791,11 +791,11 @@ static void test_akira_next_80_07_native(void)
     };
     static const uint8_t twelve[36] = {
         0xbeu,0x50u,0x7eu,0xbeu,0x20u,0x00u,
-        0xbeu,0x10u,0x00u,0x9fu,0x48u,0x77u,
+        0xbeu,0x10u,0x72u,0x9fu,0x48u,0x77u,
         0x9fu,0x2eu,0x40u,0x9fu,0x33u,0x7fu,
         0xc1u,0x01u,0x00u,0x9fu,0x2bu,0x6eu,
         0xc3u,0x02u,0x00u,0xc8u,0x0du,0x00u,
-        0xb0u,0x0au,0x40u,0x07u,0xffu,0x40u
+        0xb0u,0x0au,0x40u,0xb0u,0x07u,0x7fu
     };
     const size_t at=UINT32_C(0x615773)-VF2_SOUND_AUDIO_ROM_BASE;
     vf2_sound_music_prefix_report p0;
@@ -836,17 +836,17 @@ static void test_akira_next_80_07_native(void)
     EXPECT_TRUE(vf2_sound_board_probe_akira_l2_next_b0_07(
         &board,&p6)==VF2_OK);
 
-    rom[at+38u]=0x0bu;
+    rom[at+37u]=0xf9u;
     EXPECT_TRUE(vf2_sound_board_probe_akira_l2_next_80_07(
         &board,&p7)==VF2_ERROR_UNSUPPORTED);
     EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT]==12u &&
                 board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR+1u]==48u &&
-                d[0]==0x89u && d[1]==0x07u);
-    rom[at+38u]=0x0au;
-    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+44u]=0x08u;
+                d[0]==0x89u && d[1]==0xb0u);
+    rom[at+37u]=0xf8u;
+    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+44u]=0xb1u;
     EXPECT_TRUE(vf2_sound_board_probe_akira_l2_next_80_07(
         &board,&p7)==VF2_ERROR_UNSUPPORTED);
-    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+44u]=0x07u;
+    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+44u]=0xb0u;
     board.sound_ram[VF2_SOUND_COMMAND_COUNT]=0xffu;
     EXPECT_TRUE(vf2_sound_board_probe_akira_l2_next_80_07(
         &board,&p7)==VF2_ERROR_UNSUPPORTED);
@@ -855,13 +855,13 @@ static void test_akira_next_80_07_native(void)
     EXPECT_TRUE(vf2_sound_board_probe_akira_l2_next_80_07(
         &board,&p7)==VF2_OK);
     EXPECT_TRUE(p7.stream_before==UINT32_C(0x615773) &&
-                p7.a3_after==UINT32_C(0x61579a) &&
+                p7.a3_after==UINT32_C(0x615799) &&
                 p7.cursor_before==48u && p7.cursor_after==56u &&
-                p7.status_after==0x88u);
-    EXPECT_TRUE(p7.packet[0]==0x80u && p7.packet[1]==0x36u &&
-                p7.packet[2]==0x7fu && p7.packet[3]==0x07u &&
-                p7.packet[4]==0xf8u && p7.packet[5]==0x0au);
-    EXPECT_TRUE(d[0]==0x88u && d[1]==0x07u &&
+                p7.status_after==0x89u);
+    EXPECT_TRUE(p7.packet[0]==0xc0u && p7.packet[1]==0x00u &&
+                p7.packet[2]==0x00u && p7.packet[3]==0xb6u &&
+                p7.packet[4]==0x07u && p7.packet[5]==0x78u);
+    EXPECT_TRUE(d[0]==0x89u && d[1]==0xb6u &&
                 d[4]==0u && d[5]==0x61u &&
                 d[6]==0x57u && d[7]==0x73u &&
                 board.sound_ram[VF2_SOUND_COMMAND_COUNT]==14u);
@@ -880,7 +880,7 @@ static void test_akira_next_80_07_native(void)
 
     /* Previous 12 slots at FCC..FF8; 13 at FFC, 14 at 000. */
     d[0]=0x89u;
-    d[1]=0x07u;
+    d[1]=0xb0u;
     board.sound_ram[VF2_SOUND_COMMAND_COUNT]=12u;
     board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR]=0x0fu;
     board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR+1u]=0xfcu;
@@ -893,24 +893,27 @@ static void test_akira_next_80_07_native(void)
     EXPECT_TRUE(vf2_sound_board_probe_akira_l2_next_80_07(
         &board,&p7)==VF2_OK);
     EXPECT_TRUE(p7.cursor_after==4u &&
-                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+0xffcu]==0x80u &&
-                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+0xffdu]==0x36u &&
-                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+0xffeu]==0x7fu &&
+                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+0xffcu]==0xc0u &&
+                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+0xffdu]==0x00u &&
+                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+0xffeu]==0x00u &&
                 board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+0xfffu]==0x75u &&
-                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE]==0x07u &&
-                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+1u]==0xf8u &&
-                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+2u]==0x0au &&
+                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE]==0xb6u &&
+                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+1u]==0x07u &&
+                board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+2u]==0x78u &&
                 board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+3u]==0x76u);
 }
 
-/* Test the genuine 0x2138..0x2158 worker tail, including
- * the packed 0xAC C7 countdown, 0x16C7, and next pointer. */
+/* Finish the worker call from the 14th packet. The 41 audited
+ * stream bytes are followed by a synthetic two-byte tail (00 05):
+ *   0A AC    running status B6, class B -> B6 0A 2C, bit0 retry
+ *   C7 00    class C -> C7 00 00
+ *   05       0x213A duration 5; A3 committed at 0x2154. */
 static void test_akira_first_worker_return(void)
 {
     static vf2_sound_board board;
     static uint8_t rom[0x16000u];
     static const uint8_t sample[2] = {0u,0u};
-    static const uint8_t source[41] = {
+    static const uint8_t source[43] = {
         0xbeu,0x50u,0xfeu,0xbeu,0x20u,0x80u,
         0xbeu,0x10u,0x72u,0x00u,
         0x9fu,0x48u,0xf7u,0x9fu,0x2eu,0xc0u,
@@ -919,16 +922,17 @@ static void test_akira_first_worker_return(void)
         0xc8u,0x8du,
         0xb0u,0x0au,0xc0u,0x07u,0xffu,0xc0u,
         0x80u,0xb6u,0x07u,0xf8u,0x0au,
-        0xacu,0xc7u
+        0xacu,0xc7u,
+        0x00u,0x05u /* synthetic tail, not ROM data */
     };
     static const uint8_t fourteen[42] = {
         0xbeu,0x50u,0x7eu,0xbeu,0x20u,0x00u,
-        0xbeu,0x10u,0x00u,0x9fu,0x48u,0x77u,
+        0xbeu,0x10u,0x72u,0x9fu,0x48u,0x77u,
         0x9fu,0x2eu,0x40u,0x9fu,0x33u,0x7fu,
         0xc1u,0x01u,0x00u,0x9fu,0x2bu,0x6eu,
         0xc3u,0x02u,0x00u,0xc8u,0x0du,0x00u,
-        0xb0u,0x0au,0x40u,0x07u,0xffu,0x40u,
-        0x80u,0x36u,0x7fu,0x07u,0xf8u,0x0au
+        0xb0u,0x0au,0x40u,0xb0u,0x07u,0x7fu,
+        0xc0u,0x00u,0x00u,0xb6u,0x07u,0x78u
     };
     const size_t at=UINT32_C(0x615773)-VF2_SOUND_AUDIO_ROM_BASE;
     vf2_sound_music_prefix_report p0;
@@ -977,23 +981,32 @@ static void test_akira_first_worker_return(void)
     EXPECT_TRUE(d[2]==0u && d[3]==0u && d[4]==0u &&
                 d[5]==0x61u && d[6]==0x57u && d[7]==0x73u);
     rom[at+40u]=0xc7u;
-    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+52u]=0x08u;
+    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+52u]=0xb7u;
     EXPECT_TRUE(vf2_sound_board_probe_akira_l2_first_return(
         &board,&p8)==VF2_ERROR_UNSUPPORTED);
-    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+52u]=0x07u;
+    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE+52u]=0xb6u;
     EXPECT_TRUE(vf2_sound_board_probe_akira_l2_first_return(
         &board,&p8)==VF2_OK);
     EXPECT_TRUE(p8.stream_before==UINT32_C(0x615773) &&
-                p8.stream_after==UINT32_C(0x61579c) &&
-                p8.countdown_after==UINT16_C(0x16c7) &&
-                p8.cursor==56u && p8.pending_count==14u);
-    EXPECT_TRUE(d[0]==0x88u && d[1]==0x07u &&
-                d[2]==0x16u && d[3]==0xc7u &&
+                p8.stream_after==UINT32_C(0x61579e) &&
+                p8.countdown_after==UINT16_C(0x0005) &&
+                p8.cursor==64u && p8.pending_count==16u);
+    EXPECT_TRUE(d[0]==0x88u && d[1]==0xc7u &&
+                d[2]==0u && d[3]==0x05u &&
                 d[4]==0u && d[5]==0x61u &&
-                d[6]==0x57u && d[7]==0x9cu &&
+                d[6]==0x57u && d[7]==0x9eu &&
                 d[0x0eu]==0x72u &&
-                board.sound_ram[VF2_SOUND_COMMAND_COUNT]==14u &&
-                board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR+1u]==56u);
+                board.sound_ram[VF2_SOUND_COMMAND_COUNT]==16u &&
+                board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR+1u]==64u);
+    {
+        static const uint8_t tail[6] = {
+            0xb6u,0x0au,0x2cu,0xc7u,0x00u,0x00u
+        };
+        EXPECT_TRUE(memcmp(board.sound_ram+VF2_SOUND_COMMAND_RING_BASE+56u,
+                           tail,3u)==0 &&
+                    memcmp(board.sound_ram+VF2_SOUND_COMMAND_RING_BASE+60u,
+                           tail+3u,3u)==0);
+    }
     for(i=0u;i<14u;++i) {
         const uint8_t *q=board.sound_ram+
             VF2_SOUND_COMMAND_RING_BASE+4u*i;
@@ -1004,8 +1017,10 @@ static void test_akira_first_worker_return(void)
         &board,&p8)==VF2_ERROR_UNSUPPORTED);
 
     /* Original 14-packet history straddles the end of ring. */
+    d[0]=0x89u;d[1]=0xb6u;
     d[2]=0u;d[3]=0u;
     d[4]=0u;d[5]=0x61u;d[6]=0x57u;d[7]=0x73u;
+    board.sound_ram[VF2_SOUND_COMMAND_COUNT]=14u;
     board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR]=0u;
     board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR+1u]=0u;
     for(i=0u;i<14u;++i) {
@@ -1014,9 +1029,9 @@ static void test_akira_first_worker_return(void)
     }
     EXPECT_TRUE(vf2_sound_board_probe_akira_l2_first_return(
         &board,&p8)==VF2_OK);
-    EXPECT_TRUE(p8.cursor==0u &&
-                board.sound_ram[VF2_SOUND_COMMAND_COUNT]==14u &&
-                d[2]==0x16u && d[3]==0xc7u && d[7]==0x9cu);
+    EXPECT_TRUE(p8.cursor==8u &&
+                board.sound_ram[VF2_SOUND_COMMAND_COUNT]==16u &&
+                d[2]==0u && d[3]==0x05u && d[7]==0x9eu);
 }
 
 static void test_akira_next_two_9f_native(void)
@@ -1033,7 +1048,7 @@ static void test_akira_next_two_9f_native(void)
     static const uint8_t expected[] = {
         0xbeu,0x50u,0x7eu,
         0xbeu,0x20u,0x00u,
-        0xbeu,0x10u,0x00u,
+        0xbeu,0x10u,0x72u,
         0x9fu,0x48u,0x77u,
         0x9fu,0x2eu,0x40u,
         0x9fu,0x33u,0x7fu
@@ -1210,7 +1225,7 @@ static void test_akira_first_9f_native(void)
     {
         static const uint8_t want[] = {
             0xbeu,0x50u,0x7eu,0xbeu,0x20u,0x00u,
-            0xbeu,0x10u,0x00u
+            0xbeu,0x10u,0x72u
         };
         for(i=0u;i<3u;++i) {
             size_t cursor=(0xff0u+i*4u)&0xfffu;
@@ -1243,7 +1258,7 @@ static void test_akira_l2_next_two_b(void)
     };
     const uint8_t expected[] = {
         0xbeu,0x50u,0x7eu,0xbeu,0x20u,0x00u,
-        0xbeu,0x10u,0x00u
+        0xbeu,0x10u,0x72u
     };
     size_t i;
     test_boot_rom(rom);
@@ -1264,7 +1279,7 @@ static void test_akira_l2_next_two_b(void)
     EXPECT_TRUE(vf2_sound_board_probe_akira_l2_next_two_b(
         &board, &next) == VF2_OK);
     EXPECT_TRUE(next.stream_before == UINT32_C(0x615773) &&
-                next.a3_after == UINT32_C(0x61577d) &&
+                next.a3_after == UINT32_C(0x61577c) &&
                 next.cursor_before == 4u &&
                 next.cursor_after == 12u &&
                 next.status_after == 0x88u &&
@@ -3407,13 +3422,17 @@ int main(void)
         descriptor = board.sound_ram + VF2_SOUND_DESCRIPTOR_BASE + 0x40u;
         EXPECT_TRUE(descriptor[2] == 0xffu && descriptor[3] == 0xffu);
 
-        /* An armed record whose countdown reaches zero hands off to the
-           unmeasured applier: refuse before mutating anything and name
-           the record (worker stage). */
+        /* An armed record whose countdown reaches zero runs the 0x1F7C
+           worker: 05 is not a status byte, so running status C0 is
+           reused (0x1FA2..0x1FA6) and class C files C0 05 00; the
+           nonzero 10 at 0x213A becomes the next countdown and A3 is
+           committed to +4 at 0x2154. */
         EXPECT_TRUE(vf2_sound_board_initialize(&board, audio_rom, sizeof(audio_rom),
                                    sample_rom, sizeof(sample_rom)) == VF2_OK);
         memset(audio_rom, 0, sizeof(audio_rom));
         test_boot_rom(audio_rom);
+        audio_rom[0x8100u] = 0x05u;
+        audio_rom[0x8101u] = 0x10u;
         descriptor = board.sound_ram + VF2_SOUND_DESCRIPTOR_BASE;
         descriptor[0] = 0x80u;
         descriptor[1] = 0xc0u;
@@ -3425,19 +3444,24 @@ int main(void)
         descriptor[7] = 0u;
         EXPECT_TRUE(vf2_sound_board_maintain_streams(
             &board, &stream_maintenance
-        ) == VF2_ERROR_UNSUPPORTED);
-        EXPECT_TRUE(stream_maintenance.refused_stage == 2u);
-        EXPECT_TRUE(stream_maintenance.refused_record == 0u);
+        ) == VF2_OK);
+        EXPECT_TRUE(stream_maintenance.refused_stage == 0u);
+        EXPECT_TRUE(stream_maintenance.refused_record == 0xffu);
         EXPECT_TRUE(stream_maintenance.timers_expired == 1u);
-        EXPECT_TRUE(stream_maintenance.packets_emitted == 0u);
+        EXPECT_TRUE(stream_maintenance.packets_emitted == 1u);
+        EXPECT_TRUE(stream_maintenance.bytes_consumed == 2u);
         EXPECT_TRUE(descriptor[0] == 0x80u);
         EXPECT_TRUE(descriptor[1] == 0xc0u);
-        EXPECT_TRUE(descriptor[2] == 0u && descriptor[3] == 1u);
+        EXPECT_TRUE(descriptor[2] == 0u && descriptor[3] == 0x10u);
         EXPECT_TRUE(descriptor[4] == 0u && descriptor[5] == 0x60u &&
-                    descriptor[6] == 0x81u && descriptor[7] == 0u);
-        EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
-        EXPECT_TRUE(stream_maintenance.write_cursor_before ==
-                    stream_maintenance.write_cursor_after);
+                    descriptor[6] == 0x81u && descriptor[7] == 0x02u);
+        EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 1u);
+        EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_RING_BASE] == 0xc0u &&
+                    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE + 1u] == 0x05u &&
+                    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE + 2u] == 0u);
+        EXPECT_TRUE(stream_maintenance.write_cursor_after ==
+                    (uint16_t)((stream_maintenance.write_cursor_before + 4u) &
+                               0x0fffu));
 
         /* Verified 68000 prescaler pulse: 0x21D2..0x2206
          * emits BE 10 <beat>, advances one 4-byte ring slot,
@@ -3470,8 +3494,9 @@ int main(void)
                     board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 1u);
 
         /* The next beat (4 -> 0) is still nonnegative and files
-         * BE 10 00; the following beat (0 -> FC) takes the unknown
-         * terminal branch and must refuse without a partial write. */
+         * BE 10 00; the following beat (0 -> FC) takes the 0x2208
+         * end branch: BCLR #7 on the record, +0C cleared and one
+         * MOVE.L #$BE507E00 filling the whole slot. */
         descriptor[0x0du] = 1u;
         EXPECT_TRUE(vf2_sound_board_maintain_streams(
             &board, &stream_maintenance) == VF2_OK);
@@ -3482,26 +3507,41 @@ int main(void)
                     board.sound_ram[VF2_SOUND_COMMAND_RING_BASE + 6u] == 0u &&
                     board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 2u);
         descriptor[0x0du] = 1u;
+        descriptor[0] = 0x80u;
+        descriptor[2] = 0u;
+        descriptor[3] = 5u;
+        board.sound_ram[VF2_SOUND_COMMAND_RING_BASE + 11u] = 0x5au;
         EXPECT_TRUE(vf2_sound_board_maintain_streams(
-            &board, &stream_maintenance) == VF2_ERROR_UNSUPPORTED);
-        EXPECT_TRUE(stream_maintenance.refused_stage == 1u &&
-                    stream_maintenance.refused_record == 0u &&
-                    stream_maintenance.timers_expired == 1u);
-        EXPECT_TRUE(descriptor[0x0du] == 1u &&
-                    descriptor[0x0eu] == 0u &&
-                    board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 2u &&
-                    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE + 8u] == 0u);
+            &board, &stream_maintenance) == VF2_OK);
+        EXPECT_TRUE(stream_maintenance.refused_stage == 0u &&
+                    stream_maintenance.timers_expired == 1u &&
+                    stream_maintenance.packets_emitted == 1u);
+        EXPECT_TRUE(descriptor[0] == 0u &&
+                    descriptor[0x0cu] == 0u &&
+                    descriptor[0x0du] == 0u &&
+                    descriptor[0x0eu] == 0xfcu &&
+                    descriptor[3] == 5u &&
+                    board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 3u &&
+                    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE + 8u] == 0xbeu &&
+                    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE + 9u] == 0x50u &&
+                    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE + 10u] == 0x7eu &&
+                    board.sound_ram[VF2_SOUND_COMMAND_RING_BASE + 11u] == 0u &&
+                    stream_maintenance.write_cursor_after == 12u);
 
-        /* A malformed ring cursor refuses atomically, even for a
-         * nonnegative beat. The nominal 0xFFC slot wraps at 0x000. */
+        /* An odd ring cursor makes the MOVE.W #$BE10,(A1)+ an address
+         * error: refuse atomically. The nominal 0xFFC slot wraps. */
+        descriptor[0x0cu] = 8u;
+        descriptor[0x0du] = 1u;
         descriptor[0x0eu] = 8u;
         board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR] = 0x00u;
         board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR + 1u] = 0x03u;
         EXPECT_TRUE(vf2_sound_board_maintain_streams(
             &board, &stream_maintenance) == VF2_ERROR_UNSUPPORTED);
+        EXPECT_TRUE(stream_maintenance.refused_stage == 1u &&
+                    stream_maintenance.refused_record == 0u);
         EXPECT_TRUE(descriptor[0x0eu] == 8u &&
                     descriptor[0x0du] == 1u &&
-                    board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 2u);
+                    board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 3u);
         board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR] = 0x0fu;
         board.sound_ram[VF2_SOUND_COMMAND_WRITE_CURSOR + 1u] = 0xfcu;
         EXPECT_TRUE(vf2_sound_board_maintain_streams(

@@ -193,23 +193,21 @@ static void test_data_file(
     EXPECT_TRUE(ram[0x2501u] == 0x05u);
     EXPECT_TRUE(ram[0x2504u] == 0u && ram[0x2505u] == 0u);
     EXPECT_TRUE(ram[0x2506u] == 0u);
-    /* No exit push under +2: the scratch top is clean (the restore
-       shuffle still reloads a2 from the saved a5 — pinned below). */
+    /* No exit push under +2: the scratch top is clean. */
     EXPECT_TRUE(ram[0x70ffu] == 0u);
-    /* Save mask $fff8 vs restore mask $1fff: the restore shifts
-       every slot by 3 (D0<-D3 .. A2<-A5, A3<-A6, A4<-A7). Entry
-       values were d*=0, a2=$7100, a3=$7000, a5=$100000,
-       a6=$1000, a7=$7f00; A5-A7 are not in the restore mask. */
+    /* Save mask $fff8 (predecrement, reversed: d0-d7/a0-a4) and
+       restore mask $1fff (postincrement: d0-d7/a0-a4) name the same
+       13 registers, so the exit restores every entry value: d*=0,
+       a0=a1=a4=0, a2=$7100, a3=$7000. A5-A7 are in neither mask. */
     EXPECT_TRUE(regs.d[0] == 0u && regs.d[1] == 0u);
     EXPECT_TRUE(regs.d[2] == 0u && regs.d[3] == 0u);
     EXPECT_TRUE(regs.d[4] == 0u && regs.d[5] == 0u);
-    EXPECT_TRUE(regs.d[6] == 0u);
-    EXPECT_TRUE(regs.d[7] == UINT32_C(0x7100));
-    EXPECT_TRUE(regs.a[0] == UINT32_C(0x7000));
+    EXPECT_TRUE(regs.d[6] == 0u && regs.d[7] == 0u);
+    EXPECT_TRUE(regs.a[0] == 0u);
     EXPECT_TRUE(regs.a[1] == 0u);
-    EXPECT_TRUE(regs.a[2] == UINT32_C(0x100000));
-    EXPECT_TRUE(regs.a[3] == UINT32_C(0x1000));
-    EXPECT_TRUE(regs.a[4] == UINT32_C(0x7f00));
+    EXPECT_TRUE(regs.a[2] == UINT32_C(0x7100));
+    EXPECT_TRUE(regs.a[3] == UINT32_C(0x7000));
+    EXPECT_TRUE(regs.a[4] == 0u);
     EXPECT_TRUE(regs.a[5] == UINT32_C(0x100000));
     EXPECT_TRUE(regs.a[6] == UINT32_C(0x1000));
     EXPECT_TRUE(vf2_scsp_midi_empty(&scsp));

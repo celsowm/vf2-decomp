@@ -104,16 +104,21 @@ static void verify_positive(uint32_t record, int ad24, uint8_t embedded)
     CHECK(board.scsp.registers[0x423u] == 0x40u);
 }
 
-static void verify_refusal(unsigned variant)
+/* Edge cases that the earlier bounded model refused. The general
+ * 0x1F7C worker follows the original 68000 through each of them:
+ * every ring store is MOVE.B, so an odd cursor is legal; the 8-bit
+ * count simply wraps; FE is a class-F end (0x20F2 -> 0x215A); and
+ * two armed records both run in the same tick. */
+static void verify_edge(unsigned variant)
 {
     vf2_sound_stream_maintenance_report report;
     vf2_status status;
-    uint8_t pre_ram[VF2_SOUND_RAM_BYTES];
-    vf2_scsp pre_scsp;
     uint8_t *desc;
+    uint8_t *ring;
     setup(UINT32_C(0x60b4fe), 0, 0x42u);
     desc = board.sound_ram + VF2_SOUND_DESCRIPTOR_BASE +
            3u * VF2_SOUND_STREAM_DESCRIPTOR_BYTES;
+    ring = board.sound_ram + VF2_SOUND_COMMAND_RING_BASE;
     switch (variant) {
         case 0u:
             board.sound_ram[VF2_SOUND_COMMAND_COUNT] = 254u;
@@ -124,10 +129,7 @@ static void verify_refusal(unsigned variant)
         case 2u:
             synthetic_rom[0xb4feu + 9u] = 0xfeu;
             break;
-        case 3u:
-            ++desc[7]; /* Unaligned pointer is not a sound record. */
-            break;
-        case 4u: {
+        case 3u: {
             uint8_t *other = board.sound_ram + VF2_SOUND_DESCRIPTOR_BASE +
                              VF2_SOUND_STREAM_DESCRIPTOR_BYTES;
             memcpy(other, desc, VF2_SOUND_STREAM_DESCRIPTOR_BYTES);
@@ -137,14 +139,43 @@ static void verify_refusal(unsigned variant)
             CHECK(0);
             return;
     }
-    memcpy(pre_ram, board.sound_ram, sizeof(pre_ram));
-    memcpy(&pre_scsp, &board.scsp, sizeof(pre_scsp));
     memset(&report, 0, sizeof(report));
     status = vf2_sound_board_maintain_streams(&board, &report);
-    CHECK(status == VF2_ERROR_UNSUPPORTED);
-    CHECK(report.refused_stage == 2u);
-    CHECK(memcmp(pre_ram, board.sound_ram, sizeof(pre_ram)) == 0);
-    CHECK(memcmp(&pre_scsp, &board.scsp, sizeof(pre_scsp)) == 0);
+    CHECK(status == VF2_OK);
+    CHECK(report.refused_stage == 0u);
+    CHECK(desc[0] == 0u);
+    switch (variant) {
+        case 0u:
+            CHECK(report.packets_emitted == 2u);
+            CHECK(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
+            CHECK(report.write_cursor_after == 12u);
+            break;
+        case 1u:
+            CHECK(report.packets_emitted == 2u);
+            CHECK(report.write_cursor_after == 13u);
+            CHECK(ring[5] == 0xbbu && ring[6] == 0x21u && ring[7] == 0x06u);
+            CHECK(ring[9] == 0x9bu && ring[10] == 0x42u &&
+                  ring[11] == 0x78u);
+            CHECK(ring[8] == 0xccu && ring[12] == 0xccu);
+            break;
+        case 2u:
+            CHECK(report.packets_emitted == 2u);
+            CHECK(report.bytes_consumed == 9u);
+            CHECK(report.escape_records == 1u);
+            CHECK(desc[1] == 0xfeu);
+            break;
+        case 3u:
+            CHECK(report.timers_expired == 2u);
+            CHECK(report.packets_emitted == 4u);
+            CHECK(report.write_cursor_after == 20u);
+            CHECK(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 4u);
+            CHECK(ring[4] == 0xbbu && ring[12] == 0xbbu);
+            CHECK(board.sound_ram[VF2_SOUND_DESCRIPTOR_BASE +
+                                  VF2_SOUND_STREAM_DESCRIPTOR_BYTES] == 0u);
+            break;
+        default:
+            break;
+    }
 }
 
 int main(void)
@@ -153,13 +184,12 @@ int main(void)
     verify_positive(UINT32_C(0x60b7f2), 1, 0x01u);
     verify_positive(UINT32_C(0x60bde6) - 12u * 4u, 1, 0x70u);
     verify_positive(UINT32_C(0x60b1e6) + 12u * 0x44u, 0, 0x44u);
-    verify_refusal(0u);
-    verify_refusal(1u);
-    verify_refusal(2u);
-    verify_refusal(3u);
-    verify_refusal(4u);
+    verify_edge(0u);
+    verify_edge(1u);
+    verify_edge(2u);
+    verify_edge(3u);
     if (failures == 0) {
-        puts("A0->L2 B/90 packets: four positive, five rollback/refusal cases PASS");
+        puts("A0->L2 B/90 packets: four positive, four edge cases PASS");
     }
     return failures == 0 ? 0 : 1;
 }

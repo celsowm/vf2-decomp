@@ -57,6 +57,25 @@ static void reset_regs(vf2_m68k_regs *regs)
     regs->pc = UINT32_C(0x81a);
 }
 
+/* The original workers bracket ring filing with MOVE.W #$2700,SR /
+ * MOVE.W #$2000,SR; the stepper logs each SR immediate as a bus
+ * event. Those are the only events a sound-RAM/SCSP path may log:
+ * any $400000 system-port access still fails the parity check. */
+static int sr_only_events(const vf2_m68k_bus *bus)
+{
+    size_t i;
+    for (i = 0u; i < bus->event_count; ++i) {
+        const vf2_m68k_bus_event *e = &bus->events[i];
+        if (e->is_write != 1u || e->size != 1u ||
+            e->address >= UINT32_C(0x80000) ||
+            (e->value != UINT32_C(0x2700) &&
+             e->value != UINT32_C(0x2000))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int scsp_equal(const vf2_scsp *a, const vf2_scsp *b)
 {
     size_t i = 0u;
@@ -178,7 +197,7 @@ static void test_b0_prescaler_setup_original(
         status = vf2_m68k_run(&bus, &regs, 0u, 1, 32u, &steps);
         EXPECT_TRUE(status == VF2_OK);
         EXPECT_TRUE(steps == 4u);
-        EXPECT_TRUE(bus.event_count == 0u);
+        EXPECT_TRUE(sr_only_events(&bus));
         EXPECT_TRUE(vf2_sound_board_dispatch_next(
             &board, &report) == VF2_OK);
         EXPECT_TRUE(report.handler_address == UINT32_C(0x18a8) &&
@@ -321,7 +340,7 @@ static void test_akira_first_worker_return_original(
         uint32_t done=0u;
         int suspended=0;
         if(regs.pc==UINT32_C(0x2158) &&
-           actual_ram[VF2_SOUND_COMMAND_COUNT]==14u) {
+           actual_ram[VF2_SOUND_COMMAND_COUNT]==32u) {
             reached=1;
             break;
         }
@@ -360,11 +379,12 @@ static void test_akira_first_worker_return_original(
         (unsigned)scsp_equal(&actual_scsp,&board.scsp));
     EXPECT_TRUE(reached && status==VF2_OK);
     EXPECT_TRUE(regs.pc==UINT32_C(0x2158) &&
-                regs.a[3]==UINT32_C(0x61579c));
-    EXPECT_TRUE(p8.stream_after==UINT32_C(0x61579c) &&
-                p8.countdown_after==UINT16_C(0x16c7));
-    EXPECT_TRUE(bus.event_count==0u);
-    EXPECT_TRUE(actual_ram[VF2_SOUND_COMMAND_COUNT]==14u);
+                regs.a[3]==UINT32_C(0x6157cc));
+    EXPECT_TRUE(p8.stream_after==UINT32_C(0x6157cc) &&
+                p8.countdown_after==UINT16_C(0x01b2) &&
+                p8.pending_count==32u && p8.cursor==128u);
+    EXPECT_TRUE(sr_only_events(&bus));
+    EXPECT_TRUE(actual_ram[VF2_SOUND_COMMAND_COUNT]==32u);
     EXPECT_TRUE(memcmp(actual_ram,board.sound_ram,
                        sizeof(actual_ram))==0);
     EXPECT_TRUE(scsp_equal(&actual_scsp,&board.scsp));
@@ -473,9 +493,10 @@ static void test_akira_fourteen_initial_packets_original(
     EXPECT_TRUE(reached && status==VF2_OK);
     EXPECT_TRUE(regs.pc==UINT32_C(0x212c) &&
                 regs.a[3]==p7.a3_after &&
-                p7.a3_after==UINT32_C(0x61579a));
-    EXPECT_TRUE(actual_ram[VF2_SOUND_DESCRIPTOR_BASE]==0x88u);
-    EXPECT_TRUE(bus.event_count==0u);
+                p7.a3_after==UINT32_C(0x615799));
+    EXPECT_TRUE(actual_ram[VF2_SOUND_DESCRIPTOR_BASE]==0x89u &&
+                p7.status_after==0x89u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(actual_ram[VF2_SOUND_COMMAND_COUNT]==14u &&
                 p7.cursor_after==56u);
     EXPECT_TRUE(memcmp(actual_ram,board.sound_ram,
@@ -586,8 +607,8 @@ static void test_akira_twelve_initial_packets_original(
     EXPECT_TRUE(reached && status==VF2_OK);
     EXPECT_TRUE(regs.pc==UINT32_C(0x212c) &&
                 regs.a[3]==p6.a3_after &&
-                p6.a3_after==UINT32_C(0x615795));
-    EXPECT_TRUE(bus.event_count==0u);
+                p6.a3_after==UINT32_C(0x615794));
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(actual_ram[VF2_SOUND_COMMAND_COUNT]==12u &&
                 p6.cursor_after==48u);
     EXPECT_TRUE(memcmp(actual_ram,board.sound_ram,
@@ -672,7 +693,7 @@ static void test_akira_ten_initial_packets_original(
     EXPECT_TRUE(regs.pc==UINT32_C(0x212c) &&
                 regs.a[3]==p5.a3_after &&
                 p5.a3_after==UINT32_C(0x61578f));
-    EXPECT_TRUE(bus.event_count==0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(actual_ram[VF2_SOUND_COMMAND_COUNT]==10u &&
                 p5.cursor_after==40u);
     EXPECT_TRUE(memcmp(actual_ram,board.sound_ram,
@@ -753,7 +774,7 @@ static void test_akira_nine_initial_packets_original(
     EXPECT_TRUE(regs.pc==UINT32_C(0x212c) &&
                 regs.a[3]==p4.a3_after &&
                 p4.a3_after==UINT32_C(0x61578d));
-    EXPECT_TRUE(bus.event_count==0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(actual_ram[VF2_SOUND_COMMAND_COUNT]==9u &&
                 p4.cursor_after==36u);
     EXPECT_TRUE(memcmp(actual_ram,board.sound_ram,
@@ -831,7 +852,7 @@ static void test_akira_six_initial_packets_original(
     EXPECT_TRUE(regs.pc==UINT32_C(0x212c) &&
                 regs.a[3]==sixth.a3_after &&
                 sixth.a3_after==UINT32_C(0x615786));
-    EXPECT_TRUE(bus.event_count==0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(actual_ram[VF2_SOUND_COMMAND_COUNT]==6u &&
                 sixth.cursor_after==24u);
     EXPECT_TRUE(memcmp(actual_ram,board.sound_ram,
@@ -908,7 +929,7 @@ static void test_akira_first_9f_original(
                 n9.packet[0]==0x9fu &&
                 n9.packet[1]==0x48u &&
                 n9.packet[2]==0x77u);
-    EXPECT_TRUE(bus.event_count==0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(memcmp(cpu_ram,board.sound_ram,sizeof(cpu_ram))==0);
     EXPECT_TRUE(scsp_equal(&cpu_scsp,&board.scsp));
 }
@@ -982,10 +1003,10 @@ static void test_akira_l2_three_b_original(
     EXPECT_TRUE(reached && status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0x212c));
     EXPECT_TRUE(regs.a[3] == follow.a3_after &&
-                follow.a3_after == UINT32_C(0x61577d));
+                follow.a3_after == UINT32_C(0x61577c));
     EXPECT_TRUE(follow.cursor_after == 12u &&
                 follow.duration_byte == 0x72u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(memcmp(cpu_ram, board.sound_ram,
                        sizeof(cpu_ram)) == 0);
     EXPECT_TRUE(scsp_equal(&cpu_scsp, &board.scsp));
@@ -1041,7 +1062,7 @@ static void test_akira_l2_first_b_original(
                 steps > 20u && steps < 2048u);
     EXPECT_TRUE(regs.a[3] == report.a3_after &&
                 report.a3_after == UINT32_C(0x615776));
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(memcmp(cpu_ram, board.sound_ram,
                        sizeof(cpu_ram)) == 0);
     EXPECT_TRUE(scsp_equal(&cpu_scsp, &board.scsp));
@@ -1163,7 +1184,7 @@ static void test_a0_music_low_header_original(
         EXPECT_TRUE(original == VF2_OK && native == VF2_OK);
         EXPECT_TRUE(regs.pc == UINT32_C(0x1ed2));
         EXPECT_TRUE(steps >= 60u && steps < 512u);
-        EXPECT_TRUE(bus.event_count == 0u);
+        EXPECT_TRUE(sr_only_events(&bus));
         EXPECT_TRUE(memcmp(
             step_ram + VF2_SOUND_DESCRIPTOR_BASE,
             board.sound_ram + VF2_SOUND_DESCRIPTOR_BASE,
@@ -1269,7 +1290,7 @@ static void test_b0_50_7d_7f_original(
                 (unsigned)scsp_equal(&chip, &board.scsp));
             EXPECT_TRUE(a_status == VF2_OK && c_status == VF2_OK);
             EXPECT_TRUE(steps > 150u && steps < 15000u);
-            EXPECT_TRUE(bus.event_count == 0u);
+            EXPECT_TRUE(sr_only_events(&bus));
             EXPECT_TRUE(memcmp(ram, board.sound_ram,
                                sizeof(ram)) == 0);
             EXPECT_TRUE(scsp_equal(&chip, &board.scsp));
@@ -1360,7 +1381,7 @@ static void test_b0_50_7e_original(
         EXPECT_TRUE(interpreter_status == VF2_OK &&
                     native_status == VF2_OK);
         EXPECT_TRUE(steps > 100u && steps < 8000u);
-        EXPECT_TRUE(bus.event_count == 0u);
+        EXPECT_TRUE(sr_only_events(&bus));
         EXPECT_TRUE(report.voices_cleared == expected_clears);
         EXPECT_TRUE(memcmp(step_ram, board.sound_ram,
                            sizeof(step_ram)) == 0);
@@ -1465,7 +1486,7 @@ static void test_b0_181c_native_original(
                 (unsigned)report.voices_updated);
         EXPECT_TRUE(original == VF2_OK && native == VF2_OK);
         EXPECT_TRUE(steps > 300u && steps < 8192u);
-        EXPECT_TRUE(bus.event_count == 0u);
+        EXPECT_TRUE(sr_only_events(&bus));
         EXPECT_TRUE(memcmp(step_ram, board.sound_ram,
                            sizeof(step_ram)) == 0);
         EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
@@ -1620,7 +1641,7 @@ static void test_e0_head_nomatch(
     EXPECT_TRUE(regs.d[2] == UINT32_C(0xe9));
     EXPECT_TRUE(ram[0x2524u] == 0xffu && ram[0x2525u] == 0xf2u);
     EXPECT_TRUE(ram[0x4206u] == 0xffu && ram[0x4207u] == 0xf2u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
 }
 
 /* e0 gate, channel >= 9: bcc exits via rts at 0x13c8 (NOT the
@@ -1935,7 +1956,7 @@ static void test_drain_e0_entry(
             (unsigned)bus.event_count);
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0x1354));
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
 
     {
         static const uint32_t lo[] = { 0u, 0x1020u, 0x2526u, 0x4140u,
@@ -2085,7 +2106,7 @@ static void test_drain_90_head(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == stop_pc);
     EXPECT_TRUE(done == (desc2 >= 0xf0u ? 72u : 36u));
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(step_ram[VF2_SOUND_LOOKUP_CURRENT] == 0x15u);
     if (desc2 < 0xf0u) {
         EXPECT_TRUE(step_ram[0x2511u] == 0u);
@@ -2182,7 +2203,7 @@ static void test_drain_90_trap(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0x10e2));
     EXPECT_TRUE(done == 31u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(step_ram[VF2_SOUND_LOOKUP_CURRENT] == 0x15u);
     EXPECT_TRUE(step_ram[VF2_SOUND_LOOKUP_MODE] == 0u);
     EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
@@ -2285,7 +2306,7 @@ static void test_drain_80_head(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0x265c));
     EXPECT_TRUE(done == 295u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(step_ram[VF2_SOUND_LOOKUP_CURRENT] == 0x16u);
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_CURRENT] ==
                 step_ram[VF2_SOUND_LOOKUP_CURRENT]);
@@ -2443,7 +2464,7 @@ static void test_drain_90_high(
      * iteration) adds a constant 10. */
     EXPECT_TRUE(done == (desc13 != 0u ? 79u :
                          ((desc12 & 0x07u) != 0u ? 81u : 82u)));
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_CURRENT] ==
                 step_ram[VF2_SOUND_LOOKUP_CURRENT]);
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_MODE] ==
@@ -2561,7 +2582,7 @@ static void test_drain_90_gate(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0x265c));
     EXPECT_TRUE(done == 132u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_CURRENT] ==
                 step_ram[VF2_SOUND_LOOKUP_CURRENT]);
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_MODE] ==
@@ -2715,7 +2736,7 @@ static void test_drain_loopb(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == stop_pc);
     EXPECT_TRUE(done == steps);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(cram[0x2515u] == step_ram[0x2515u]);
     EXPECT_TRUE(cram[0x251au] == step_ram[0x251au]);
     EXPECT_TRUE(cram[0x251au + 1u] == step_ram[0x251au + 1u]);
@@ -2875,7 +2896,7 @@ static void test_9ba_scan(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0xfac));
     EXPECT_TRUE(done == steps);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     for (i = 0u; i < VF2_SOUND_VOICE_COUNT; ++i) {
         uint8_t *cv = cram + VF2_SOUND_VOICE_TABLE_BASE +
             i * VF2_SOUND_VOICE_BYTES;
@@ -3014,7 +3035,7 @@ static void test_a8c_high(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0xcb2));
     EXPECT_TRUE(done == 322u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     for (i = 0u; i < VF2_SOUND_VOICE_BYTES; ++i) {
         if (cram[VF2_SOUND_VOICE_TABLE_BASE + i] !=
             step_ram[VF2_SOUND_VOICE_TABLE_BASE + i]) {
@@ -3172,7 +3193,7 @@ static void test_engine_d92(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0xdf8));
     EXPECT_TRUE(done == 334u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(regs.d[0] == UINT32_C(0x00112233));
     EXPECT_TRUE(regs.d[1] == UINT32_C(0));
     /* Arm effects, both sides (measured above): bclr bit4,
@@ -3338,7 +3359,7 @@ static void test_dispatch_90_low(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0xfac));
     EXPECT_TRUE(done == 67u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     {
         uint32_t addr = 0u;
         for (addr = 0u; addr < VF2_SOUND_RAM_BYTES; ++addr) {
@@ -3476,7 +3497,7 @@ static void test_allocator_exhausted(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0xf50));
     EXPECT_TRUE(done == 246u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     /* The drain entry already consumed the count (0x7b4) and the
        jsr 0x81a return is still on the stack: a7 = 0x7f00 - 4
        (0x7b0 movem) - 16 (0x7ee movem) - 4 (jsr). */
@@ -3513,7 +3534,7 @@ static void test_allocator_exhausted(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0x265c));
     EXPECT_TRUE(done == 84u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(step_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
     EXPECT_TRUE(step_ram[0x2508u] == 0u && step_ram[0x2509u] == 0x04u);
     {
@@ -3656,7 +3677,7 @@ static void test_reaper_found(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0xcb2));
     EXPECT_TRUE(done == 678u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     {
         uint32_t addr = 0u;
         for (addr = 0u; addr < VF2_SOUND_RAM_BYTES; ++addr) {
@@ -3816,7 +3837,7 @@ static void test_low_author_drain(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0xcb2));
     EXPECT_TRUE(done == 532u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     {
         uint32_t addr = 0u;
         for (addr = 0u; addr < VF2_SOUND_RAM_BYTES; ++addr) {
@@ -4207,7 +4228,7 @@ static void test_a8c_synth(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0xcb2));
     EXPECT_TRUE(done == (low ? 112u : 103u));
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     for (i = 0u; i < VF2_SOUND_VOICE_BYTES; ++i) {
         if (cram[VF2_SOUND_VOICE_TABLE_BASE + i] !=
             step_ram[VF2_SOUND_VOICE_TABLE_BASE + i]) {
@@ -4338,7 +4359,7 @@ static void test_chain_production(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(regs.pc == UINT32_C(0xcb2));
     EXPECT_TRUE(done == 383u);
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     {
         /* Full-RAM sweep minus drain-epilogue cursor + stack. */
         uint32_t addr = 0u;
@@ -4878,7 +4899,7 @@ static void test_l3_file(
         EXPECT_TRUE(bus.events[0].address == UINT32_C(0x400001));
         EXPECT_TRUE(bus.events[0].is_write != 0u);
     } else {
-        EXPECT_TRUE(bus.event_count == 0u);
+        EXPECT_TRUE(sr_only_events(&bus));
     }
 }
 
@@ -5341,13 +5362,14 @@ static void test_chain_live_queue(
                 round, (int)cstatus, (int)status,
                 (unsigned)creport.handler_address, (unsigned)done,
                 (unsigned)bus.event_count);
-        EXPECT_TRUE(bus.event_count == 0u);
-        /* Step pins (print-first, now locked): a0 drain exit 249,
-         * 90 program 407 (= 389 funnel + 18 head/program). */
+        EXPECT_TRUE(sr_only_events(&bus));
+        /* Step pins (print-first, now locked): a0 drain exit 359
+         * (the 0x1F04 record clear runs DBF D7=31 for all 32 bytes,
+         * twice), 90 program 407 (= 389 funnel + 18 head/program). */
         if (round == 1) {
             EXPECT_TRUE(done == 407u);
         } else {
-            EXPECT_TRUE(done == 249u);
+            EXPECT_TRUE(done == 359u);
         }
         if (round == 1) {
             /* S4 shape, now with the engine program: C runs the
@@ -6790,7 +6812,7 @@ static void test_voice_lifecycle_l1(
                 (unsigned)regs.a[7]);
         EXPECT_TRUE(status == VF2_OK);
         EXPECT_TRUE(regs.a[7] == UINT32_C(0x7f00));
-        EXPECT_TRUE(bus.event_count == 0u);
+        EXPECT_TRUE(sr_only_events(&bus));
         EXPECT_TRUE(done == (tick < 5 ? 138u : 343u));
         if (tick < 5) {
             EXPECT_TRUE(v1[VF2_SOUND_VOICE_RATE] ==
@@ -7067,7 +7089,7 @@ static void test_l2_stream_tick(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(done == 51u);
     EXPECT_TRUE(regs.a[7] == UINT32_C(0x7f00));
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(memcmp(cram, step_ram, 0x7ec8u) == 0);
     EXPECT_TRUE(memcmp(cram + 0x7f00u, step_ram + 0x7f00u,
                        VF2_SOUND_RAM_BYTES - 0x7f00u) == 0);
@@ -7213,7 +7235,7 @@ static void test_l2_stream_tick(
     EXPECT_TRUE(status == VF2_OK);
     EXPECT_TRUE(done == 67u);
     EXPECT_TRUE(regs.a[7] == UINT32_C(0x7f00));
-    EXPECT_TRUE(bus.event_count == 0u);
+    EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(step_ram[VF2_SOUND_COMMAND_RING_BASE + 3u] == 0xa5u);
     EXPECT_TRUE(memcmp(cram, step_ram, 0x7ec8u) == 0);
     EXPECT_TRUE(memcmp(cram + 0x7f00u, step_ram + 0x7f00u,
