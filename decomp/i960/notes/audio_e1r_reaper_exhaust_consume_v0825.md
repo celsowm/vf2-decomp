@@ -111,6 +111,11 @@ The leg skips (77) where `out/park-staged-2entries.vf2snap` is absent — the
 same local-artifact rule as the park leg itself; regenerate it with the probe
 command above.
 
+`scripts/audio_fixtures.sh <roms> <build>` rebuilds both
+`out/park-sixth-a6c0.vf2snap` (reference resume from `sixth-fresh` to
+`0xa6c0`, 1895 steps) and `out/park-staged-2entries.vf2snap` from the ROM
+alone; the output is byte-identical between runs.
+
 ## Accounting note for the remaining held paths
 
 The drain decrements the count at entry (`0x7b4`) on the real CPU, so for the
