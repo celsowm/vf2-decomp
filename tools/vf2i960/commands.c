@@ -24,6 +24,8 @@
 #include "vf2/status.h"
 #include "vf2/texture_link.h"
 #include "vf2/texture_sheet.h"
+#include "vf2/tgp.h"
+#include "tgp_lle.h"
 #include "vf2/version.h"
 
 static void usage(const char *program)
@@ -12128,6 +12130,97 @@ static int command_extract_models(
     return EXIT_SUCCESS;
 }
 
+/* Opt-in TGP device for the interpreter sessions (boot-trace, coverage):
+ * VF2_TGP_LLE=1 runs the MB86234 reference model (tgp_lle.c) on the program
+ * the i960 uploads, behind the copro FIFO. VF2_TGP_TRACE logs every FIFO
+ * word. The device state travels beside a snapshot as <snapshot>.tgp. */
+static vf2_tgp_lle session_tgp;
+static uint8_t *session_tgp_tables;
+
+static int session_tgp_enabled(void)
+{
+    const char *mode = getenv("VF2_TGP_LLE");
+    return mode != NULL && mode[0] != '\0' && strcmp(mode, "0") != 0;
+}
+
+static vf2_status session_tgp_attach(
+    vf2_model2a *machine, const char *rom_directory,
+    const char *input_snapshot_path
+)
+{
+    size_t tables_size = 0u;
+    vf2_status status;
+    if (!session_tgp_enabled()) {
+        return VF2_OK;
+    }
+    status = vf2_romset_build_region(rom_directory, VF2_REGION_COPRO_TGP_TABLES,
+                                     &session_tgp_tables, &tables_size);
+    if (status != VF2_OK) {
+        fprintf(stderr, "TGP device: cannot build the copro_tgp_tables region\n");
+        return status;
+    }
+    session_tgp.trace = getenv("VF2_TGP_TRACE") != NULL ? stderr : NULL;
+    session_tgp.machine = machine;
+    vf2_tgp_lle_init(&session_tgp, session_tgp_tables, tables_size);
+    if (input_snapshot_path != NULL) {
+        char sidecar[4096];
+        FILE *probe_file;
+        snprintf(sidecar, sizeof(sidecar), "%s.tgp", input_snapshot_path);
+        probe_file = fopen(sidecar, "rb");
+        if (probe_file == NULL) {
+            fprintf(stderr, "TGP device: no %s; the snapshot needs one "
+                            "(make it with VF2_TGP_LLE=1)\n", sidecar);
+            return VF2_ERROR_IO;
+        }
+        fclose(probe_file);
+        status = vf2_tgp_lle_read_file(&session_tgp, sidecar);
+        if (status != VF2_OK) {
+            fprintf(stderr, "TGP device: cannot read %s\n", sidecar);
+            return status;
+        }
+    }
+    return vf2_tgp_lle_attach(&session_tgp, machine);
+}
+
+static void session_tgp_finish(
+    vf2_model2a *machine, vf2_status status, const char *output_snapshot_path
+)
+{
+    uint32_t op;
+    if (!session_tgp_enabled()) {
+        return;
+    }
+    if (session_tgp.stop_reason[0] != '\0') {
+        fprintf(stderr, "TGP device stop: %s\n", session_tgp.stop_reason);
+    }
+    if (status == VF2_OK && output_snapshot_path != NULL) {
+        char sidecar[4096];
+        snprintf(sidecar, sizeof(sidecar), "%s.tgp", output_snapshot_path);
+        if (vf2_tgp_lle_write_file(&session_tgp, sidecar) != VF2_OK) {
+            fprintf(stderr, "TGP device: cannot write %s\n", sidecar);
+        }
+    }
+    printf("TGP device: %u program words, %u boots, %llu instructions, "
+           "%llu words in, %llu words out, %llu unimplemented (first pc 0x%03x), "
+           "pc 0x%03x, %s\n",
+           (unsigned)session_tgp.upload_count, (unsigned)session_tgp.boots,
+           (unsigned long long)session_tgp.instructions,
+           (unsigned long long)session_tgp.words_in,
+           (unsigned long long)session_tgp.words_out,
+           (unsigned long long)session_tgp.unimplemented,
+           (unsigned)session_tgp.first_unimplemented_pc,
+           (unsigned)session_tgp.pc, session_tgp.halted ? "halted" : "running");
+    for (op = 0u; op < VF2_TGP_LLE_OPCODES; ++op) {
+        if (session_tgp.header_calls[op] == 0u) continue;
+        printf("  op 0x%02x %-24s %8llu\n", (unsigned)op,
+               vf2_tgp_command_name(op) != NULL ? vf2_tgp_command_name(op) : "?",
+               (unsigned long long)session_tgp.header_calls[op]);
+    }
+    vf2_tgp_lle_detach(machine);
+    free(session_tgp_tables);
+    session_tgp_tables = NULL;
+}
+
 static int command_boot_trace(
     const char *rom_directory, uint32_t frames, uint32_t read_cap, uint32_t apply_io_fix,
     const char *output_snapshot_path
@@ -12185,6 +12278,8 @@ static int command_boot_trace(
     ctx.read_884_cap = read_cap;
     ctx.first_geo_frame = 0xffffffffu;
     vf2_model2a_set_memory_observer(&machine, boot_trace_observer, &ctx);
+    status = session_tgp_attach(&machine, rom_directory, NULL);
+    if (status != VF2_OK) goto done;
 
     printf("boot-trace: pure interpreter from reset (start_ip=0x%08x), up to "
            "%u frames%s; tracing 0x50002a writes, 0x884000 reads (cap %u), "
@@ -12247,6 +12342,8 @@ static int command_boot_trace(
         fprintf(stderr, "boot-trace failed at frame %u ip=0x%08x: %s\n",
                 (unsigned)frame, (unsigned)cpu.ip, vf2_status_string(status));
     }
+    session_tgp_finish(&machine, hung ? VF2_ERROR_UNSUPPORTED : status,
+                       output_snapshot_path);
 
 done:
     vf2_model2a_shutdown(&machine);
@@ -12288,6 +12385,7 @@ static int command_coverage(
     }
     if (status == VF2_OK) status = vf2_i960_snapshot_read_file(&snapshot, snapshot_path);
     if (status == VF2_OK) status = vf2_i960_snapshot_restore(&snapshot, &cpu, &machine);
+    if (status == VF2_OK) status = session_tgp_attach(&machine, rom_directory, snapshot_path);
     if (status == VF2_OK) status = vf2_hybrid_frame_wait_initialize(&frame_wait, 4u);
     if (status == VF2_OK) {
         words = image_size / 4u;
@@ -12381,6 +12479,7 @@ static int command_coverage(
         fprintf(stderr, "coverage failed at frame %u ip=0x%08x: %s\n",
                 (unsigned)frame, (unsigned)cpu.ip, vf2_status_string(status));
     }
+    session_tgp_finish(&machine, status, output_snapshot_path);
     free(counts);
     vf2_i960_snapshot_destroy(&snapshot);
     vf2_model2a_shutdown(&machine);
