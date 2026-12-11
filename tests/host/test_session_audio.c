@@ -145,8 +145,9 @@ int main(int argc, char **argv)
      * determinism. The 90-class entry
      * misses on the init-state board (no staged voice, $152e
      * door -- the admitted 90 shape is proven with S4 arming in
-     * the T2 differential, never staged here), both a0 entries
-     * refuse by design, so 0 dispatched / 3 refused. Peak is
+     * the T2 differential, never staged here), both AE 10 1F
+     * entries run the general A0 body (v0884), so 2 dispatched /
+     * 1 refused. Peak is
      * reported, not gated (no engine keying in-session). */
     if (argc >= 4) {
         static int16_t pleft_a[FRAMES];
@@ -200,12 +201,14 @@ int main(int argc, char **argv)
             CHECK(preport.d92_keyons_retired == 0u);
         }
         /* Init-state board: the 90-class entry misses (no staged
-         * voice, $152e door) and both a0 entries refuse by design,
-         * so 0 dispatched / 3 refused. The admitted 90 shape is
+         * voice, $152e door) and refuses; both AE 10 1F entries now
+         * run the general A0 body (v0884, proven against the 68000
+         * over every command/payload/byte2 in vf2_m68k_a0_general),
+         * so 2 dispatched / 1 refused. The admitted 90 shape is
          * proven with S4 arming in the T2 differential, not here:
          * the pump never stages voices. */
-        CHECK(preport.entries_dispatched == 0u);
-        CHECK(preport.entries_refused == 3u);
+        CHECK(preport.entries_dispatched == 2u);
+        CHECK(preport.entries_refused == 1u);
         /* The board then advances one frame of its own inside the
          * pump: the L2 stream tick (v0852: the two SCSP pokes + the
          * 0x3000 countdown walk; nothing live at boot) and the L1

@@ -6,10 +6,11 @@
 #include "vf2/sound_board.h"
 #include "vf2/status.h"
 
-/* ROM-free original-shaped fixture for the PRECISE AD 21 00
- * high-bit-header allocation path measured from frame 342.
- * Full original-owner-ROM C/68000 RAM parity is separately pinned
- * by vf2_m68k_frame342_dispatch_tests; no ROM is distributed here. */
+/* ROM-free original-shaped fixture for the AD 21 xx paths measured
+ * from frame 342 (v0884: the A0 start is general; every A0 command
+ * is matched against the 68000 by vf2_m68k_a0_general, and frame
+ * 342 by vf2_m68k_frame342_dispatch_tests). No ROM is distributed
+ * here: the bytes below are synthetic. */
 static vf2_sound_board board;
 static uint8_t fake_audio_rom[0x80000u];
 static int failures;
@@ -42,6 +43,11 @@ static void setup(uint8_t third, uint8_t record_header)
     fake_audio_rom[0x91a9u] = 0x7bu;
     be32(0x91aau, UINT32_C(0x60a6b2));
     fake_audio_rom[0xa6b2u] = record_header;
+    be32(0xa6b6u, UINT32_C(0x60b000));
+    be32(0x91aeu, UINT32_C(0x60a700));
+    fake_audio_rom[0xa700u] = 0xcfu;
+    be32(0x91b2u, UINT32_C(0x60a801));
+    fake_audio_rom[0xa801u] = 0x10u;
 
     ring = board.sound_ram + VF2_SOUND_COMMAND_RING_BASE;
     ring[0] = 0xadu;
@@ -79,39 +85,70 @@ static void check_valid(void)
     CHECK(board.sound_ram[VF2_SOUND_COMMAND_CURSOR + 1u] == 4u);
 }
 
-static void check_neighbor_held(void)
+static void check_neighbor(void)
 {
     vf2_sound_dispatch_report report = {0};
     vf2_status status;
-    /* AD21 01 may have another valid record in the real ROM.
-     * It has not been independently recovered: refuse at join. */
+    const uint8_t *rec = board.sound_ram + VF2_SOUND_DESCRIPTOR_BASE +
+                         VF2_SOUND_STREAM_DESCRIPTOR_BYTES;
+    /* AD21 01: the next row entry, header bit7 set -> first free of
+     * records 1..6 gets start + 1. */
     setup(1u, 0xcfu);
     status = vf2_sound_board_dispatch_next(&board, &report);
-    CHECK(status == VF2_ERROR_UNSUPPORTED);
-    CHECK(report.handler_address == UINT32_C(0x1e98));
-    CHECK(report.handled == 0);
-    CHECK(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 1u);
+    CHECK(status == VF2_OK);
+    CHECK(report.handler_address == UINT32_C(0x1f02));
+    CHECK(rec[0] == 0x80u && rec[3] == 1u);
+    CHECK(rec[4] == 0x00u && rec[5] == 0x60u && rec[6] == 0xa7u &&
+          rec[7] == 0x01u);
+    CHECK(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
 }
 
-static void check_invalid_header_held(void)
+static void check_low_header(void)
 {
     vf2_sound_dispatch_report report = {0};
     vf2_status status;
+    const uint8_t *rec = board.sound_ram + VF2_SOUND_DESCRIPTOR_BASE;
+    /* Header bit7 clear -> record 0: 0x88, +4 = L(start + 4),
+     * +8 = start + 8. */
     setup(0u, 0x4fu);
+    status = vf2_sound_board_dispatch_next(&board, &report);
+    CHECK(status == VF2_OK);
+    CHECK(report.handler_address == UINT32_C(0x1ed2));
+    CHECK(rec[0] == 0x88u && rec[3] == 1u);
+    CHECK(rec[4] == 0x00u && rec[5] == 0x60u && rec[6] == 0xb0u &&
+          rec[7] == 0x00u);
+    CHECK(rec[8] == 0x00u && rec[9] == 0x60u && rec[10] == 0xa6u &&
+          rec[11] == 0xbau);
+    CHECK(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
+}
+
+static void check_odd_stream_held(void)
+{
+    vf2_sound_dispatch_report report = {0};
+    vf2_status status;
+    uint8_t before[0x100];
+    /* AD21 02: odd low-header start -> MOVE.L from an odd address
+     * (0x1EB8) is an address error; held, records untouched. */
+    setup(2u, 0xcfu);
+    memcpy(before, board.sound_ram + VF2_SOUND_DESCRIPTOR_BASE,
+           sizeof(before));
     status = vf2_sound_board_dispatch_next(&board, &report);
     CHECK(status == VF2_ERROR_UNSUPPORTED);
     CHECK(report.handler_address == UINT32_C(0x1e98));
     CHECK(report.handled == 0);
     CHECK(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 1u);
+    CHECK(memcmp(before, board.sound_ram + VF2_SOUND_DESCRIPTOR_BASE,
+                 sizeof(before)) == 0);
 }
 
 int main(void)
 {
     check_valid();
-    check_neighbor_held();
-    check_invalid_header_held();
+    check_neighbor();
+    check_low_header();
+    check_odd_stream_held();
     if (failures == 0) {
-        puts("AD 21 00: ROM-shaped descriptor, exact-only routing and fail-closed guards PASS");
+        puts("AD 21: high header, neighbor, low header and odd-stream guard PASS");
     }
     return failures != 0;
 }

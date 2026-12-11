@@ -237,8 +237,10 @@ static void leg_pump_equivalence(const char *rom, const char *snap)
 
     CHECK(pump.bytes_moved == 9u);
     CHECK(pump.entries_filed == 3u);
-    CHECK(pump.entries_dispatched == 0u);
-    CHECK(pump.entries_refused == 3u);
+    /* v0884: both AE 10 1F entries run the general A0 body; the
+     * 9E 0A 7F entry still refuses on the init-state board. */
+    CHECK(pump.entries_dispatched == 2u);
+    CHECK(pump.entries_refused == 1u);
     CHECK(pump.drain_status == VF2_OK);
 
     CHECK(capture.uart_count == 9u);

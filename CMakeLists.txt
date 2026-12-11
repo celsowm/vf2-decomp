@@ -661,6 +661,18 @@ if(VF2_BUILD_TESTS)
     target_link_libraries(vf2_m68k_frame342_dispatch_tests PRIVATE vf2_core)
     vf2_set_project_warnings(vf2_m68k_frame342_dispatch_tests)
 
+    # General A0-class music start (0x1E74..0x1F14): every A0
+    # command x 128 payloads x 13 selectors x 3 record states, C
+    # dispatch versus the original 68000 drain. Skips without ROM.
+    add_executable(vf2_m68k_a0_general_tests tests/m68k/test_a0_general.c)
+    target_link_libraries(vf2_m68k_a0_general_tests PRIVATE vf2_core)
+    vf2_set_project_warnings(vf2_m68k_a0_general_tests)
+    add_test(NAME vf2_m68k_a0_general
+        COMMAND vf2_m68k_a0_general_tests "${VF2_ROM_DIR}")
+    set_tests_properties(vf2_m68k_a0_general PROPERTIES
+        SKIP_RETURN_CODE 77
+        TIMEOUT 900)
+
     # ROM-free exact AD21 00 branch regression: valid header first
     # vacant descriptor versus neighboring selector and bad header.
     add_executable(vf2_m68k_ad21_frame342_rom_free
