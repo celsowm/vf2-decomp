@@ -22,7 +22,10 @@ export VF2_TGP_LLE=1
 "$BUILD/vf2i960" coverage "$ROMS" fight-coin.vf2snap 60 /dev/null "5:256,25:0" fight-coin2.vf2snap | tail -n 1
 "$BUILD/vf2i960" coverage "$ROMS" fight-coin2.vf2snap 900 /dev/null "5:128,25:0" fight-select.vf2snap | tail -n 1
 VF2_COVERAGE_STOP_IP=0x14288 "$BUILD/vf2i960" coverage "$ROMS" fight-select.vf2snap 600 /dev/null "5:16,15:0" fight-14288.vf2snap | grep -E "stopped|final"
+# Second fa_player entry of the same frame: the other fighter (player
+# 0x512980, selector 0x4ca).
+VF2_COVERAGE_STOP_IP=0x14288 VF2_COVERAGE_STOP_HIT=2 "$BUILD/vf2i960" coverage "$ROMS" fight-select.vf2snap 600 /dev/null "5:16,15:0" fight-14288-p2.vf2snap | grep -E "stopped|final"
 cd ..
 # The tests open out/... relative to the build directory.
 [ -e "$BUILD/out" ] || ln -s "$(pwd)/out" "$BUILD/out"
-echo "fixtures in out/: fight-14288.vf2snap"
+echo "fixtures in out/: fight-14288.vf2snap fight-14288-p2.vf2snap"

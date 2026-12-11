@@ -66,3 +66,31 @@ and the native corridor, head and body from the park and requires the
 counts above plus full live-state equality at `0x1428c`, `0x142c0` and
 `0x14310`. Given a second argument (another `0x14288` park), the test
 compares native counts with the reference instead of the pinned values.
+
+## Second fighter (player 0x512980, selector 0x4ca)
+
+`scripts/fight_fixtures.sh` also writes `out/fight-14288-p2.vf2snap`, the
+second 0x14288 entry of the same frame. Reference counts from that park:
+0x1428c after 1633 steps, 0x14310 after 10918 steps / +11 / +11.
+
+The control flow outside 0x26ef0 is identical to the 0x505 fighter (138
+corridor steps); only the pose stream differs. Two routines are now
+translated instruction by instruction with step counting, instead of
+replaying measured shapes:
+
+- 0x26ef0 (`player_execute_26ef0`): stream expansion into +0xbd8 + 0x78c,
+  cursor stores at +0x780/+0x784/+0x788, and the census ladder (codes
+  >5, 5, 4, 3, 2, 1, 0; codes 0..2 end their group and advance g5 by 3).
+  1484 steps on the 0x505 stream, 1495 on 0x4ca.
+- 0x27b5c and its 0x270d4 wrapper (`player_execute_270d4_general`): the
+  same expansion into 0x50e2d0, the census copying to g3, and the 36-word
+  `cvtri`/`stis` tail (`stis` replaces only the low halfword). Per-slot
+  counts on the fight park: 1804, 1805, 1889, 1905, 1815; the wrapper is
+  18 + their sum, and the 0x1428c head adds 11.
+
+Both buffer every store and apply them only when the whole routine
+succeeds, so a refused `cvtri` (non-finite or out-of-range real) leaves
+memory untouched. The 0x284 and selector-1 corridor shapes keep their
+measured replay. The corridor now admits any selector whose data record
+has the 0x505 layout (packed word 0x200, bytes 4..7 zero) and whose setup
+stream is opcode 1 then opcode 8 ending at data + 12.
