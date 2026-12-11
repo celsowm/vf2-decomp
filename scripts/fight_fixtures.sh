@@ -1,0 +1,28 @@
+#!/bin/sh
+# Rebuilds the local fight snapshots that the vf2_player_fight_* live
+# differential tests read from out/ (never committed, they hold game state).
+# Chain from the ROM alone on the reference interpreter with the MB86234 TGP
+# device (decomp/i960/notes/tgp_device_reset_to_fight_20261211.md):
+#   reset -> 1100 boot frames -> two coins -> START -> player select
+#   -> PUNCH -> first fa_player entry 0x14288 of the round (phase 0x08).
+# Usage: scripts/fight_fixtures.sh /path/to/vf2 [build-dir]
+# Then: ctest --test-dir <build-dir> -R vf2_player_fight_
+set -e
+ROMS=${1:?usage: fight_fixtures.sh /path/to/vf2 [build-dir]}
+case "$ROMS" in /*) ;; *) ROMS="$(pwd)/$ROMS" ;; esac
+cd "$(dirname "$0")/.."
+BUILD=${2:-build}
+[ -x "$BUILD/vf2i960" ] || { echo "build first: cmake --build $BUILD (looked for $BUILD/vf2i960)" >&2; exit 1; }
+BUILD="$(cd "$BUILD" && pwd)"
+mkdir -p out
+cd out
+export VF2_TGP_LLE=1
+"$BUILD/vf2i960" boot-trace "$ROMS" 1100 0 1 fight-boot.vf2snap | tail -n 1
+"$BUILD/vf2i960" coverage "$ROMS" fight-boot.vf2snap 300 /dev/null "5:256,25:0" fight-coin.vf2snap | tail -n 1
+"$BUILD/vf2i960" coverage "$ROMS" fight-coin.vf2snap 60 /dev/null "5:256,25:0" fight-coin2.vf2snap | tail -n 1
+"$BUILD/vf2i960" coverage "$ROMS" fight-coin2.vf2snap 900 /dev/null "5:128,25:0" fight-select.vf2snap | tail -n 1
+VF2_COVERAGE_STOP_IP=0x14288 "$BUILD/vf2i960" coverage "$ROMS" fight-select.vf2snap 600 /dev/null "5:16,15:0" fight-14288.vf2snap | grep -E "stopped|final"
+cd ..
+# The tests open out/... relative to the build directory.
+[ -e "$BUILD/out" ] || ln -s "$(pwd)/out" "$BUILD/out"
+echo "fixtures in out/: fight-14288.vf2snap"

@@ -11,6 +11,7 @@
 #include "vf2/rom.h"
 #include "vf2/status.h"
 #include "vf2/version.h"
+#include "../vf2i960/tgp_lle.h"
 
 #define VF2_PROBE_MAX_MUTATIONS 128u
 #define VF2_PROBE_MAX_READS 128u
@@ -548,6 +549,60 @@ static vf2_status write_output_snapshot(
     return status;
 }
 
+/* Opt-in TGP device (VF2_TGP_LLE=1), as in vf2i960 boot-trace/coverage:
+ * the input snapshot needs its <snapshot>.tgp sidecar, and an output
+ * snapshot gets one. */
+static vf2_tgp_lle probe_tgp;
+static uint8_t *probe_tgp_tables;
+
+static int probe_tgp_enabled(void)
+{
+    const char *mode = getenv("VF2_TGP_LLE");
+    return mode != NULL && mode[0] != '\0' && strcmp(mode, "0") != 0;
+}
+
+static vf2_status probe_tgp_attach(
+    vf2_model2a *machine, const char *rom_directory, const char *snapshot_path
+)
+{
+    char sidecar[4096];
+    size_t tables_size = 0u;
+    vf2_status status;
+    if (!probe_tgp_enabled()) return VF2_OK;
+    status = vf2_romset_build_region(rom_directory, VF2_REGION_COPRO_TGP_TABLES,
+                                     &probe_tgp_tables, &tables_size);
+    if (status != VF2_OK) return status;
+    probe_tgp.trace = getenv("VF2_TGP_TRACE") != NULL ? stderr : NULL;
+    probe_tgp.machine = machine;
+    vf2_tgp_lle_init(&probe_tgp, probe_tgp_tables, tables_size);
+    snprintf(sidecar, sizeof(sidecar), "%s.tgp", snapshot_path);
+    status = vf2_tgp_lle_read_file(&probe_tgp, sidecar);
+    if (status != VF2_OK) {
+        fprintf(stderr, "TGP device: cannot read %s\n", sidecar);
+        return status;
+    }
+    return vf2_tgp_lle_attach(&probe_tgp, machine);
+}
+
+static vf2_status probe_tgp_finish(
+    vf2_model2a *machine, const char *output_snapshot_path, int write_sidecar
+)
+{
+    vf2_status status = VF2_OK;
+    if (!probe_tgp_enabled()) return VF2_OK;
+    if (probe_tgp.stop_reason[0] != '\0')
+        fprintf(stderr, "TGP device stop: %s\n", probe_tgp.stop_reason);
+    if (write_sidecar && output_snapshot_path != NULL) {
+        char sidecar[4096];
+        snprintf(sidecar, sizeof(sidecar), "%s.tgp", output_snapshot_path);
+        status = vf2_tgp_lle_write_file(&probe_tgp, sidecar);
+    }
+    vf2_tgp_lle_detach(machine);
+    free(probe_tgp_tables);
+    probe_tgp_tables = NULL;
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     vf2_probe_options options;
@@ -608,6 +663,10 @@ int main(int argc, char **argv)
     if (status == VF2_OK) {
         status = vf2_i960_snapshot_restore(&snapshot, &cpu, &machine);
     }
+    if (status == VF2_OK) {
+        status = probe_tgp_attach(&machine, options.rom_directory,
+                                  options.snapshot_path);
+    }
     for (index = 0u; status == VF2_OK && index < options.mutation_count; ++index) {
         status = apply_mutation(&machine, &cpu, &options.mutations[index]);
     }
@@ -667,6 +726,11 @@ int main(int argc, char **argv)
         }
     }
 
+    if (machine_initialized) {
+        vf2_status tgp_status = probe_tgp_finish(
+            &machine, options.output_snapshot_path, status == VF2_OK);
+        if (status == VF2_OK && tgp_status != VF2_OK) status = tgp_status;
+    }
     print_final(&options, &cpu, &machine, &run_result);
 
     if (machine_initialized) {
