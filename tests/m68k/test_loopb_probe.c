@@ -224,9 +224,8 @@ int main(int argc, char **argv)
         /* F6 twin-tail approach (P2 slice, re-pinned v0823): desc[1]!=0
            walk arm. bls at 0x22c6 is TAKEN (d5 = 0 <= 0x200) to the
            0x23b0 btst; beq (bit0 of record byte0 = 0x80 clear) to
-           0x24be; beq (bit3 clear) to 0x2522; the 0x252e movem
-           executes and the illegal-ea store at 0x2532 refuses.
-           Chain: 23 true steps. (The old 45-step 0x23fa pin was the
+           0x24be; beq (bit3 clear) to 0x2522, reaching the 0x252e
+           copy body at step 22. (The old 45-step 0x23fa pin was the
            +4 cascade's longer fall-through.) */
         static const uint32_t f6_stops[] = {
             0x2264u, 0x228eu, 0x22b4u, 0x22c6u, 0x23b0u,
@@ -256,25 +255,30 @@ int main(int argc, char **argv)
                    sizeof(f6_phantom) / sizeof(f6_phantom[0]));
     }
     {
-        /* F6 crash verdict, both sides of the 0x228e gate: desc1=0x01
-           takes bne straight to 0x22b4 (23 steps); desc1=0x80 falls
-           through the 10x ror chain (35 steps). Both die UNSUPPORTED
-           at the illegal-ea movem 0x2532. */
+        /* F6 completion verdict, both sides of the 0x228e gate:
+           desc1=0x01 takes bne straight to 0x22b4 and reaches the
+           0x252e copy body at step 22; desc1=0x80 falls through the
+           10x ror chain first (+12). The register->(An) MOVEM at
+           0x2532 is a legal control-alterable store on the MC68000,
+           so sixteen load/store pairs run and fall into 0x25ee, whose
+           desc[1] bit 7 picks the 0x25fa (0x01) or 0x260c (0x80) arm;
+           both reach the 0x265c epilogue. The old UNSUPPORTED verdict
+           at 0x2532 was an emulator gap, now retired. */
         static const uint8_t f6_desc1[] = { 0x01u, 0x80u };
-        static const uint32_t f6_expect[] = { 23u, 35u };
+        static const uint32_t f6_expect[] = { 77u, 100u };
         size_t v = 0u;
         for (v = 0u; v < sizeof(f6_desc1) / sizeof(f6_desc1[0]); ++v) {
             vf2_status status = VF2_OK;
             uint32_t pc = 0u;
             uint32_t steps = 0u;
-            run_stop_case(audio_rom, audio_rom_size, 0x2242u, 0xffffffu,
+            run_stop_case(audio_rom, audio_rom_size, 0x2242u, 0x265cu,
                           0x2000u, 0x80u, f6_desc1[v], 0u, 20000u, &status,
                           &pc, &steps);
-            fprintf(stderr, "f6-crash desc1=0x%02x: status=%d pc=0x%05x steps=%u\n",
+            fprintf(stderr, "f6-complete desc1=0x%02x: status=%d pc=0x%05x steps=%u\n",
                     (unsigned)f6_desc1[v], (int)status, (unsigned)pc,
                     (unsigned)steps);
-            EXPECT_TRUE(status == VF2_ERROR_UNSUPPORTED);
-            EXPECT_TRUE(pc == 0x2532u);
+            EXPECT_TRUE(status == VF2_OK);
+            EXPECT_TRUE(pc == 0x265cu);
             EXPECT_TRUE(steps == f6_expect[v]);
         }
     }
@@ -584,9 +588,9 @@ int main(int argc, char **argv)
         /* F7 bulk arm (P2 slice, re-pinned v0823): desc[0x0a] clears
            the 0x22c6 bls (d5 > 0x200 falls through to 0x22ca), runs
            subi/addi/andi/move/move/move to the 0x22e4 movem (step
-           21); 0x22e8 holds the same illegal-ea bytes as 0x2532
-           (48 d2 00 ff) and refuses the same way. Both walk arms die
-           on the same illegal store form, at different sites. */
+           21). 0x22e8 and 0x2532 hold the same store form
+           (48 d2 00 ff = MOVEM.L d0-d7,(a2)), which is legal on the
+           MC68000; both walk arms copy and continue. */
         static const uint32_t f7_stops[] = {
             0x22cau, 0x22d0u, 0x22d4u, 0x22d8u, 0x22dcu, 0x22e0u,
             0x22e4u
@@ -601,23 +605,27 @@ int main(int argc, char **argv)
                    sizeof(f7_stops) / sizeof(f7_stops[0]));
     }
     {
-        /* F7 crash verdict, both sides of the bls gate's taken arm:
-           UNSUPPORTED at 0x22e8 after 21 true steps. */
+        /* F7 completion verdict, both values on the bls gate's
+           fall-through arm (d5 > 0x200): the 0x22e4 movem pair at
+           steps 21/22 is legal, sixteen pairs copy 0x200 bytes, a1/a2
+           are written back and bra reaches the 0x265c epilogue after
+           71 true steps. The old UNSUPPORTED verdict at 0x22e8 was an
+           emulator gap, now retired. */
         static const uint32_t f7_desc0a[] = { 0x0400u, 0x0201u };
         size_t v = 0u;
         for (v = 0u; v < sizeof(f7_desc0a) / sizeof(f7_desc0a[0]); ++v) {
             vf2_status status = VF2_OK;
             uint32_t pc = 0u;
             uint32_t steps = 0u;
-            run_stop_case(audio_rom, audio_rom_size, 0x2242u, 0xffffffu,
+            run_stop_case(audio_rom, audio_rom_size, 0x2242u, 0x265cu,
                           0x2000u, 0x80u, 0x01u, f7_desc0a[v], 20000u,
                           &status, &pc, &steps);
-            fprintf(stderr, "f7-crash desc0a=0x%04x: status=%d pc=0x%05x steps=%u\n",
+            fprintf(stderr, "f7-complete desc0a=0x%04x: status=%d pc=0x%05x steps=%u\n",
                     (unsigned)f7_desc0a[v], (int)status, (unsigned)pc,
                     (unsigned)steps);
-            EXPECT_TRUE(status == VF2_ERROR_UNSUPPORTED);
-            EXPECT_TRUE(pc == 0x22e8u);
-            EXPECT_TRUE(steps == 21u);
+            EXPECT_TRUE(status == VF2_OK);
+            EXPECT_TRUE(pc == 0x265cu);
+            EXPECT_TRUE(steps == 71u);
         }
     }
     {

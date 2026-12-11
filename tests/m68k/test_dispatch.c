@@ -240,10 +240,14 @@ static void test_prescaler_countdown(
     EXPECT_TRUE(ram[0x300du] == 0x01u);
 }
 
-/* R3a: twin-loop fault. byte1=$05 (d2 != $80 -> direct worker),
- * d5=$300 > $200 (bulk arm): subi/addi/store-backs, legal movem,
- * then the structural R->M movem to (a2) refuses. 21 steps. */
-static void test_twin_loop_fault(
+/* R3a: twin-loop bulk copy. byte1=$05 (d2 != $80 -> direct worker),
+ * d5=$300 > $200 (bulk arm): subi/addi/store-backs, then sixteen
+ * MOVEM.L (a1)+ / MOVEM.L (a2) pairs copy $200 bytes from the record
+ * source ($3000) to its destination ($4000), the advanced a1/a2 are
+ * written back and the body branches to the epilogue 0x265c. The
+ * register->(An) MOVEM is legal on the MC68000 (control alterable),
+ * so the old refusal at 0x22e8 is retired. 71 steps. */
+static void test_twin_loop_copy(
     const uint8_t *audio_rom,
     size_t audio_rom_size
 )
@@ -254,6 +258,7 @@ static void test_twin_loop_fault(
     vf2_m68k_regs regs;
     uint32_t done = 0u;
     vf2_status status = VF2_OK;
+    uint32_t index = 0u;
 
     memset(ram, 0, sizeof(ram));
     vf2_scsp_initialize(&scsp);
@@ -262,28 +267,40 @@ static void test_twin_loop_fault(
     regs.pc = UINT32_C(0x2242);
     ram[0x2000u] = 0x80u;
     ram[0x2001u] = 0x05u;
+    ram[0x2004u] = 0x30u; /* source $00003000 at $2002 */
+    ram[0x2008u] = 0x40u; /* destination $00004000 at $2006 */
     ram[0x200au] = 0u;
     ram[0x200bu] = 0u;
     ram[0x200cu] = 0x03u;
     ram[0x200du] = 0u;
-    status = vf2_m68k_run(&bus, &regs, UINT32_C(0xffffff), 0, 20000u,
+    for (index = 0u; index < 0x200u; ++index) {
+        ram[0x3000u + index] = (uint8_t)((index * 7u) ^ 0x5au);
+    }
+    status = vf2_m68k_run(&bus, &regs, UINT32_C(0x265c), 0, 20000u,
                           &done);
-    fprintf(stderr, "dispatch twin-fault: status=%d pc=0x%05x steps=%u\n",
+    fprintf(stderr, "dispatch twin-copy: status=%d pc=0x%05x steps=%u\n",
             (int)status, (unsigned)regs.pc, (unsigned)done);
-    EXPECT_TRUE(status == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(regs.pc == UINT32_C(0x22e8));
-    EXPECT_TRUE(done == 21u);
-    /* Writebacks landed before the fault: d2 += $10, d5 -= $200. */
+    EXPECT_TRUE(status == VF2_OK);
+    EXPECT_TRUE(regs.pc == UINT32_C(0x265c));
+    EXPECT_TRUE(done == 71u);
+    /* Store-backs: d2 += $10, d5 -= $200. */
     EXPECT_TRUE(ram[0x2001u] == 0x15u);
     EXPECT_TRUE(ram[0x200au] == 0u && ram[0x200bu] == 0u);
     EXPECT_TRUE(ram[0x200cu] == 0x01u && ram[0x200du] == 0u);
+    /* Advanced pointers: a1 = $3200, a2 = $4200. */
+    EXPECT_TRUE(ram[0x2004u] == 0x32u && ram[0x2005u] == 0u);
+    EXPECT_TRUE(ram[0x2008u] == 0x42u && ram[0x2009u] == 0u);
+    EXPECT_TRUE(memcmp(ram + 0x4000u, ram + 0x3000u, 0x200u) == 0);
+    EXPECT_TRUE(ram[0x4200u] == 0u);
 }
 
-/* R3b: arith-body fault. byte0=$81 (bmi taken, btst#0 set),
- * byte1=$80 (pad path), d5=$100 (bls into arith): full arithmetic
- * body runs, writebacks land, then the same structural movem
- * refuses at 0x23fa. */
-static void test_arith_fault(
+/* R3b: arith-body copy. byte0=$81 (bmi taken, btst#0 set),
+ * byte1=$80 (pad path), d5=$100 (bls into arith): the arithmetic
+ * body stores d4 = [$12]+$100 to $2(a0) and d3 = [$16]-$100 to
+ * $a(a0), then sixteen MOVEM pairs copy $200 bytes from the old
+ * source ($3000) to the destination ($4000), a2 is written back and
+ * the body branches to the epilogue 0x265c. 93 steps. */
+static void test_arith_copy(
     const uint8_t *audio_rom,
     size_t audio_rom_size
 )
@@ -294,6 +311,7 @@ static void test_arith_fault(
     vf2_m68k_regs regs;
     uint32_t done = 0u;
     vf2_status status = VF2_OK;
+    uint32_t index = 0u;
 
     memset(ram, 0, sizeof(ram));
     vf2_scsp_initialize(&scsp);
@@ -302,20 +320,36 @@ static void test_arith_fault(
     regs.pc = UINT32_C(0x2242);
     ram[0x2000u] = 0x81u;
     ram[0x2001u] = 0x80u;
+    ram[0x2004u] = 0x30u; /* source $00003000 at $2002 */
+    ram[0x2008u] = 0x40u; /* destination $00004000 at $2006 */
     ram[0x200au] = 0u;
     ram[0x200bu] = 0u;
     ram[0x200cu] = 0x01u;
     ram[0x200du] = 0u;
-    status = vf2_m68k_run(&bus, &regs, UINT32_C(0xffffff), 0, 20000u,
+    ram[0x2014u] = 0x50u; /* [$12] = $00005000 */
+    ram[0x2018u] = 0x60u; /* [$16] = $00006000 */
+    for (index = 0u; index < 0x200u; ++index) {
+        ram[0x3000u + index] = (uint8_t)((index * 13u) ^ 0xa5u);
+    }
+    status = vf2_m68k_run(&bus, &regs, UINT32_C(0x265c), 0, 20000u,
                           &done);
-    fprintf(stderr, "dispatch arith-fault: status=%d pc=0x%05x steps=%u d2=0x%08x\n",
+    fprintf(stderr, "dispatch arith-copy: status=%d pc=0x%05x steps=%u d2=0x%08x\n",
             (int)status, (unsigned)regs.pc, (unsigned)done,
             (unsigned)regs.d[2]);
-    EXPECT_TRUE(status == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(regs.pc == UINT32_C(0x23fa));
-    EXPECT_TRUE(done == 44u);
+    EXPECT_TRUE(status == VF2_OK);
+    EXPECT_TRUE(regs.pc == UINT32_C(0x265c));
+    EXPECT_TRUE(done == 93u);
     /* d2 += $10 through the body. */
     EXPECT_TRUE(ram[0x2001u] == 0x90u);
+    /* d5' = (~$100 + $201) & $ffff = $100: [$2] = $5100, [$a] = $5f00. */
+    EXPECT_TRUE(ram[0x2002u] == 0u && ram[0x2003u] == 0u &&
+                ram[0x2004u] == 0x51u && ram[0x2005u] == 0u);
+    EXPECT_TRUE(ram[0x200au] == 0u && ram[0x200bu] == 0u &&
+                ram[0x200cu] == 0x5fu && ram[0x200du] == 0u);
+    /* a2 advanced to $4200 and written back. */
+    EXPECT_TRUE(ram[0x2008u] == 0x42u && ram[0x2009u] == 0u);
+    EXPECT_TRUE(memcmp(ram + 0x4000u, ram + 0x3000u, 0x200u) == 0);
+    EXPECT_TRUE(ram[0x4200u] == 0u);
 }
 
 /* R3c-i: walk-screen SET arm. $0409 bit7 set (SCSP poke): the pad
@@ -385,11 +419,11 @@ static void test_screen2_set(
 }
 
 /* R3d: drain-HEAD push path end to end. Count 1 at $2506 (a4
- * parked there as boot leaves it): HEAD loads nonzero -> push D7
+ * parked there as boot leaves it): HEAD loads nonzero -> push A0
  * frame -> decrement (cell 1->0) -> cursor/ring walk -> $4000-window
  * scan, 20 iterations, no match (zeroed) -> ADDQ.W cursor (the
  * former coverage gap, now implemented) -> re-park a4 -> restore
- * A0 from saved D7 (0) -> epilogue-write. 99 steps. (0x7fc is the
+ * A0 -> epilogue-write. 99 steps. (0x7fc is the
  * match-merge path, never executed without a match.) */
 static void test_drain_push_path(
     const uint8_t *audio_rom,
@@ -424,9 +458,10 @@ static void test_drain_push_path(
     EXPECT_TRUE(ram[0x2506u] == 0u);
     EXPECT_TRUE(regs.a[4] == UINT32_C(0x2506));
     EXPECT_TRUE(ram[0x2508u] == 0u && ram[0x2509u] == 0x04u);
-    /* Restore A0 from saved entry D7 (0): the epilogue reads $16
-       of record 0 next, not the walk record. */
-    EXPECT_TRUE(regs.a[0] == 0u);
+    /* MOVEM.L a0,-(a7) (predecrement mask $0080) and MOVEM.L
+       (a7)+,a0 (mask $0100) save and restore the entry record
+       pointer, so the epilogue reads $16 of record $2000 again. */
+    EXPECT_TRUE(regs.a[0] == UINT32_C(0x2000));
 }
 
 /* Leg 6: active record ($80, byte1 0, $16=$07) runs the full arm
@@ -491,8 +526,8 @@ int main(int argc, char **argv)
     test_prescaler_returns(audio_rom, audio_rom_size);
     test_prescaler_countdown(audio_rom, audio_rom_size);
     test_active_to_advance(audio_rom, audio_rom_size);
-    test_twin_loop_fault(audio_rom, audio_rom_size);
-    test_arith_fault(audio_rom, audio_rom_size);
+    test_twin_loop_copy(audio_rom, audio_rom_size);
+    test_arith_copy(audio_rom, audio_rom_size);
     test_screen1_set(audio_rom, audio_rom_size);
     test_screen2_set(audio_rom, audio_rom_size);
     test_drain_push_path(audio_rom, audio_rom_size);
