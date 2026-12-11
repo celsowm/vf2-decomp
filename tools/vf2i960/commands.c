@@ -45,10 +45,10 @@ static void usage(const char *program)
         "  %s scheduler-dispatch <rom-directory>\n"
         "  %s task-profile <rom-directory> [output.csv]\n"
         "  %s trace <rom-directory> <output.csv> [max-steps]\n"
-        "  %s coverage <rom-directory> <input.vf2snap> <frames> <output.json> [frame:mask,...]\n"
+        "  %s coverage <rom-directory> <input.vf2snap> <frames> <output.json> [frame:mask,...] [output.vf2snap]\n"
         "  %s geometry-census <rom-directory> <input.vf2snap> <frames>\n"
         "  %s attract-irq-probe <rom-directory> <input.vf2snap> <frames> [inject]\n"
-        "  %s boot-trace <rom-directory> <frames> [read-cap] [apply-io-fix]\n"
+        "  %s boot-trace <rom-directory> <frames> [read-cap] [apply-io-fix] [output.vf2snap]\n"
         "  %s snapshot <rom-directory> <output.vf2snap>\n"
         "  %s resume-trace <rom-directory> <input.vf2snap> [max-steps] [clear-task-index] [fighter-flags-or] [write-address] [write-value] [output.vf2snap] [stop-address] [raise-irq] [enter-vector] [enter-level]\n"
         "  %s native-resume <rom-directory> <input.vf2snap> [max-blocks] [fighter-flags-or] [stop-address] [output.vf2snap]\n"
@@ -12129,7 +12129,8 @@ static int command_extract_models(
 }
 
 static int command_boot_trace(
-    const char *rom_directory, uint32_t frames, uint32_t read_cap, uint32_t apply_io_fix
+    const char *rom_directory, uint32_t frames, uint32_t read_cap, uint32_t apply_io_fix,
+    const char *output_snapshot_path
 )
 {
     const uint64_t per_frame_budget = UINT64_C(50000000);
@@ -12208,6 +12209,21 @@ static int command_boot_trace(
     }
 
     vf2_model2a_set_memory_observer(&machine, NULL, NULL);
+    if (status == VF2_OK && !hung && output_snapshot_path != NULL) {
+        /* Optional: keep the final interpreter state so later tools
+         * (coverage, native-resume, vf2probe) can start from it. */
+        vf2_i960_snapshot snapshot;
+        vf2_i960_snapshot_init(&snapshot);
+        status = vf2_i960_snapshot_capture(&snapshot, &cpu, &machine);
+        if (status == VF2_OK) {
+            status = vf2_i960_snapshot_write_file(&snapshot, output_snapshot_path);
+        }
+        vf2_i960_snapshot_destroy(&snapshot);
+        if (status != VF2_OK) {
+            fprintf(stderr, "boot-trace: could not write %s: %s\n",
+                    output_snapshot_path, vf2_status_string(status));
+        }
+    }
     if (hung) {
         printf("\nboot-trace: STUCK at frame %u, ip=0x%08x after %llu steps "
                "(interpreter from reset does not reach the attract phase loop "
@@ -12243,7 +12259,8 @@ static int command_coverage(
     const char *snapshot_path,
     uint32_t frames,
     const char *output_path,
-    const coverage_input_script *script
+    const coverage_input_script *script,
+    const char *output_snapshot_path
 )
 {
     const uint64_t per_frame_budget = UINT64_C(50000000);
@@ -12337,6 +12354,23 @@ static int command_coverage(
         fprintf(out, "%s  }\n}\n", first ? "" : "\n");
         if (fclose(out) != 0) status = VF2_ERROR_IO;
     }
+    if (status == VF2_OK && output_snapshot_path != NULL) {
+        /* Optional: keep the final state so a session can be chained or
+         * resumed natively from where the scripted input left the game. */
+        vf2_i960_snapshot final_snapshot;
+        uint8_t phase = 0u;
+        vf2_i960_snapshot_init(&final_snapshot);
+        status = vf2_i960_snapshot_capture(&final_snapshot, &cpu, &machine);
+        if (status == VF2_OK) {
+            status = vf2_i960_snapshot_write_file(
+                &final_snapshot, output_snapshot_path
+            );
+        }
+        vf2_i960_snapshot_destroy(&final_snapshot);
+        (void)vf2_model2a_read(&machine, UINT32_C(0x0050002a), &phase, 1u);
+        printf("coverage: final ip=0x%08x 0x50002a=0x%02x -> %s\n",
+               (unsigned)cpu.ip, (unsigned)phase, output_snapshot_path);
+    }
     if (status == VF2_OK) {
         printf("coverage: %u frames, %llu instructions, %llu distinct words "
                "(%llu out of ROM) -> %s\n",
@@ -12344,7 +12378,8 @@ static int command_coverage(
                (unsigned long long)distinct, (unsigned long long)out_of_rom,
                output_path);
     } else {
-        fprintf(stderr, "coverage failed: %s\n", vf2_status_string(status));
+        fprintf(stderr, "coverage failed at frame %u ip=0x%08x: %s\n",
+                (unsigned)frame, (unsigned)cpu.ip, vf2_status_string(status));
     }
     free(counts);
     vf2_i960_snapshot_destroy(&snapshot);
@@ -12459,18 +12494,21 @@ int main(int argc, char **argv)
         return command_snapshot(argv[2], argv[3]);
     }
 
-    if (strcmp(argv[1], "coverage") == 0 && (argc == 6 || argc == 7)) {
+    if (strcmp(argv[1], "coverage") == 0 && argc >= 6 && argc <= 8) {
         uint32_t frames = 0u;
         coverage_input_script script;
         if (!parse_u32(argv[4], &frames) || frames == 0u) {
             fprintf(stderr, "Invalid frame count: %s\n", argv[4]);
             return EXIT_FAILURE;
         }
-        if (!parse_input_script(argc == 7 ? argv[6] : NULL, &script)) {
+        if (!parse_input_script(argc >= 7 ? argv[6] : NULL, &script)) {
             fprintf(stderr, "Invalid input script: %s\n", argv[6]);
             return EXIT_FAILURE;
         }
-        return command_coverage(argv[2], argv[3], frames, argv[5], &script);
+        return command_coverage(
+            argv[2], argv[3], frames, argv[5], &script,
+            argc == 8 ? argv[7] : NULL
+        );
     }
 
     if (strcmp(argv[1], "geometry-census") == 0 && argc == 5) {
@@ -12497,7 +12535,7 @@ int main(int argc, char **argv)
     }
 
     if (strcmp(argv[1], "boot-trace") == 0 &&
-        (argc == 4 || argc == 5 || argc == 6)) {
+        (argc >= 4 && argc <= 7)) {
         uint32_t frames = 0u;
         uint32_t read_cap = 80u;
         uint32_t apply_io_fix = 0u;
@@ -12509,11 +12547,13 @@ int main(int argc, char **argv)
             fprintf(stderr, "Invalid read cap: %s\n", argv[4]);
             return EXIT_FAILURE;
         }
-        if (argc == 6 && !parse_u32(argv[5], &apply_io_fix)) {
+        if (argc >= 6 && !parse_u32(argv[5], &apply_io_fix)) {
             fprintf(stderr, "Invalid io-fix flag: %s\n", argv[5]);
             return EXIT_FAILURE;
         }
-        return command_boot_trace(argv[2], frames, read_cap, apply_io_fix);
+        return command_boot_trace(
+            argv[2], frames, read_cap, apply_io_fix, argc == 7 ? argv[6] : NULL
+        );
     }
 
     if (strcmp(argv[1], "read-words") == 0 && argc == 5) {
