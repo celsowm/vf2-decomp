@@ -4087,15 +4087,30 @@ static void test_dispatch_a0_maxgate(
             }
             EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
         } else {
-            EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-            EXPECT_TRUE(creport.handler_address ==
-                        UINT32_C(0x1e98));
-            EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
-            EXPECT_TRUE(creport.cursor_after ==
-                        creport.cursor_before);
+            /* v0884: the 0x1e98 join is general now; the body
+             * installs a stream record exactly as the 68000 does. */
+            uint32_t addr = 0u;
+            EXPECT_TRUE(cstatus == VF2_OK);
+            EXPECT_TRUE(creport.handled == 1);
+            EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
             EXPECT_TRUE(status == VF2_OK);
             EXPECT_TRUE(regs.pc == UINT32_C(0x265c));
             EXPECT_TRUE(done == 210u);
+            for (addr = 0u; addr < VF2_SOUND_RAM_BYTES; ++addr) {
+                if (addr == 0x2506u ||
+                    (addr >= 0x2508u && addr < 0x250au) ||
+                    addr >= 0x7e00u) {
+                    continue;
+                }
+                if (cram[addr] != step_ram[addr]) {
+                    fprintf(stderr, "dispatch a0-max: round %d RAM mismatch @0x%05x: C=%02x S=%02x\n",
+                            round, (unsigned)addr, (unsigned)cram[addr],
+                            (unsigned)step_ram[addr]);
+                    EXPECT_TRUE(0);
+                    break;
+                }
+            }
+            EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
         }
     }
 }
@@ -5412,10 +5427,27 @@ static void test_chain_live_queue(
              * contract (measured: same packet at cursor 8 never
              * funnels there), so stop at the drain exit. Pin
              * the refusal + the clean drain exit. */
-            EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-            EXPECT_TRUE(creport.handler_address == UINT32_C(0x1e98));
+            /* v0884: the A0 body is general; C installs the same
+             * stream record as the S drain. */
+            uint32_t addr = 0u;
+            EXPECT_TRUE(cstatus == VF2_OK);
             EXPECT_TRUE(status == VF2_OK);
             EXPECT_TRUE(regs.pc == UINT32_C(0x265c));
+            for (addr = 0u; addr < VF2_SOUND_RAM_BYTES; ++addr) {
+                if (addr == 0x2506u ||
+                    (addr >= 0x2508u && addr < 0x250au) ||
+                    addr >= 0x7e00u) {
+                    continue;
+                }
+                if (cram[addr] != step_ram[addr]) {
+                    fprintf(stderr, "chain-live a0: round %d RAM mismatch @0x%05x: C=%02x S=%02x\n",
+                            round, (unsigned)addr, (unsigned)cram[addr],
+                            (unsigned)step_ram[addr]);
+                    EXPECT_TRUE(0);
+                    break;
+                }
+            }
+            EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
         }
     }
     /* Render from the admitted round-1 post-state: restore filed,

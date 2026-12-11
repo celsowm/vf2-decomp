@@ -1,6 +1,5 @@
 #include "vf2/sound_board.h"
 #include "vf2/m68k_step.h"
-#include "sound_a0_descriptor.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -4721,34 +4720,6 @@ static vf2_status sound_board_dispatch_90(
     }
 }
 
-/* Original VF2.1 low-bit7 A0 music body: 0x1E98..0x1ED2
- * with the shared 0x1F04..0x1F12 32-byte zeroing helper.
- * The signatures were computed from the owner's CPU-visible
- * word-swapped epr-17574.30, without shipping program bytes.
- * Unknown sound-driver revisions must not be admitted. */
-static int sound_board_a0_low_music_is_measured_rom(
-    const vf2_sound_board *board
-)
-{
-    uint64_t h_body = UINT64_C(14695981039346656037);
-    uint64_t h_clear = UINT64_C(14695981039346656037);
-    size_t i;
-    if (board == NULL || board->audio_rom == NULL ||
-        board->audio_rom_size < UINT32_C(0x1f14)) {
-        return 0;
-    }
-    for (i = UINT32_C(0x1e98); i < UINT32_C(0x1ed4); ++i) {
-        h_body ^= board->audio_rom[i];
-        h_body *= UINT64_C(1099511628211);
-    }
-    for (i = UINT32_C(0x1f04); i < UINT32_C(0x1f14); ++i) {
-        h_clear ^= board->audio_rom[i];
-        h_clear *= UINT64_C(1099511628211);
-    }
-    return h_body == UINT64_C(0x3e801f733bfac198) &&
-           h_clear == UINT64_C(0x69aa21014c18e656);
-}
-
 /* Bounded original 68000 low-header music descriptor installation.
  * 1E9E MOVE.B (A2)+,D0; BTST #7 -> clear-bit branch.
  * 1EAE LEA $2000(A6),A4; 1EB2 JSR 1F04 zeros 32 bytes;
@@ -4788,6 +4759,56 @@ vf2_status vf2_sound_board_apply_a0_low_music_record(
     return VF2_OK;
 }
 
+/* A0-class reads go through the board bus, but never through the
+ * SCSP or control windows (their reads are not pure). */
+static vf2_status sound_board_a0_read8(
+    vf2_sound_board *board, uint32_t address, uint8_t *value
+)
+{
+    if ((address >= VF2_SCSP_CPU_BASE &&
+         address < VF2_SCSP_CPU_BASE + VF2_SCSP_REGISTER_BYTES) ||
+        address == VF2_SCSP_CONTROL_BASE ||
+        address == VF2_SCSP_CONTROL_BASE + 1u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    return vf2_sound_board_read_u8(board, address, value);
+}
+
+/* MOVE.L read: odd addresses are an address error on MC68000. */
+static vf2_status sound_board_a0_read32(
+    vf2_sound_board *board, uint32_t address, uint32_t *value
+)
+{
+    uint32_t v = 0u;
+    uint32_t i;
+    if ((address & 1u) != 0u || address > UINT32_C(0x00fffffc)) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    for (i = 0u; i < 4u; ++i) {
+        uint8_t b = 0u;
+        if (sound_board_a0_read8(board, address + i, &b) != VF2_OK) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        v = (v << 8u) | b;
+    }
+    *value = v;
+    return VF2_OK;
+}
+
+/* ROM 0x1E74..0x1F14, the A0-class music start (v0884, general).
+ * A3 points at the ring byte after the command when the switch
+ * calls it; the drain's MOVEM restores A3/D7 around the call, so
+ * every matching descriptor runs it again on the same bytes.
+ *   0x1E74 idx = payload & 0x7F; row = L(0x608E12 + idx*4)
+ *   0x1E88 d0 = byte2; max = W(row); BGT (signed word) -> 0x1EAC RTS
+ *   0x1E98 a2 = L(row + 2 + byte2*4); header = B(a2)+
+ *   header bit7 clear -> 0x1EAE: record 0 (0x3000) zeroed by 0x1F04,
+ *     +4 = L(a2+3) = L(start+4), +8 = start+8, +2 = 1, bits 3|7.
+ *   header bit7 set -> 0x1ED4: first of records 1..6 with bit7
+ *     clear; when all six are busy the DBF leaves A4 at record 7
+ *     (0x30E0). Zeroed, +4 = start+1, +2 = 1, bit7.
+ * Every read is checked before the first store; odd MOVE.W/MOVE.L
+ * reads refuse, as the hardware would take an address error. */
 static vf2_status sound_board_dispatch_a0(
     vf2_sound_board *board,
     uint8_t command,
@@ -4797,107 +4818,66 @@ static vf2_status sound_board_dispatch_a0(
 )
 {
     uint32_t index = (uint32_t)payload & 0x7fu;
-    uint32_t row_base = 0u;
-    uint16_t max = 0u;
+    uint32_t row = 0u;
+    uint32_t start = 0u;
+    uint32_t pointer = 0u;
+    uint8_t max_hi = 0u;
+    uint8_t max_lo = 0u;
+    uint8_t header = 0u;
+    uint8_t *record = NULL;
     uint8_t *ram = board->sound_ram;
 
     report->handler_address = UINT32_C(0x00001e74);
     report->channel = (uint8_t)(command & 0x0fu);
-    /* ROM 0x1e74-0x1e84 row-dir pick: idx = ring byte 1
-     * (payload) & 0x7f; row = be32(0x608e12 + idx*4). Both
-     * andi.l are LONG (d0 exact despite drain residue); the
-     * lsl.w #2 runs on a zeroed upper, so the .w index is
-     * whole. */
-    if (read_audio_be32(board,
-                        UINT32_C(0x608e12) + index * 4u,
-                        &row_base) != VF2_OK) {
-        return VF2_ERROR_OUT_OF_BOUNDS;
-    }
-    /* ROM 0x1e88-0x1e92 max gate: d0 = ring byte 2 (andi.l
-     * #$ff, exact); d2 = max word (move.w loads the low word
-     * only and cmp.w compares low words only, so the stale
-     * upper never participates -- the old "d2 never loaded /
-     * cmp.l residue split" comment misread the print; the ROM
-     * bytes are move.w/cmp.w). Odd row fails closed like
-     * silicon (move.w address error). */
-    if (sound_board_read_table_word(board, row_base, &max) !=
-        VF2_OK) {
+    if (sound_board_a0_read32(board, UINT32_C(0x608e12) + index * 4u,
+                              &row) != VF2_OK ||
+        (row & 1u) != 0u ||
+        sound_board_a0_read8(board, row, &max_hi) != VF2_OK ||
+        sound_board_a0_read8(board, row + 1u, &max_lo) != VF2_OK) {
         return VF2_ERROR_UNSUPPORTED;
     }
-    /* ROM 0x1e94 bgt (signed word): payload byte > max takes
-     * the 0x1eac rts, which resumes the drain -- the packet
-     * consumes. The head wrote no RAM (register-only d0/d2/a4
-     * traffic), so both exits are side-effect-free here. */
-    if ((int16_t)ring_byte2 > (int16_t)max) {
+    if ((int16_t)ring_byte2 >
+        (int16_t)(uint16_t)(((uint16_t)max_hi << 8u) | max_lo)) {
+        report->handler_address = UINT32_C(0x00001eac);
         return VF2_OK;
     }
-    /* ROM 0x1e98 join: entry-pointer table into code-as-pointer
-     * sled (v0804: rows 64+ read code; T2: the body spins on
-     * non-pristine history). Residue-wild by measurement:
-     * refuse at the join, packet held. */
     report->handler_address = UINT32_C(0x00001e98);
-    /* VF2.1 sound test / music family AD 10 xx: row max 0x1F,
-     * all 32 original records have a 0x10 low-bit7 header.
-     * At 0x1E9E the original 68000 takes the clear-bit7 arm
-     * into 0x1EAE, which installs descriptor 0 at 0x3000.
-     * Never substitute the earlier high-header six-slot scan. */
-    if (command == UINT8_C(0xad) &&
-        payload == UINT8_C(0x10) &&
-        sound_board_a0_low_music_is_measured_rom(board)) {
-        uint32_t record = 0u;
-        if (read_audio_be32(
-                board, row_base + UINT32_C(2) +
-                       (uint32_t)ring_byte2 * UINT32_C(4),
-                &record) == VF2_OK &&
-            vf2_sound_board_apply_a0_low_music_record(
-                board, record) == VF2_OK) {
-            report->handler_address = UINT32_C(0x00001ed2);
-            ++report->descriptors_updated;
-            return VF2_OK;
-        }
+    if (sound_board_a0_read32(board,
+                              row + 2u + (uint32_t)ring_byte2 * 4u,
+                              &start) != VF2_OK ||
+        sound_board_a0_read8(board, start, &header) != VF2_OK) {
         return VF2_ERROR_UNSUPPORTED;
     }
-    /* Original owner-ROM AD23/AD24 record headers have bit7 set.
-     * Authentic i960 frame-342 command AD 21 00 selects row
-     * 0x6091A8 (max=0x007B), record 0x60A6B2, header=0xCF.
-     * All three take the ROM 0x1EA0 BTST #7 -> 0x1ED4
-     * six-descriptor vacant search. Recover only the FIRST
-     * vacant slot: 0x1F04 zeros 32 bytes, and 0x1EF2..0x1F02
-     * installs A2=record+1, word 1 and bit7. The precise AD21
-     * third byte 0 is checked here; do not generalize to other
-     * AD21 selectors or the unmeasured all-busy seventh address. */
-    if (command == UINT8_C(0xad) &&
-        (payload == UINT8_C(0x23) || payload == UINT8_C(0x24) ||
-         (payload == UINT8_C(0x21) && ring_byte2 == UINT8_C(0)))) {
-        uint32_t record = 0u;
-        uint8_t header = 0u;
-        uint8_t *bank = ram + VF2_SOUND_DESCRIPTOR_BASE +
-                        VF2_SOUND_STREAM_DESCRIPTOR_BYTES;
-        size_t remaining = VF2_SOUND_RAM_BYTES -
-                           (VF2_SOUND_DESCRIPTOR_BASE +
-                            VF2_SOUND_STREAM_DESCRIPTOR_BYTES);
-        int selected = -1;
-
-        if (read_audio_be32(board, row_base + UINT32_C(2) +
-                            (uint32_t)ring_byte2 * UINT32_C(4),
-                            &record) != VF2_OK ||
-            record < VF2_SOUND_AUDIO_ROM_BASE ||
-            record == UINT32_MAX ||
-            read_audio_byte_absolute(board, record, &header) != VF2_OK ||
-            (header & UINT8_C(0x80)) == 0u) {
+    if ((header & 0x80u) == 0u) {
+        if (sound_board_a0_read32(board, start + 4u, &pointer) !=
+            VF2_OK) {
             return VF2_ERROR_UNSUPPORTED;
         }
-        selected = vf2_sound_a0_descriptor_init(bank, remaining, record + 1u);
-        if (selected < 0) {
-            /* Still refuse the original unmeasured all-busy path. */
-            report->handler_address = UINT32_C(0x00001eee);
-            return VF2_ERROR_UNSUPPORTED;
+        record = ram + VF2_SOUND_DESCRIPTOR_BASE;
+        memset(record, 0, VF2_SOUND_STREAM_DESCRIPTOR_BYTES);
+        write_be32(record + 4u, pointer);
+        write_be32(record + 8u, start + 8u);
+        write_be16(record + 2u, UINT16_C(1));
+        record[0] = UINT8_C(0x88);
+        report->handler_address = UINT32_C(0x00001ed2);
+    } else {
+        size_t slot = 1u;
+        while (slot < 7u &&
+               (ram[VF2_SOUND_DESCRIPTOR_BASE +
+                    slot * VF2_SOUND_STREAM_DESCRIPTOR_BYTES] &
+                0x80u) != 0u) {
+            ++slot;
         }
-        ++report->descriptors_updated;
+        record = ram + VF2_SOUND_DESCRIPTOR_BASE +
+                 slot * VF2_SOUND_STREAM_DESCRIPTOR_BYTES;
+        memset(record, 0, VF2_SOUND_STREAM_DESCRIPTOR_BYTES);
+        write_be32(record + 4u, start + 1u);
+        write_be16(record + 2u, UINT16_C(1));
+        record[0] = UINT8_C(0x80);
         report->handler_address = UINT32_C(0x00001f02);
-        return VF2_OK;
     }
-    return VF2_ERROR_UNSUPPORTED;
+    ++report->descriptors_updated;
+    return VF2_OK;
 }
 
 /* ROM 0x1356 per-voice tail (e0, channel < 9 matches). Residue audit
