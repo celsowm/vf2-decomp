@@ -1197,78 +1197,9 @@ static vf2_status hybrid_execute_player_28780(
  * clear/return path.  The boot park is the same selector/data shape but
  * enters with no local frame and no persistent player+0xbd8 scratch pointer;
  * its measured transient scratch base is 0x520000. Other selectors and
- * branch combinations remain explicit ROM continuations. */
-static vf2_status hybrid_execute_selector1_nested_27250(
-    vf2_model2a *machine,
-    const vf2_i960_cpu *cpu,
-    uint32_t scratch_base
-)
-{
-    vf2_i960_cpu nested;
-    size_t index = 0u;
-    vf2_status status = VF2_OK;
-
-    if (machine == NULL || cpu == NULL || scratch_base == 0u) {
-        return VF2_ERROR_INVALID_ARGUMENT;
-    }
-    nested = *cpu;
-    nested.ip = UINT32_C(0x00028780);
-    nested.local_frame_depth = 6u;
-    nested.maximum_local_frame_depth = 6u;
-    nested.registers[VF2_I960_G0_REGISTER] &= ~UINT32_C(7);
-    nested.registers[VF2_I960_G0_REGISTER + 5u] =
-        UINT32_C(0x0050e000);
-    hybrid_set_compare_result(&nested, VF2_I960_COMPARE_EQUAL);
-    status = hybrid_execute_player_28780(machine, &nested);
-    if (status != VF2_OK) {
-        return status;
-    }
-    for (index = 0u; index < 20u && status == VF2_OK; ++index) {
-        uint32_t v0 = 0u;
-        uint32_t v1 = 0u;
-        uint32_t v2 = 0u;
-        const uint32_t source = scratch_base + UINT32_C(0x690) +
-                                (uint32_t)index * UINT32_C(12);
-        status = hybrid_read_u32_triple(machine, source, &v0, &v1, &v2);
-        if (status == VF2_OK) {
-            const uint32_t destination = UINT32_C(0x0050e0f0) +
-                                         (uint32_t)index * UINT32_C(12);
-            status = vf2_model2a_write_u32(machine, destination, v0);
-            if (status == VF2_OK) {
-                status = vf2_model2a_write_u32(machine, destination + 4u, v1);
-            }
-            if (status == VF2_OK) {
-                status = vf2_model2a_write_u32(machine, destination + 8u, v2);
-            }
-        }
-    }
-    for (index = 0u; index < 20u && status == VF2_OK; ++index) {
-        uint32_t v0 = 0u;
-        uint32_t v1 = 0u;
-        uint32_t v2 = 0u;
-        const uint32_t source = UINT32_C(0x0050e000) +
-                                (uint32_t)index * UINT32_C(12);
-        const uint32_t destination = scratch_base + UINT32_C(0x690) +
-                                     (uint32_t)index * UINT32_C(12);
-        status = hybrid_read_u32_triple(machine, source, &v0, &v1, &v2);
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(machine, destination, v0);
-            if (status == VF2_OK) {
-                status = vf2_model2a_write_u32(machine, destination + 4u, v1);
-            }
-            if (status == VF2_OK) {
-                status = vf2_model2a_write_u32(machine, destination + 8u, v2);
-            }
-        }
-    }
-    return status;
-}
-
-static vf2_status hybrid_execute_selector1_nested_27250(
-    vf2_model2a *machine,
-    const vf2_i960_cpu *cpu,
-    uint32_t scratch_base
-);
+ * branch combinations remain explicit ROM continuations.  A corridor
+ * resumed at 0x1a048 (after the selector setup) runs the general
+ * 0x1a048 tail translation instead (hybrid_execute_player_1a048_tail). */
 
 /* v0690: measured `0x19ef8` large-mask family.
  *
@@ -2069,6 +2000,873 @@ static vf2_status player_execute_270d4_general(
     return status;
 }
 
+/* General translation of the 0x19ef8 corridor tail that runs from the
+ * return of the 0x1a1e4 selector setup (0x1a048) to the routine's `ret`
+ * at 0x1a134, together with its callees 0x26ef0 (general translation
+ * above), 0x27130 and 0x28780.  Every load and store goes through the
+ * Model 2A bus with the ROM's own access sizes, so the coprocessor FIFO
+ * at (g11)[g12] sees the same command and data words as the reference
+ * interpreter, whatever TGP model is attached.  Step counts follow the
+ * executed ROM instructions block by block.  Two branches stay fail
+ * closed because their targets are not translated: the 0x1a138 helper
+ * (runtime flag bit 20 at 0x500068) and the 0x28af8 tail of 0x28780
+ * (bit 6 of the fighter's first word). */
+typedef struct player_tail_context {
+    vf2_model2a *machine;
+    const vf2_i960_cpu *cpu;
+    vf2_status status;
+    uint64_t steps;
+    uint64_t calls;
+    vf2_i960_compare_result compare;
+} player_tail_context;
+
+static uint32_t player_tail_ld(player_tail_context *context, uint32_t address)
+{
+    uint32_t value = 0u;
+
+    if (context->status == VF2_OK) {
+        context->status = vf2_model2a_read_u32(
+            context->machine, address, &value
+        );
+    }
+    return value;
+}
+
+static uint32_t player_tail_ldob(
+    player_tail_context *context, uint32_t address
+)
+{
+    uint8_t value = 0u;
+
+    if (context->status == VF2_OK) {
+        context->status = hybrid_read_u8(context->machine, address, &value);
+    }
+    return value;
+}
+
+static uint32_t player_tail_ldos(
+    player_tail_context *context, uint32_t address
+)
+{
+    uint16_t value = 0u;
+
+    if (context->status == VF2_OK) {
+        context->status = hybrid_read_u16(context->machine, address, &value);
+    }
+    return value;
+}
+
+static uint32_t player_tail_ldis(
+    player_tail_context *context, uint32_t address
+)
+{
+    return (uint32_t)(int32_t)(int16_t)(uint16_t)player_tail_ldos(
+        context, address
+    );
+}
+
+static void player_tail_st(
+    player_tail_context *context, uint32_t address, uint32_t value
+)
+{
+    if (context->status == VF2_OK) {
+        context->status = vf2_model2a_write_u32(
+            context->machine, address, value
+        );
+    }
+}
+
+static void player_tail_stob(
+    player_tail_context *context, uint32_t address, uint32_t value
+)
+{
+    const uint8_t byte = (uint8_t)value;
+
+    if (context->status == VF2_OK) {
+        context->status = vf2_model2a_write(
+            context->machine, address, &byte, 1u
+        );
+    }
+}
+
+static void player_tail_stos(
+    player_tail_context *context, uint32_t address, uint32_t value
+)
+{
+    if (context->status == VF2_OK) {
+        context->status = hybrid_write_u16(
+            context->machine, address, (uint16_t)value
+        );
+    }
+}
+
+/* COBR cmpo/cmpdeco: compare src1 with src2 (unsigned). */
+static void player_tail_cmpo(
+    player_tail_context *context, uint32_t first, uint32_t second
+)
+{
+    context->compare = first == second ? VF2_I960_COMPARE_EQUAL
+        : (first < second ? VF2_I960_COMPARE_LESS
+                          : VF2_I960_COMPARE_GREATER);
+}
+
+static void player_tail_cmpi(
+    player_tail_context *context, uint32_t first, uint32_t second
+)
+{
+    context->compare = first == second ? VF2_I960_COMPARE_EQUAL
+        : ((int32_t)first < (int32_t)second ? VF2_I960_COMPARE_LESS
+                                            : VF2_I960_COMPARE_GREATER);
+}
+
+/* ROM 0x28780: expands the 60-cell type stream at scratch+0x78c into
+ * g5 (types: 4 copy one word; 5 copy and skip byte*4; >5 copy and skip
+ * byte*12; 3 store zero; other < 4 skip one word), then converts the
+ * first 36 words in place with cvtri/stis.  Writes g1..g5 back. */
+static void player_tail_28780(
+    player_tail_context *context, uint32_t player, uint32_t *globals
+)
+{
+    const uint32_t scratch = player_tail_ld(context, player + UINT32_C(0xbd8));
+    uint32_t g4 = scratch + UINT32_C(0x78c);
+    uint32_t g3 = player_tail_ld(context, scratch + UINT32_C(0x784));
+    uint32_t g2 = player_tail_ld(context, scratch + UINT32_C(0x780));
+    uint32_t g1 = 60u;
+    uint32_t g5 = globals[5];
+    uint32_t r12 = 0u;
+    uint32_t flags = 0u;
+
+    context->steps += 5u;
+    do {
+        const uint32_t type = player_tail_ldob(context, g4);
+        player_tail_cmpo(context, 4u, type);
+        context->steps += 2u; /* ldob, cmpobe 4 */
+        if (type == 4u) {
+            player_tail_st(context, g5, player_tail_ld(context, g2));
+            g2 += 4u;
+            context->steps += 3u; /* 0x287f4 */
+        } else {
+            context->steps += 1u; /* bg */
+            if (context->compare == VF2_I960_COMPARE_GREATER) {
+                player_tail_cmpo(context, 3u, type);
+                context->steps += 1u; /* 0x287dc cmpobe 3 */
+                if (type == 3u) {
+                    player_tail_st(context, g5, 0u);
+                    context->steps += 3u;
+                } else {
+                    g2 += 4u;
+                    context->steps += 2u;
+                }
+            } else {
+                const uint32_t count = player_tail_ldob(context, g3);
+                ++g3;
+                player_tail_cmpo(context, 5u, type);
+                context->steps += 3u; /* ldob, addo, cmpobe 5 */
+                player_tail_st(context, g5, player_tail_ld(context, g2));
+                if (type == 5u) {
+                    g2 += count << 2u;
+                    context->steps += 5u; /* 0x287c8 */
+                } else {
+                    g2 += (count + (count << 1u)) << 2u;
+                    context->steps += 7u; /* 0x287ac */
+                }
+            }
+        }
+        ++g4;
+        g5 += 4u;
+        player_tail_cmpo(context, 1u, g1);
+        --g1;
+        context->steps += 4u; /* addo, addo, cmpdeco, bl */
+    } while (context->status == VF2_OK &&
+             context->compare == VF2_I960_COMPARE_LESS);
+    g5 -= UINT32_C(240);
+    r12 = 36u;
+    context->steps += 3u;
+    do {
+        uint32_t converted = 0u;
+        const uint32_t bits = player_tail_ld(context, g5);
+        if (context->status == VF2_OK) {
+            context->status = hybrid_player_convert_real_to_integer(
+                context->cpu, bits, &converted
+            );
+        }
+        player_tail_stos(context, g5, converted);
+        g5 += 4u;
+        player_tail_cmpo(context, 1u, r12);
+        --r12;
+        context->steps += 6u;
+    } while (context->status == VF2_OK &&
+             context->compare == VF2_I960_COMPARE_LESS);
+    g5 -= UINT32_C(144);
+    flags = player_tail_ld(context, player);
+    context->steps += 4u; /* shlo, subo, ld, bbs */
+    if (context->status == VF2_OK &&
+        (flags & (UINT32_C(1) << 6u)) != 0u) {
+        /* 0x28af8 tail is not translated. */
+        context->status = VF2_ERROR_UNSUPPORTED;
+    }
+    context->steps += 1u; /* ret */
+    globals[1] = g1;
+    globals[2] = g2;
+    globals[3] = g3;
+    globals[4] = g4;
+    globals[5] = g5;
+}
+
+/* One 0x272c8/0x27338-style loop: eight 12-byte records at `base`, each
+ * of whose words 0 and 8 is replaced by a TGP 0x0a001414 product with the
+ * fixed operand words r14 (record 0 word 0) and r13 (record 0 word 2). */
+static void player_tail_27130_fifo_pairs(
+    player_tail_context *context, uint32_t fifo, uint32_t base
+)
+{
+    const uint32_t r14 = player_tail_ld(context, base);
+    const uint32_t r13 = player_tail_ld(context, base + 8u);
+    uint32_t r12 = base;
+    uint32_t r10 = 8u;
+
+    player_tail_cmpo(context, 0u, r14 | r13);
+    context->steps += 5u; /* mov, ld, ld, or, cmpobe */
+    if ((r14 | r13) == 0u) {
+        return;
+    }
+    context->steps += 1u; /* lda */
+    do {
+        uint32_t r11 = player_tail_ld(context, r12);
+        player_tail_st(context, fifo, UINT32_C(0x0a001414));
+        player_tail_st(context, fifo, r11);
+        player_tail_st(context, fifo, r14);
+        r11 = player_tail_ld(context, fifo);
+        player_tail_st(context, r12, r11);
+        r11 = player_tail_ld(context, r12 + 8u);
+        player_tail_st(context, fifo, UINT32_C(0x0a001414));
+        player_tail_st(context, fifo, r11);
+        player_tail_st(context, fifo, r13);
+        r11 = player_tail_ld(context, fifo);
+        player_tail_st(context, r12 + 8u, r11);
+        r12 += 12u;
+        player_tail_cmpo(context, 1u, r10);
+        --r10;
+        context->steps += 17u;
+    } while (context->status == VF2_OK &&
+             context->compare == VF2_I960_COMPARE_LESS);
+}
+
+/* ROM 0x27130: per-frame mode selection into +0xbe5/+0xbdd/+0xbde/
+ * +0xbe0, then (mode != 2) the 0x28780 expansion, the 20-record swap
+ * between 0x50e000/0x50e0f0 and scratch+0x690, the TGP FIFO passes and
+ * the 24-word delta scaling into the scratch block. */
+static void player_tail_27130(
+    player_tail_context *context, uint32_t player, uint32_t *globals
+)
+{
+    const uint32_t fifo = globals[11] + globals[12];
+    static const struct {
+        uint32_t offset;
+        uint32_t command;
+    } negated_terms[6] = {
+        {UINT32_C(0xc04), UINT32_C(0x37006e6e)},
+        {UINT32_C(0xc00), UINT32_C(0x36006c6c)},
+        {UINT32_C(0xc02), UINT32_C(0x36806d6d)},
+        {UINT32_C(0x140), UINT32_C(0x36006c6c)},
+        {UINT32_C(0x142), UINT32_C(0x36806d6d)},
+        {UINT32_C(0x144), UINT32_C(0x37006e6e)}
+    };
+    uint32_t r3 = 0u;
+    uint32_t r4 = 0u;
+    uint32_t r5 = 0u;
+    uint32_t r6 = 0u;
+    uint32_t r7 = 0u;
+    uint32_t r8 = 0u;
+    uint32_t r9 = 0u;
+    uint32_t r10 = 0u;
+    uint32_t r11 = 0u;
+    uint32_t r12 = 0u;
+    uint32_t r13 = 0u;
+    uint32_t r14 = 0u;
+    uint32_t r15 = 0u;
+    size_t index = 0u;
+
+    player_tail_stos(context, player + UINT32_C(0xbe2), 0u);
+    r15 = player_tail_ldob(context, UINT32_C(0x00508008));
+    player_tail_cmpo(context, 0u, r15);
+    context->steps += 4u;
+    if (r15 != 0u) {
+        goto early;
+    }
+    r15 = player_tail_ld(context, player);
+    context->steps += 2u;
+    if ((r15 & (UINT32_C(1) << 26u)) == 0u) {
+        goto early;
+    }
+    r5 = player_tail_ldob(context, player + UINT32_C(0xbe4));
+    player_tail_cmpo(context, 1u, r5);
+    context->steps += 2u;
+    if (r5 == 1u) {
+        goto early;
+    }
+    r6 = player_tail_ldos(context, player + UINT32_C(0x800));
+    r5 = player_tail_ld(context, player + VF2_FIGHTER_OFF_01A4);
+    context->steps += 3u;
+    if ((r5 & (UINT32_C(1) << 17u)) != 0u) {
+        r3 = 2u;
+        context->steps += 2u;
+        goto mode;
+    }
+    r15 = player_tail_ld(context, player + UINT32_C(0x804)) &
+          UINT32_C(0x000c0000);
+    player_tail_cmpo(context, 0u, r15);
+    context->steps += 4u;
+    if (r15 != 0u) {
+        r3 = 1u;
+        context->steps += 2u;
+        goto mode;
+    }
+    r13 = player_tail_ld(context, player + UINT32_C(0xc30));
+    context->steps += 2u;
+    if ((r13 & (UINT32_C(1) << 23u)) != 0u) {
+        goto early;
+    }
+    r12 = UINT32_C(0x8040);
+    r13 &= r12;
+    player_tail_cmpo(context, r12, r13);
+    context->steps += 3u;
+    if (r13 == r12) {
+        goto early;
+    }
+    r4 = player_tail_ldob(context, player + UINT32_C(0x814));
+    player_tail_cmpo(context, 4u, r4);
+    context->steps += 3u;
+    if (r4 == 4u) {
+        goto early;
+    }
+    player_tail_cmpo(context, UINT32_C(0x7f), r4);
+    context->steps += 2u;
+    if (r4 == UINT32_C(0x7f)) {
+        r3 = 1u;
+        context->steps += 2u;
+        goto mode;
+    }
+    r14 = r5 & UINT32_C(0x6600);
+    player_tail_cmpo(context, 0u, r14);
+    context->steps += 3u;
+    r3 = r14 != 0u ? 1u : 3u;
+    context->steps += 2u;
+
+mode:
+    r7 = r6;
+    player_tail_cmpo(context, 2u, r7);
+    context->steps += 2u;
+    if (r7 <= 2u) {
+        goto early;
+    }
+    /* 0x271e0..0x271fc: the 1/2/4 arms fall through into `mov 4,r8`,
+     * so every width up to 16 ends at 4; wider ones take 8. */
+    player_tail_cmpo(context, 4u, r7);
+    context->steps += 1u;
+    if (r7 <= 4u) {
+        context->steps += 3u;
+        r8 = 4u;
+    } else {
+        player_tail_cmpo(context, 8u, r7);
+        context->steps += 1u;
+        if (r7 <= 8u) {
+            context->steps += 2u;
+            r8 = 4u;
+        } else {
+            player_tail_cmpo(context, 16u, r7);
+            context->steps += 1u;
+            if (r7 <= 16u) {
+                context->steps += 1u;
+                r8 = 4u;
+            } else {
+                context->steps += 2u;
+                r8 = 8u;
+            }
+        }
+    }
+    r7 -= r8;
+    r15 = player_tail_ldob(context, player + UINT32_C(0xa00));
+    player_tail_cmpo(context, 0u, r15);
+    context->steps += 3u;
+    if (r15 != 0u) {
+        r13 = player_tail_ldos(context, player + UINT32_C(0x808));
+        player_tail_cmpo(context, r7, r13);
+        context->steps += 2u;
+        if (r7 < r13) {
+            r3 &= ~UINT32_C(2);
+            context->steps += 1u;
+        }
+    }
+    r14 = player_tail_ldob(context, player + UINT32_C(0xbe5));
+    context->steps += 2u;
+    if ((r14 & 2u) != 0u) {
+        r13 = player_tail_ldob(context, player + UINT32_C(0xbdd));
+        context->steps += 2u;
+        if ((r13 & 2u) != 0u) {
+            r3 &= ~UINT32_C(1);
+            context->steps += 1u;
+        }
+    }
+    player_tail_stob(context, player + UINT32_C(0xbdd), r3);
+    player_tail_stos(context, player + UINT32_C(0xbde), r8);
+    player_tail_stos(context, player + UINT32_C(0xbe0), r7);
+    player_tail_stob(context, player + UINT32_C(0xbe5), 0u);
+    player_tail_cmpo(context, 2u, r3);
+    context->steps += 6u;
+    if (r3 == 2u) {
+        context->steps += 1u; /* 0x27768 ret */
+        return;
+    }
+
+    r6 = player_tail_ld(context, player + UINT32_C(0xbd8));
+    globals[5] = UINT32_C(0x0050e000);
+    context->steps += 3u; /* ld, lda, call */
+    ++context->calls;
+    if (context->status == VF2_OK) {
+        player_tail_28780(context, player, globals);
+    }
+    if (context->status != VF2_OK) {
+        return;
+    }
+    context->steps += 3u;
+    for (index = 0u; index < 20u; ++index) {
+        const uint32_t source = r6 + UINT32_C(0x690) + (uint32_t)index * 12u;
+        const uint32_t destination = UINT32_C(0x0050e0f0) +
+                                     (uint32_t)index * 12u;
+        const uint32_t w0 = player_tail_ld(context, source);
+        const uint32_t w1 = player_tail_ld(context, source + 4u);
+        const uint32_t w2 = player_tail_ld(context, source + 8u);
+        player_tail_st(context, destination, w0);
+        player_tail_st(context, destination + 4u, w1);
+        player_tail_st(context, destination + 8u, w2);
+        context->steps += 6u;
+    }
+    context->steps += 3u;
+    for (index = 0u; index < 20u; ++index) {
+        const uint32_t source = UINT32_C(0x0050e000) + (uint32_t)index * 12u;
+        const uint32_t destination = r6 + UINT32_C(0x690) +
+                                     (uint32_t)index * 12u;
+        const uint32_t w0 = player_tail_ld(context, source);
+        const uint32_t w1 = player_tail_ld(context, source + 4u);
+        const uint32_t w2 = player_tail_ld(context, source + 8u);
+        player_tail_st(context, destination, w0);
+        player_tail_st(context, destination + 4u, w1);
+        player_tail_st(context, destination + 8u, w2);
+        context->steps += 6u;
+    }
+    player_tail_27130_fifo_pairs(context, fifo, UINT32_C(0x0050e090));
+    player_tail_27130_fifo_pairs(context, fifo, UINT32_C(0x0050e180));
+
+    r15 = player_tail_ld(context, player + UINT32_C(0xc30));
+    context->steps += 2u; /* ld, bbs 20 */
+    if ((r5 & (UINT32_C(1) << 20u)) == 0u) {
+        context->steps += 1u; /* bbc 6 */
+    }
+    if ((r5 & (UINT32_C(1) << 20u)) != 0u ||
+        (r15 & (UINT32_C(1) << 6u)) != 0u) {
+        player_tail_st(context, fifo, UINT32_C(0x00800101));
+        player_tail_st(context, fifo, UINT32_C(0x01800303));
+        player_tail_st(context, fifo, UINT32_C(0x1f803f3f));
+        r12 = player_tail_ldis(context, UINT32_C(0x0050e038));
+        r13 = player_tail_ldis(context, UINT32_C(0x0050e034));
+        r14 = player_tail_ldis(context, UINT32_C(0x0050e030));
+        player_tail_st(context, fifo, r12);
+        player_tail_st(context, fifo + 4u, r13);
+        player_tail_st(context, fifo + 8u, r14);
+        context->steps += 10u;
+        for (index = 0u; index < 6u; ++index) {
+            r14 = player_tail_ldis(
+                context, player + negated_terms[index].offset
+            );
+            player_tail_cmpi(context, 0u, r14);
+            context->steps += 2u;
+            if (r14 != 0u) {
+                r15 = player_tail_ld(context, UINT32_C(0x005001e4));
+                player_tail_st(
+                    context, r15 + UINT32_C(0x0090e000), 0u - r14
+                );
+                player_tail_stob(
+                    context, UINT32_C(0x005001e4), r15 + 4u
+                );
+                player_tail_st(context, fifo, negated_terms[index].command);
+                context->steps += 7u;
+            }
+        }
+        globals[0] = 8u;
+        r10 = UINT32_C(0x0050e180);
+        context->steps += 2u;
+        do {
+            r13 = player_tail_ld(context, r10);
+            r12 = 0u;
+            r11 = player_tail_ld(context, r10 + 8u);
+            player_tail_st(context, fifo, UINT32_C(0x14802929));
+            player_tail_st(context, fifo, r13);
+            player_tail_st(context, fifo, r12);
+            player_tail_st(context, fifo, r11);
+            r13 = player_tail_ld(context, fifo);
+            r12 = player_tail_ld(context, fifo);
+            r11 = player_tail_ld(context, fifo);
+            player_tail_st(context, r10, r13);
+            player_tail_st(context, r10 + 8u, r11);
+            r10 += 12u;
+            player_tail_cmpo(context, 1u, globals[0]);
+            --globals[0];
+            context->steps += 16u;
+        } while (context->status == VF2_OK &&
+                 context->compare == VF2_I960_COMPARE_LESS);
+        player_tail_st(context, fifo, UINT32_C(0x01000202));
+        context->steps += 2u;
+    }
+
+    /* 0x27564 */
+    r15 = player_tail_ld(context, player + UINT32_C(0xc30));
+    context->steps += 2u;
+    if ((r15 & (UINT32_C(1) << 10u)) != 0u) {
+        context->steps += 1u; /* bbs 10,r5 */
+        if ((r5 & (UINT32_C(1) << 10u)) != 0u) {
+            goto early;
+        }
+        context->steps += 1u; /* bbc 9,r5 */
+        if ((r5 & (UINT32_C(1) << 9u)) != 0u) {
+            const uint32_t first_word = player_tail_ld(context, player);
+            int use_saved_pair = 0;
+            context->steps += 2u; /* ld, bbs 6 */
+            if ((first_word & (UINT32_C(1) << 6u)) == 0u) {
+                context->steps += 1u; /* bbs 11 */
+                use_saved_pair = (r15 & (UINT32_C(1) << 11u)) != 0u;
+                if (!use_saved_pair) {
+                    context->steps += 1u; /* b */
+                }
+            } else {
+                context->steps += 1u; /* bbc 11 */
+                use_saved_pair = (r15 & (UINT32_C(1) << 11u)) == 0u;
+            }
+            if (use_saved_pair) {
+                r14 = player_tail_ld(context, UINT32_C(0x0050e1dc));
+                r13 = player_tail_ld(context, UINT32_C(0x0050e0ec));
+                context->steps += 2u;
+            } else {
+                r14 = player_tail_ld(context, UINT32_C(0x0050e1d0));
+                r13 = player_tail_ld(context, UINT32_C(0x0050e0e0));
+                player_tail_st(
+                    context, UINT32_C(0x0050e1cc), UINT32_C(0x3e0f5c29)
+                );
+                context->steps += 5u;
+            }
+            player_tail_st(context, fifo, UINT32_C(0x0a001414));
+            player_tail_st(context, fifo, r14);
+            player_tail_st(context, fifo, r13);
+            r11 = player_tail_ld(context, fifo);
+            r10 = 8u;
+            r12 = UINT32_C(0x0050e098);
+            context->steps += 7u;
+            do {
+                r14 = player_tail_ld(context, r12);
+                player_tail_st(context, fifo, UINT32_C(0x09801313));
+                player_tail_st(context, fifo, r14);
+                player_tail_st(context, fifo, r11);
+                r14 = player_tail_ld(context, fifo);
+                player_tail_st(context, r12, r14);
+                r12 += 12u;
+                player_tail_cmpo(context, 1u, r10);
+                --r10;
+                context->steps += 10u;
+            } while (context->status == VF2_OK &&
+                     context->compare == VF2_I960_COMPARE_LESS);
+        }
+    }
+
+    /* 0x2760c: shift 8 -> 3, 4 -> 2, otherwise 1. */
+    player_tail_cmpo(context, 8u, r8);
+    context->steps += 1u;
+    if (r8 == 8u) {
+        r8 = 3u;
+        context->steps += 2u;
+    } else {
+        player_tail_cmpo(context, 4u, r8);
+        context->steps += 1u;
+        if (r8 == 4u) {
+            r8 = 2u;
+            context->steps += 1u;
+        } else {
+            r8 = 1u;
+            context->steps += 2u;
+        }
+    }
+    player_tail_st(context, fifo, UINT32_C(0x00800101));
+    r4 = UINT32_C(0x0050e000);
+    r5 = player + UINT32_C(0xbe8);
+    r13 = UINT32_C(0x0050e0f0);
+    r12 = r6;
+    r11 = 12u;
+    globals[4] = player_tail_ld(context, player);
+    r10 = player_tail_ld(context, player + VF2_FIGHTER_OFF_01A4);
+    r9 = player_tail_ld(context, player + UINT32_C(0xc30));
+    globals[3] = 0u;
+    context->steps += 11u;
+    do {
+        int compute = 0;
+        context->steps += 1u; /* bbs 20,r10 */
+        if ((r10 & (UINT32_C(1) << 20u)) == 0u) {
+            context->steps += 1u; /* bbc 6,r9 */
+            compute = (r9 & (UINT32_C(1) << 6u)) == 0u;
+        }
+        if (!compute) {
+            player_tail_cmpo(context, 8u, r11);
+            context->steps += 1u; /* cmpobg 8,r11 */
+            compute = r11 < 8u;
+        }
+        if (compute) {
+            player_tail_st(context, fifo, UINT32_C(0x2a005454));
+            globals[0] = 0u - player_tail_ldis(context, r4);
+            globals[1] = 0u - player_tail_ldis(context, r4 + 4u);
+            globals[2] = 0u - player_tail_ldis(context, r4 + 8u);
+            player_tail_st(context, fifo, globals[0]);
+            player_tail_st(context, fifo + 4u, globals[1]);
+            player_tail_st(context, fifo + 8u, globals[2]);
+            globals[0] = player_tail_ldis(context, r13 + 8u);
+            globals[1] = player_tail_ldis(context, r13 + 4u);
+            globals[2] = player_tail_ldis(context, r13);
+            player_tail_st(context, fifo, globals[0]);
+            player_tail_st(context, fifo + 4u, globals[1]);
+            player_tail_st(context, fifo + 8u, globals[2]);
+            globals[0] = player_tail_ldis(context, r5 + 2u);
+            globals[1] = player_tail_ldis(context, r5);
+            globals[2] = player_tail_ldis(context, r5 + 4u);
+            player_tail_st(context, fifo, globals[0]);
+            player_tail_st(context, fifo + 4u, globals[1]);
+            player_tail_st(context, fifo + 8u, globals[2]);
+            globals[0] = player_tail_ldis(context, fifo);
+            globals[1] = player_tail_ldis(context, fifo);
+            globals[2] = player_tail_ldis(context, fifo);
+            globals[0] = (uint32_t)((int32_t)(0u - globals[0]) >> r8);
+            player_tail_stos(context, r12 + 4u, globals[0]);
+            globals[1] = (uint32_t)((int32_t)globals[1] >> r8);
+            player_tail_stos(context, r12, globals[1]);
+            globals[2] = (uint32_t)((int32_t)(0u - globals[2]) >> r8);
+            player_tail_stos(context, r12 + 8u, globals[2]);
+            context->steps += 28u;
+        } else {
+            player_tail_stos(context, r12, globals[3]);
+            player_tail_stos(context, r12 + 4u, globals[3]);
+            player_tail_stos(context, r12 + 8u, globals[3]);
+            context->steps += 4u;
+        }
+        r12 += 12u;
+        r13 += 12u;
+        r4 += 12u;
+        r5 += 6u;
+        player_tail_cmpo(context, 1u, r11);
+        --r11;
+        context->steps += 6u;
+    } while (context->status == VF2_OK &&
+             context->compare == VF2_I960_COMPARE_LESS);
+    r8 = UINT32_C(1) << r8;
+    player_tail_st(context, fifo, UINT32_C(0x0b801717));
+    player_tail_st(context, fifo, r8);
+    r8 = player_tail_ld(context, fifo);
+    r8 = hybrid_float_to_bits(
+        hybrid_float_from_bits(UINT32_C(0x3f800000)) /
+        hybrid_float_from_bits(r8)
+    );
+    r11 = 24u;
+    context->steps += 9u;
+    do {
+        r10 = player_tail_ld(context, r4);
+        r9 = player_tail_ld(context, r13);
+        r10 = hybrid_float_to_bits(
+            hybrid_float_from_bits(r9) - hybrid_float_from_bits(r10)
+        );
+        r10 = hybrid_float_to_bits(
+            hybrid_float_from_bits(r10) * hybrid_float_from_bits(r8)
+        );
+        player_tail_st(context, r12, r10);
+        r12 += 4u;
+        r13 += 4u;
+        r4 += 4u;
+        player_tail_cmpo(context, 1u, r11);
+        --r11;
+        context->steps += 10u;
+    } while (context->status == VF2_OK &&
+             context->compare == VF2_I960_COMPARE_LESS);
+    player_tail_st(context, fifo, UINT32_C(0x01000202));
+    context->steps += 3u; /* lda, st, ret */
+    return;
+
+early:
+    /* 0x271c4 */
+    player_tail_stob(context, player + UINT32_C(0xbe5), r3);
+    player_tail_stob(context, player + UINT32_C(0xbdd), 0u);
+    player_tail_stob(context, player + UINT32_C(0xbe4), 0u);
+    context->steps += 5u;
+}
+
+static vf2_status hybrid_execute_player_1a048_tail(
+    vf2_model2a *machine,
+    vf2_i960_cpu *cpu
+)
+{
+    player_tail_context context;
+    player_26ef0_result routine = {0u, 0u, 0u, 0u};
+    uint32_t globals[16];
+    uint32_t player = 0u;
+    uint32_t r3 = 0u;
+    uint32_t r4 = 0u;
+    uint32_t r7 = 0u;
+    uint32_t r8 = 0u;
+    uint32_t r11 = 0u;
+    uint32_t r14 = 0u;
+    uint32_t r15 = 0u;
+    uint32_t scratch = 0u;
+    vf2_status status = VF2_OK;
+
+    if (machine == NULL || cpu == NULL ||
+        cpu->ip != UINT32_C(0x0001a048) || cpu->local_frame_depth == 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    player = cpu->registers[VF2_I960_G0_REGISTER + 7u];
+    if (player == 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    memset(&context, 0, sizeof(context));
+    context.machine = machine;
+    context.cpu = cpu;
+    context.status = VF2_OK;
+    context.compare = cpu->compare_result;
+    memcpy(globals, &cpu->registers[VF2_I960_G0_REGISTER], sizeof(globals));
+    r7 = cpu->registers[7];
+    r11 = cpu->registers[11];
+
+    r15 = player_tail_ld(&context, UINT32_C(0x00500068));
+    context.steps += 2u;
+    if (context.status == VF2_OK &&
+        (r15 & (UINT32_C(1) << 20u)) != 0u) {
+        return VF2_ERROR_UNSUPPORTED; /* 0x1a138 helper */
+    }
+    r8 = player_tail_ld(&context, player + VF2_FIGHTER_OFF_01A4);
+    r15 = player_tail_ld(&context, UINT32_C(0x00508000));
+    context.steps += 3u;
+    if ((r15 & (UINT32_C(1) << 16u)) == 0u) {
+        r14 = player_tail_ldob(&context, player + UINT32_C(0x1b1));
+        player_tail_cmpo(&context, 8u, r14);
+        context.steps += 2u;
+        if (r14 == 8u) {
+            context.steps += 1u;
+            if ((r7 & (UINT32_C(1) << 9u)) != 0u) {
+                context.steps += 1u;
+                if ((r8 & (UINT32_C(1) << 9u)) == 0u) {
+                    r7 |= UINT32_C(1) << 5u;
+                    context.steps += 1u;
+                }
+            }
+        }
+    }
+    context.steps += 1u; /* bbc 15,r11 */
+    if ((r11 & (UINT32_C(1) << 15u)) != 0u) {
+        r4 = player_tail_ld(&context, player + UINT32_C(0x804));
+        context.steps += 2u;
+        if ((r4 & (UINT32_C(1) << 21u)) != 0u) {
+            r3 = r4 | (UINT32_C(1) << 21u);
+            player_tail_st(&context, player + UINT32_C(0x804), r3);
+            r15 = player_tail_ld(&context, player);
+            context.steps += 4u;
+            if ((r15 & (UINT32_C(1) << 6u)) == 0u) {
+                r8 |= UINT32_C(1) << 21u;
+                context.steps += 1u;
+            }
+        }
+    }
+    context.steps += 1u; /* bbc 8,r8 */
+    if ((r8 & (UINT32_C(1) << 8u)) != 0u) {
+        const uint32_t counter =
+            player_tail_ldos(&context, player + UINT32_C(0x6b2));
+        player_tail_stos(&context, player + UINT32_C(0x6b2), counter + 1u);
+        context.steps += 3u;
+    }
+    context.steps += 1u; /* bbc 23,r8 */
+    if ((r8 & (UINT32_C(1) << 23u)) != 0u) {
+        player_tail_stos(
+            &context, player + UINT32_C(0x26),
+            player_tail_ldis(&context, player + UINT32_C(0x616))
+        );
+        context.steps += 2u;
+    }
+    context.steps += 1u; /* bbc 5,r7 */
+    if ((r7 & (UINT32_C(1) << 5u)) != 0u) {
+        r8 |= UINT32_C(1) << 7u;
+        context.steps += 1u;
+    }
+    player_tail_st(&context, player + VF2_FIGHTER_OFF_01A4, r8);
+    context.steps += 2u; /* st, call 0x26ef0 */
+    scratch = player_tail_ld(&context, player + UINT32_C(0xbd8));
+    if (context.status != VF2_OK) {
+        return context.status;
+    }
+    ++context.calls;
+    status = player_execute_26ef0(
+        machine, cpu, player, scratch, globals[2], globals[5], &routine
+    );
+    if (status != VF2_OK) {
+        return status;
+    }
+    context.steps += routine.steps;
+    globals[2] = routine.g2;
+    globals[5] = routine.g5;
+    globals[6] = routine.g6;
+
+    context.steps += 1u; /* call 0x27130 */
+    ++context.calls;
+    player_tail_27130(&context, player, globals);
+    if (context.status != VF2_OK) {
+        return context.status;
+    }
+
+    r15 = player_tail_ld(&context, player);
+    context.steps += 2u;
+    if ((r15 & (UINT32_C(1) << 4u)) != 0u) {
+        player_tail_stos(&context, player + UINT32_C(0x1224), 0u);
+        context.steps += 2u;
+    } else {
+        context.steps += 1u; /* bbc 8,r8 */
+        if ((r8 & (UINT32_C(1) << 8u)) != 0u) {
+            r3 = player_tail_ldos(&context, player + UINT32_C(0x1222));
+            player_tail_stos(&context, player + UINT32_C(0x1222), 0u);
+            player_tail_cmpo(&context, 0u, r3);
+            context.steps += 4u;
+            if (r3 == 0u) {
+                player_tail_stos(&context, player + UINT32_C(0x1224), 0u);
+                context.steps += 2u;
+            } else {
+                player_tail_stos(&context, player + UINT32_C(0x1224), r3);
+                player_tail_st(
+                    &context, player + UINT32_C(0x1228),
+                    player_tail_ld(&context, player + UINT32_C(0x122c))
+                );
+                context.steps += 4u;
+            }
+        }
+    }
+    context.steps += 2u; /* b 0x1a134, ret */
+    if (context.status != VF2_OK) {
+        return context.status;
+    }
+
+    memcpy(&cpu->registers[VF2_I960_G0_REGISTER], globals, sizeof(globals));
+    hybrid_set_compare_result(cpu, context.compare);
+    if (cpu->local_frame_depth + 2u > cpu->maximum_local_frame_depth) {
+        cpu->maximum_local_frame_depth = cpu->local_frame_depth + 2u;
+    }
+    status = vf2_i960_cpu_return_procedure(cpu, machine);
+    if (status != VF2_OK) {
+        return status;
+    }
+    cpu->executed_instructions += context.steps;
+    cpu->procedure_calls += context.calls;
+    cpu->procedure_returns += context.calls;
+    return VF2_OK;
+}
+
 static vf2_status hybrid_execute_player_19ef8(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu
@@ -2078,9 +2876,6 @@ static vf2_status hybrid_execute_player_19ef8(
         ? cpu->registers[VF2_I960_G0_REGISTER + 7u] : 0u;
     const uint32_t selector = cpu != NULL
         ? cpu->registers[VF2_I960_G0_REGISTER] : 0u;
-    const int selector1_continuation =
-        cpu != NULL && cpu->ip == UINT32_C(0x0001a048) &&
-        selector == UINT32_C(1);
     uint32_t player_flags = 0u;
     uint32_t player_state_flags = 0u;
     uint32_t initial_state_flags = 0u;
@@ -2109,6 +2904,13 @@ static vf2_status hybrid_execute_player_19ef8(
     int general_26ef0_used = 0;
     vf2_status status = VF2_OK;
 
+    /* Resumed after the 0x1a1e4 selector setup (the selector-1 park):
+     * the rest of the corridor is the general 0x1a048 tail. */
+    if (machine != NULL && cpu != NULL &&
+        cpu->ip == UINT32_C(0x0001a048)) {
+        return hybrid_execute_player_1a048_tail(machine, cpu);
+    }
+
     /* v0389: the primary live ROM selector at this corridor is 0x505
      * (loaded by `ldos (g6), g0` at 0x14280; bit 14 clear). The measured
      * 0x284 sibling is admitted separately below; a forced 0x4505 value
@@ -2119,81 +2921,22 @@ static vf2_status hybrid_execute_player_19ef8(
          * setup plan is checked below and 0x26ef0 runs generally. */
         const int selector_ok =
             selector == UINT32_C(0x00000505) ||
-            selector == UINT32_C(0x00000284) || selector1_continuation ||
+            selector == UINT32_C(0x00000284) ||
             (selector > UINT32_C(1) &&
              selector < UINT32_C(0x2000) &&
              cpu->ip == UINT32_C(0x00014288));
         if (machine == NULL || cpu == NULL ||
-            ((!selector1_continuation &&
-              cpu->ip != UINT32_C(0x00014288)) ||
-             (selector1_continuation &&
-              cpu->ip != UINT32_C(0x0001a048))) ||
+            cpu->ip != UINT32_C(0x00014288) ||
             (cpu->local_frame_depth == 0u &&
              !((selector == UINT32_C(0x00000505) ||
                 selector == UINT32_C(0x00000284)) &&
                player == UINT32_C(0x00510980))) ||
-            (selector == UINT32_C(1) && !selector1_continuation) ||
+            selector == UINT32_C(1) ||
             player == 0u || !selector_ok) {
             return VF2_ERROR_UNSUPPORTED;
         }
     }
 
-    if (selector1_continuation) {
-        status = vf2_model2a_read_u32(machine, player, &player_flags);
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine, player + VF2_FIGHTER_OFF_01A4, &player_state_flags
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine, UINT32_C(0x00500068), &runtime_flags
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine, UINT32_C(0x00508000), &board_flags
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine, UINT32_C(0x0050016c), &source_value
-            );
-        }
-        if (status == VF2_OK) {
-            status = hybrid_read_u8(
-                machine, source_value + UINT32_C(0x00003351), &branch_byte
-            );
-        }
-        if (status == VF2_OK) {
-            status = hybrid_read_u8(
-                machine, player + UINT32_C(0x1b1), &player_type
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine,
-                UINT32_C(0x0200d34c) + selector * UINT32_C(4),
-                &data_pointer
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine,
-                UINT32_C(0x02120004) + selector * UINT32_C(4),
-                &table_pointer
-            );
-        }
-        if (status != VF2_OK || data_pointer != UINT32_C(0x02014d6d) ||
-            table_pointer != UINT32_C(0x02c00000) || branch_byte != 0u ||
-            player_type != 0u || (runtime_flags & (UINT32_C(1) << 20u)) != 0u ||
-            (board_flags & (UINT32_C(1) << 16u)) != 0u ||
-            player_state_flags != UINT32_C(0x00000163)) {
-            return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
-        }
-        initial_state_flags = player_state_flags;
-        goto player_19ef8_common_26ef0;
-    }
 
     /* Read all branch selectors before mutating the state. */
     status = vf2_model2a_read_u32(machine, player, &player_flags);
@@ -2475,7 +3218,6 @@ static vf2_status hybrid_execute_player_19ef8(
         }
     }
 
-player_19ef8_common_26ef0:
     /* 0x26ef0: expand the 20 x 3 selector stream into the scratch RAM.
      * ROM 0x26ef0 loads the 0x1a8-masked selector (`ldos +0x1a8`) for
      * the 0x2120004 table index and the +0xbd8 scratch base
@@ -2504,9 +3246,8 @@ player_19ef8_common_26ef0:
         }
     }
     /* General path: the faithful 0x26ef0 translation above.  The 0x284
-     * and selector-1 shapes keep their measured replay below. */
-    if (status == VF2_OK && selector != UINT32_C(0x00000284) &&
-        !selector1_continuation) {
+     * shape keeps its measured replay below. */
+    if (status == VF2_OK && selector != UINT32_C(0x00000284)) {
         status = player_execute_26ef0(
             machine, cpu, player, scratch_base,
             cpu->registers[VF2_I960_G0_REGISTER + 2u],
@@ -2638,11 +3379,8 @@ player_19ef8_common_26ef0:
         }
         {
             const int selector_284 = selector == UINT32_C(0x00000284);
-            const int selector_1 = selector == UINT32_C(1);
-            const uint32_t expected_long = selector_284 ? 33u
-                : (selector_1 ? 35u : 5u);
-            const uint32_t expected_mid = selector_284 ? 24u
-                : (selector_1 ? 22u : 52u);
+            const uint32_t expected_long = selector_284 ? 33u : 5u;
+            const uint32_t expected_mid = selector_284 ? 24u : 52u;
             if (status == VF2_OK &&
                 (census_long != expected_long ||
                  census_mid != expected_mid || census_mark != 3u)) {
@@ -2664,18 +3402,8 @@ player_19ef8_common_26ef0:
                 0x06u, 0x08u, 0x06u, 0x07u, 0x08u, 0x07u, 0x05u,
                 0x06u, 0x06u, 0x05u, 0x07u, 0x09u
             };
-            static const uint8_t selector_1_long_bytes[] = {
-                0x06u, 0x06u, 0x06u, 0x06u, 0x06u, 0x06u,
-                0x04u, 0x04u, 0x07u, 0x06u, 0x05u, 0x06u,
-                0x06u, 0x06u, 0x03u, 0x05u, 0x05u, 0x04u,
-                0x06u, 0x05u, 0x05u, 0x06u, 0x03u, 0x07u,
-                0x05u, 0x06u, 0x05u, 0x05u, 0x04u, 0x05u,
-                0x06u, 0x05u, 0x03u, 0x05u, 0x04u
-            };
             const int selector_284 = selector == UINT32_C(0x00000284);
-            const int selector_1 = selector == UINT32_C(1);
-            const uint32_t expected_long = selector_284 ? 33u
-                : (selector_1 ? 35u : 5u);
+            const uint32_t expected_long = selector_284 ? 33u : 5u;
             /* ROM 0x26fe4 `subo 12,r3 -> r4`: the float arm fires on
              * census-outer 17 (the three 0x01 markers sit at expansion
              * [51..53], i.e. census-outer 17), so r4 = 17 - 12 = 5;
@@ -2719,9 +3447,7 @@ player_19ef8_common_26ef0:
                 if (status == VF2_OK &&
                     ((selector_284 &&
                       long_byte != selector_284_long_bytes[long_index]) ||
-                     (selector_1 &&
-                      long_byte != selector_1_long_bytes[long_index]) ||
-                     (!selector_284 && !selector_1 &&
+                     (!selector_284 &&
                       long_byte != UINT8_C(5)))) {
                     status = VF2_ERROR_UNSUPPORTED;
                 }
@@ -2729,8 +3455,7 @@ player_19ef8_common_26ef0:
             if (status == VF2_OK) {
                 float_cursor = selector_284
                     ? table_pointer + UINT32_C(0xbcc)
-                    : (selector_1 ? table_pointer + UINT32_C(0xa68)
-                                  : UINT32_C(0x0217d2ac));
+                    : UINT32_C(0x0217d2ac);
             }
             /* Live scratch r7 points at the float table window
              * (0x217d128 region is the table base; r7 itself is the
@@ -2824,124 +3549,22 @@ player_19ef8_after_26ef0:
      * above is that occurrence count, so only the measured advances are
      * admitted; anything else stays fail-closed. */
     if (status == VF2_OK && !general_26ef0_used &&
-        scratch_count != (selector == UINT32_C(0x00000284) ? 33u
-                          : (selector == UINT32_C(1) ? 35u : 5u))) {
+        scratch_count != (selector == UINT32_C(0x00000284) ? 33u : 5u)) {
         status = VF2_ERROR_UNSUPPORTED;
     }
     if (status != VF2_OK) {
         return status;
     }
-    if (selector1_continuation) {
-        status = hybrid_execute_selector1_nested_27250(
-            machine, cpu, scratch_base
-        );
-        if (status != VF2_OK) {
-            return status;
-        }
-        {
-            uint32_t repeated_value = 0u;
-            status = vf2_model2a_read_u32(
-                machine, UINT32_C(0x0050e098), &repeated_value
-            );
-            for (index = 0u; status == VF2_OK && index < 8u; ++index) {
-                const uint32_t destination = UINT32_C(0x0050e090) +
-                                             (uint32_t)index * UINT32_C(12);
-                status = vf2_model2a_write_u32(machine, destination, 0u);
-                if (status == VF2_OK) {
-                    status = vf2_model2a_write_u32(
-                        machine, destination + UINT32_C(8), repeated_value
-                    );
-                }
-            }
-            if (status != VF2_OK) {
-                return status;
-            }
-        }
-        {
-            static const uint32_t selector1_tail_pattern[] = {
-                UINT32_C(0xffc00000), UINT32_C(0xff800000), UINT32_C(0x7f800000)
-            };
-            /* The 24 measured 0x27744 stores are this three-word result
-             * family; only word 16 differs in the controlled live case. */
-            for (index = 0u; index < 24u; ++index) {
-                uint32_t value = selector1_tail_pattern[index % 3u];
-                if (index == 16u) {
-                    value = UINT32_C(0xffc00000);
-                }
-                status = vf2_model2a_write_u32(
-                    machine, scratch_base + UINT32_C(0x90) +
-                        (uint32_t)index * UINT32_C(4),
-                    value
-                );
-                if (status != VF2_OK) {
-                    return status;
-                }
-            }
-        }
-        status = hybrid_write_u8(machine, player + UINT32_C(0xbdd), 3u);
-        if (status == VF2_OK) {
-            status = hybrid_write_u16(machine, player + UINT32_C(0x6b2), 1u);
-        }
-        if (status == VF2_OK) {
-            status = hybrid_write_u16(machine, player + UINT32_C(0xbde), 8u);
-        }
-        if (status == VF2_OK) {
-            status = hybrid_write_u16(machine, player + UINT32_C(0xbe0), 0x21u);
-        }
-        if (status != VF2_OK) {
-            return status;
-        }
-        /* The measured Model 2A FIFO boundary leaves the final command and
-         * two empty slots in the serialized port window.  Use the normal
-         * Model 2A access path so a configured TGP callback remains the
-         * owner of this hardware boundary. */
-        status = vf2_model2a_write_u32(
-            machine, VF2_COPRO_PORT_BASE + UINT32_C(0x4000),
-            UINT32_C(0x01000202)
-        );
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(
-                machine, VF2_COPRO_PORT_BASE + UINT32_C(0x4004), 0u
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(
-                machine, VF2_COPRO_PORT_BASE + UINT32_C(0x4008), 0u
-            );
-        }
-        if (status != VF2_OK) {
-            return status;
-        }
-    }
     cpu->registers[VF2_I960_G0_REGISTER + 2u] =
         selector == UINT32_C(0x00000284)
             ? table_pointer + UINT32_C(0x37)
-            : (selector == UINT32_C(1) ? table_pointer + UINT32_C(57)
-                                       : table_pointer + UINT32_C(27));
+            : table_pointer + UINT32_C(27);
     cpu->registers[VF2_I960_G0_REGISTER + 5u] = scratch_base + 0x7c8u;
     cpu->registers[VF2_I960_G0_REGISTER + 6u] = scratch_base;
     if (general_26ef0_used) {
         cpu->registers[VF2_I960_G0_REGISTER + 2u] = general_26ef0.g2;
         cpu->registers[VF2_I960_G0_REGISTER + 5u] = general_26ef0.g5;
         cpu->registers[VF2_I960_G0_REGISTER + 6u] = general_26ef0.g6;
-    }
-    if (selector1_continuation) {
-        cpu->registers[2] = UINT32_C(0x0001428c);
-        status = vf2_i960_cpu_return_procedure(cpu, machine);
-        if (status != VF2_OK) {
-            return status;
-        }
-        cpu->ip = UINT32_C(0x000144b8);
-        cpu->registers[VF2_I960_G0_REGISTER] = 0u;
-        cpu->registers[VF2_I960_G0_REGISTER + 2u] = 0u;
-        cpu->registers[VF2_I960_G0_REGISTER + 3u] = 0u;
-        cpu->registers[VF2_I960_G0_REGISTER + 4u] = UINT32_C(0x04200800);
-        cpu->registers[VF2_I960_G0_REGISTER + 5u] = UINT32_C(0x0050e000);
-        hybrid_set_compare_result(cpu, VF2_I960_COMPARE_EQUAL);
-        cpu->executed_instructions += UINT64_C(3932);
-        cpu->procedure_calls += UINT64_C(3);
-        cpu->procedure_returns += UINT64_C(3);
-        return VF2_OK;
     }
     cpu->registers[2] = UINT32_C(0x0001428c);
     cpu->ip = UINT32_C(0x0001428c);

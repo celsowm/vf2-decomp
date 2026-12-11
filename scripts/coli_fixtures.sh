@@ -31,7 +31,14 @@ cd out
 "$BUILD/vf2probe" --rom-dir "$ROMS" --snapshot coli-parked-221e8.vf2snap \
     --until 0x00022210 --max-steps 200000 \
     --output-snapshot coli-midbody-22210.vf2snap | tail -n 1
+# fa_coli 0x225cc long-body entry (the vf2_coli_225cc live test): the
+# midbody park with +0x1a4 bit 8 and the 0x5111a0 byte set, 130 steps on.
+"$BUILD/vf2probe" --rom-dir "$ROMS" --snapshot coli-midbody-22210.vf2snap \
+    --set-ip 0x22210 --set-reg g7=0x510980 --set-reg g8=0x512980 \
+    --set-reg g13=0x514940 --set-u32 0x510b24=0x100 --set-u8 0x5111a0=0x01 \
+    --set-u32 0x5149cc=0xffff --until 0x225cc --max-steps 200000 \
+    --output-snapshot coli-225cc-entry.vf2snap | tail -n 1
 cd ..
 # The tests open out/... relative to the build directory.
 [ -e "$BUILD/out" ] || ln -s "$(pwd)/out" "$BUILD/out"
-echo "fixtures in out/: coli-parked-221e8.vf2snap coli-midbody-22210.vf2snap"
+echo "fixtures in out/: coli-parked-221e8.vf2snap coli-midbody-22210.vf2snap coli-225cc-entry.vf2snap"
