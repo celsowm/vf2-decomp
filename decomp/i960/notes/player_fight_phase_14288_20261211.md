@@ -39,13 +39,30 @@ Differences from the measured attract-mode parks:
   at the `0x4b838` return `0x142c4`, and leaves at `0x14310` with
   `r14=0x530005` byte (0) and `r15=7`.
 
-The `g1 == 1` sibling of the phase 6/7 path diverges inside `0x4b838`
-(27 reference steps and an extra work-RAM byte write at `0x515cc4`) and is
-refused before any write.
+## 0x142c0 body, now computed instead of pinned
+
+The body used to add a fixed 56 (55 with `g1 == 1`) steps and refuse game
+bytes 6 and 7. Disassembly of `0x4b838` and `0x4b5d0` gives the real count:
+
+- `call 0x4b838`: 1, then 15 instructions with its ret on slot 0, 14 on slot
+  1 (no branch to the shared tail), +2 when `g0` differs from the slot's live
+  selector and byte `+0x44` of the slot's task record is cleared. Slot 1 reads
+  its task record at `0x500840` and its selector at `0x5501a8`; the old code
+  used the slot-0 addresses for both slots, which is why the `g1 == 1` case
+  wrote the wrong byte (`0x515cc4`).
+- game byte 6: 3 instructions to `0x142e8`; 7: 5; anything else: 5 plus
+  `call 0x4b5d0` (1 + 11 + 15 for a live table entry or 2 for a null one + 1,
+  two calls).
+- tail `0x142e8..0x142fc`: 5, leaving at `0x14310` when byte `0x530005` is 0.
+
+This reproduces 56/55 on the attract parks, 26 on the fight park, 27 on the
+fight park with `g1 = 1`, and 54 on the next fight frame (game byte not 6/7,
+selector already equal), each with full live-state equality.
 
 ## Pin
 
 `vf2_player_fight_14288_live_differential` (ROM-backed) runs the reference
 and the native corridor, head and body from the park and requires the
 counts above plus full live-state equality at `0x1428c`, `0x142c0` and
-`0x14310`.
+`0x14310`. Given a second argument (another `0x14288` park), the test
+compares native counts with the reference instead of the pinned values.

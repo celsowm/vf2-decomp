@@ -3413,6 +3413,8 @@ static vf2_status hybrid_execute_player_142c0(
     uint32_t table_pointer = 0u;
     uint32_t table_last_value = 0u;
     uint32_t player_flags = 0u;
+    uint64_t steps = 0u;
+    uint64_t calls = 0u;
     uint8_t phase = 0u;
     uint8_t frame_phase = 0u;
     uint16_t frame_selector = 0u;
@@ -3423,17 +3425,15 @@ static vf2_status hybrid_execute_player_142c0(
         player == 0u || g1 > 1u) {
         return VF2_ERROR_UNSUPPORTED;
     }
-    /* Refuse the unmeasured fight-phase g1 == 1 shape before any write. */
-    status = hybrid_read_u8(machine, UINT32_C(0x0050002b), &phase);
-    if (status != VF2_OK || ((phase == 6u || phase == 7u) && g1 != 0u)) {
-        return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
-    }
+
+    /* 0x142c0: call 0x4b838 (g0, g1, g2). The helper raises the
+     * 0x550000 command, fills slot g1 of the 0x5502c0 family with
+     * (3, g0, g1, g2) and clears byte +0x44 of the slot's task record
+     * (0x50083c or 0x500840) when g0 differs from the slot's live
+     * selector (0x550188 or 0x5501a8). 15 instructions with its ret on
+     * slot 0, 14 on slot 1 (no branch to the shared tail), +2 for the
+     * clear. */
     status = vf2_model2a_write_u32(machine, UINT32_C(0x00550000), 1u);
-    if (status == VF2_OK) {
-        status = vf2_model2a_read_u32(
-            machine, UINT32_C(0x0050083c), &task_record
-        );
-    }
     if (status == VF2_OK) {
         const uint32_t command = UINT32_C(0x005502c0) + g1 * UINT32_C(0x10);
         status = vf2_model2a_write_u32(machine, command, 3u);
@@ -3448,57 +3448,64 @@ static vf2_status hybrid_execute_player_142c0(
         }
     }
     if (status == VF2_OK) {
-        status = hybrid_read_u16(
-            machine, UINT32_C(0x00550188), &frame_selector
+        status = vf2_model2a_read_u32(
+            machine,
+            g1 == 0u ? UINT32_C(0x0050083c) : UINT32_C(0x00500840),
+            &task_record
         );
     }
+    if (status == VF2_OK) {
+        status = hybrid_read_u16(
+            machine,
+            g1 == 0u ? UINT32_C(0x00550188) : UINT32_C(0x005501a8),
+            &frame_selector
+        );
+    }
+    steps = UINT64_C(1) + (g1 == 0u ? UINT64_C(15) : UINT64_C(14));
+    calls = 1u;
     if (status == VF2_OK && g0 != (uint32_t)frame_selector) {
         cleared = 0u;
         status = vf2_model2a_write(
             machine, task_record + UINT32_C(0x44), &cleared, sizeof(cleared)
         );
+        steps += 2u;
     }
+
+    /* 0x142c4: game byte 0x0050002b 6 or 7 branches to 0x142e8 (3 or 5
+     * instructions); any other value falls into call 0x4b5d0, whose
+     * table lookup is 11 + (15 for a live entry, 2 for a null one) + 1
+     * instructions with two calls. */
     if (status == VF2_OK) {
         status = hybrid_read_u8(machine, UINT32_C(0x0050002b), &phase);
     }
     if (status != VF2_OK) {
         return status;
     }
-    if (phase == 6u || phase == 7u) {
-        /* Fight-phase skip: 0x142d4/0x142e0 branch past the 0x4b5d0 call
-         * to 0x142e8, set F0 bit 21 and leave at 0x14310 when 0x530005 is
-         * clear. Measured on the ROM-built fight park (phase 7, g1 == 0):
-         * 26 steps / +1 call / +1 ret, r2 still holding the 0x4b838
-         * return address. The g1 == 1 sibling of this path diverges in
-         * 0x4b838 and stays fail-closed. */
-        status = vf2_model2a_read_u32(machine, player, &player_flags);
-        if (status == VF2_OK) {
-            player_flags |= UINT32_C(1) << 21u;
-            status = vf2_model2a_write_u32(machine, player, player_flags);
+    if (phase == 6u) {
+        steps += 3u;
+    } else {
+        steps += 5u;
+    }
+    if (phase != 6u && phase != 7u) {
+        status = hybrid_execute_player_4b5d0(
+            machine, player, &table_pointer, &table_last_value
+        );
+        if (status != VF2_OK) {
+            return status;
         }
-        if (status == VF2_OK) {
-            status = hybrid_read_u8(
-                machine, UINT32_C(0x00530005), &frame_phase
-            );
-        }
-        if (status != VF2_OK || frame_phase != 0u) {
-            return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
-        }
+        steps += UINT64_C(1) + UINT64_C(11) +
+            (table_pointer != 0u ? UINT64_C(15) : UINT64_C(2)) + UINT64_C(1);
+        calls += 2u;
+        cpu->registers[VF2_I960_G0_REGISTER] = table_pointer;
+        cpu->registers[2] = UINT32_C(0x000142e8);
+    } else {
         cpu->registers[2] = UINT32_C(0x000142c4);
-        cpu->registers[14u] = frame_phase;
-        cpu->registers[15u] = phase;
-        cpu->ip = UINT32_C(0x00014310);
-        cpu->executed_instructions += UINT64_C(26);
-        cpu->procedure_calls += UINT64_C(1);
-        cpu->procedure_returns += UINT64_C(1);
-        return VF2_OK;
     }
-    status = hybrid_execute_player_4b5d0(
-        machine, player, &table_pointer, &table_last_value
-    );
-    if (status == VF2_OK) {
-        status = vf2_model2a_read_u32(machine, player, &player_flags);
-    }
+
+    /* 0x142e8: set F0 bit 21; 0x142f4 leaves at 0x14310 when byte
+     * 0x00530005 is clear (5 instructions). The non-zero frame phase
+     * branches to 0x13f08 and stays fail-closed. */
+    status = vf2_model2a_read_u32(machine, player, &player_flags);
     if (status == VF2_OK) {
         player_flags |= UINT32_C(1) << 21u;
         status = vf2_model2a_write_u32(machine, player, player_flags);
@@ -3509,14 +3516,13 @@ static vf2_status hybrid_execute_player_142c0(
     if (status != VF2_OK || frame_phase != 0u) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
     }
-    cpu->registers[VF2_I960_G0_REGISTER] = table_pointer;
-    cpu->registers[2] = UINT32_C(0x000142e8);
+    steps += 5u;
     cpu->registers[14u] = frame_phase;
     cpu->registers[15u] = phase;
     cpu->ip = UINT32_C(0x00014310);
-    cpu->executed_instructions += g1 == 1u ? UINT64_C(55) : UINT64_C(56);
-    cpu->procedure_calls += UINT64_C(3);
-    cpu->procedure_returns += UINT64_C(3);
+    cpu->executed_instructions += steps;
+    cpu->procedure_calls += calls;
+    cpu->procedure_returns += calls;
     return VF2_OK;
 }
 
