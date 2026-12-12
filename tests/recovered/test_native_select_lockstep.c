@@ -34,12 +34,12 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)19201u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20771349)
-#define NEXT_TASK UINT32_C(0x0001645c)
-/* Where the game-info bridge stops inside the next task: the fighter
- * helper 0x17b68 on a path it does not cover yet. */
-#define NEXT_TASK_REFUSAL UINT32_C(0x00017b68)
+#define EXPECTED_TIMER_BLOCKS ((size_t)19203u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20772232)
+/* The camera task's body, refused while the camera runs the round-start
+ * sweep (mode 15), which has no translation yet. */
+#define NEXT_TASK UINT32_C(0x0001d458)
+#define NEXT_TASK_REFUSAL UINT32_C(0x0001d458)
 
 static int failures = 0;
 
@@ -178,9 +178,10 @@ int main(int argc, char **argv)
      * body: the body spheres, the bounds test, the coprocessor's contact
      * query and the push between the fighters. The sampling task
      * (0x51e7c, fight_frame_sampling.c) records both sides' moves for
-     * the CPU opponent. The run ends at the next frame's game-info task
-     * (0x1645c), whose bridge refuses inside the fighter helper 0x17b68
-     * on a path it does not cover yet. */
+     * the CPU opponent. The next frame's game-info task (0x1645c,
+     * fight_frame_info.c) fills in each fighter's view of itself and of
+     * its opponent. The run ends at the camera task (0x1d458), which
+     * refuses while the camera runs the round-start sweep (mode 15). */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,

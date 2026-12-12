@@ -1933,7 +1933,10 @@ static void test_second_game_info_task_run(void) {
     CHECK(report.task_bodies_executed == 1u);
     CHECK(report.last_step_kind == VF2_NATIVE_RUNTIME_STEP_TASK);
     CHECK(report.last_task_kind == VF2_HYBRID_TASK_GAME_INFO);
-    CHECK(report.recovered_instruction_count == UINT64_C(19));
+    /* Neither fighter is active and bit 5 of 0x508000 is set: the four
+     * loads, the three bit tests and the ret, as the reference stepper
+     * retires them on the real ROM. */
+    CHECK(report.recovered_instruction_count == UINT64_C(13));
     CHECK(report.recovered_procedure_calls == UINT64_C(0));
     CHECK(report.recovered_procedure_returns == UINT64_C(1));
     CHECK(state.blocks_executed == 1u);
@@ -2027,7 +2030,10 @@ static void test_game_info_bit31_native_dispatch(void) {
     CHECK(report.reached_stop == 1);
     CHECK(report.last_step_kind == VF2_NATIVE_RUNTIME_STEP_TASK);
     CHECK(report.last_task_kind == VF2_HYBRID_TASK_GAME_INFO);
-    CHECK(report.recovered_instruction_count == UINT64_C(678));
+    /* The translated task (fight_frame_info.c) runs the real routines, not
+     * the fixture's stubs; the count is the reference stepper's on the real
+     * ROM with the same RAM. */
+    CHECK(report.recovered_instruction_count == UINT64_C(679));
     CHECK(report.recovered_procedure_calls == UINT64_C(12));
     CHECK(report.recovered_procedure_returns == UINT64_C(13));
     CHECK(cpu.ip == UINT32_C(0x00010dcc));
@@ -2042,12 +2048,15 @@ static void test_game_info_positive_admission_controls(void) {
         uint32_t flags0;
         uint32_t flags1;
         uint32_t threshold;
+        uint64_t instructions;
     } cases[] = {
-        {UINT32_C(0x00000014), UINT32_C(0x00000000), UINT32_C(4)},
-        {UINT32_C(0x00000018), UINT32_C(0x00000000), UINT32_C(0)},
-        {UINT32_C(0x0000001c), UINT32_C(0x00000000), UINT32_C(3)},
-        {UINT32_C(0x0000000e), UINT32_C(0x00000000), UINT32_C(9)},
-        {UINT32_C(0x00000004), UINT32_C(0x00000010), UINT32_C(0)}
+        /* Combinations the old bridge refused; the translated task runs
+         * them, with the reference stepper's counts on the real ROM. */
+        {UINT32_C(0x00000014), UINT32_C(0x00000000), UINT32_C(4), UINT64_C(609)},
+        {UINT32_C(0x00000018), UINT32_C(0x00000000), UINT32_C(0), UINT64_C(609)},
+        {UINT32_C(0x0000001c), UINT32_C(0x00000000), UINT32_C(3), UINT64_C(609)},
+        {UINT32_C(0x0000000e), UINT32_C(0x00000000), UINT32_C(9), UINT64_C(622)},
+        {UINT32_C(0x00000004), UINT32_C(0x00000010), UINT32_C(0), UINT64_C(609)}
     };
     const uint32_t fighter0 = UINT32_C(0x00502000);
     const uint32_t fighter1 = UINT32_C(0x00503000);
@@ -2067,6 +2076,8 @@ static void test_game_info_positive_admission_controls(void) {
             free(rom);
             continue;
         }
+        /* The real ROM's distance constant at 0x1b7ec (3.0). */
+        write_u32_bytes(rom, UINT32_C(0x0001b7ec), UINT32_C(0x40400000));
         CHECK(vf2_model2a_attach_main_rom(&machine, rom, VF2_MAIN_ROM_SIZE) ==
               VF2_OK);
         CHECK(vf2_model2a_write_u32(&machine, UINT32_C(0x00500804), fighter0) ==
@@ -2105,7 +2116,9 @@ static void test_game_info_positive_admission_controls(void) {
         memset(&report, 0, sizeof(report));
         CHECK(vf2_native_runtime_run_until(
                   &machine, &cpu, &state, UINT32_C(0x00010dcc), 1u,
-                  &report) == VF2_ERROR_UNSUPPORTED);
+                  &report) == VF2_OK);
+        CHECK(report.recovered_instruction_count == cases[index].instructions);
+        CHECK(cpu.ip == UINT32_C(0x00010dcc));
         vf2_model2a_shutdown(&machine);
         free(rom);
     }

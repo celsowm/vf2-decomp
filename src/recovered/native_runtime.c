@@ -5815,6 +5815,36 @@ execute_coli_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
     return VF2_OK;
 }
 
+static int game_info_task_supported(vf2_model2a *machine, vf2_i960_cpu *cpu) {
+    fr_ctx check;
+
+    check.m = machine;
+    check.cpu = cpu;
+    check.status = VF2_OK;
+    return fr_game_info_task_supported(&check);
+}
+
+/* get_game_info 0x1645c: each fighter's view of itself and its opponent. */
+static vf2_status
+execute_game_info_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
+                       vf2_native_runtime_step_report *report) {
+    const uint64_t start_instructions = cpu->executed_instructions;
+    const uint64_t start_calls = cpu->procedure_calls;
+    const uint64_t start_returns = cpu->procedure_returns;
+    vf2_status status = fr_game_info_task_run(machine, cpu);
+
+    if (status != VF2_OK) {
+        return status;
+    }
+    report->kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+    report->task_kind = VF2_HYBRID_TASK_GAME_INFO;
+    report->exit_address = cpu->ip;
+    report->recovered_instruction_count = cpu->executed_instructions - start_instructions;
+    report->recovered_procedure_calls = cpu->procedure_calls - start_calls;
+    report->recovered_procedure_returns = cpu->procedure_returns - start_returns;
+    return VF2_OK;
+}
+
 /* sampling 0x51e7c, the move recorder for the CPU opponent. */
 static vf2_status
 execute_sampling_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
@@ -7142,6 +7172,9 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
         status = execute_coli_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_NATIVE_SAMPLING_TASK_ENTRY) {
         status = execute_sampling_task(machine, cpu, &local_report);
+    } else if (cpu->ip == VF2_NATIVE_GAME_INFO_TASK_ENTRY &&
+               game_info_task_supported(machine, cpu)) {
+        status = execute_game_info_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_NATIVE_IDLE_TASK_ENTRY) {
         status = execute_idle_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_NATIVE_SOUND_CONTINUATION_ENTRY) {
