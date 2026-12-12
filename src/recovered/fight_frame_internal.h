@@ -170,6 +170,28 @@ int fr_camera_script_supported(fr_ctx *x);
 /* Nonzero when no object in object_control's slots is live. */
 int fr_objects_idle(fr_ctx *x);
 void fr_camera_victory_6aec4(fr_ctx *x);
+
+/* fight_frame_hud.c: the HUD the game-display task draws, and the text
+ * and glyph routines it shares with the round script. */
+void fr_fill_text_8ef0(fr_ctx *x);
+void fr_put_string_8918(fr_ctx *x);
+void fr_put_number_84c8(fr_ctx *x);
+void fr_put_char_8954(fr_ctx *x);
+void fr_put_digit_8980(fr_ctx *x);
+void fr_put_block_8f1c(fr_ctx *x);
+void fr_put_glyph_8fe0(fr_ctx *x);
+void fr_coin_mode_281c(fr_ctx *x);
+void fr_coin_ratio_26ec(fr_ctx *x);
+void fr_coin_progress_2584(fr_ctx *x);
+void fr_coin_meter_2a10(fr_ctx *x);
+void fr_life_bar_2c5f0(fr_ctx *x);
+void fr_timer_2cae0(fr_ctx *x);
+void fr_win_markers_2c770(fr_ctx *x);
+void fr_credit_text_2b27c(fr_ctx *x);
+vf2_status fr_display_hud_run(vf2_model2a *m, vf2_i960_cpu *cpu,
+                              uint32_t task_word);
+vf2_status fr_result_blink_run(vf2_model2a *m, vf2_i960_cpu *cpu,
+                               uint32_t frame);
 /* Nonzero when the stage profile only takes ported branches. */
 int fr_stage_supported(fr_ctx *x);
 

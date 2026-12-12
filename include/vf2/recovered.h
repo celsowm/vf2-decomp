@@ -147,6 +147,10 @@ typedef struct vf2_recovered_kill_osage_report {
     size_t flag_words_written;
     /* vf2_i960_compare_result from the last ROM cmpo* in 0x65838. */
     uint32_t last_compare_result;
+    /* ROM instructions both 0x65838 calls ran, ret included: 9 for an
+     * early miss, 11 or 12 for a flag miss, 16 for an age miss and 19
+     * for a kill. */
+    uint64_t evaluate_instructions;
 } vf2_recovered_kill_osage_report;
 
 typedef struct vf2_recovered_timer_irq_report {
