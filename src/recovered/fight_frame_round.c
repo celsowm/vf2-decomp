@@ -26,6 +26,9 @@
 #define RD_FIGHT UINT32_C(0x0000e474)
 #define RD_TEXT_CLEAR UINT32_C(0x0000e544)
 #define RD_STEP_E590 UINT32_C(0x0000e590)
+#define RD_RESULT UINT32_C(0x0000e5a8)
+#define RD_RESULT_WAIT UINT32_C(0x0000eb44)
+#define RD_ROUND_CLOSE UINT32_C(0x0000edf4)
 #define RD_FIGHT_READY UINT32_C(0x0000deb0)
 #define RD_STRIP UINT32_C(0x00579000)
 #define RD_STRIP_STRIDE UINT32_C(1152)
@@ -920,6 +923,867 @@ static void phase_step_e590(fr_ctx *x)
     counter_step_f0d8(x);
 }
 
+static void byte_step(fr_ctx *x, uint32_t address)
+{
+    fr_stob(x, address, fr_ldib(x, address) + 1u);
+    fr_n(x, 3u);
+}
+
+static void flag_set(fr_ctx *x, uint32_t address, uint32_t bit)
+{
+    fr_st(x, address, fr_ld(x, address) | (UINT32_C(1) << bit));
+    fr_n(x, 3u);
+}
+
+static void flag_clear(fr_ctx *x, uint32_t address, uint32_t bit)
+{
+    fr_st(x, address, fr_ld(x, address) & ~(UINT32_C(1) << bit));
+    fr_n(x, 3u);
+}
+
+/* 0x5451c: unless 0x50004c > 1, add the round's time bonus (0x500090 *
+ * 64 less the 0x500028 timer left, times 100 / 64) to the 0x500070
+ * score while it is under 0x57e40, then count the round (0x50008d) and,
+ * for a win by the side 0x50004c names, its rounds won (0x50008e) and
+ * best time (0x50006e). */
+static void round_score_5451c(fr_ctx *x)
+{
+    uint32_t mode = fr_ldob(x, UINT32_C(0x0050004c));
+    uint32_t score = 0u;
+    uint32_t left = 0u;
+    uint32_t best = 0u;
+    uint32_t bonus = 0u;
+    uint32_t result = 0u;
+
+    fr_n(x, 2u);
+    fr_cmpo(x, 1u, mode);
+    if (1u < mode) {
+        return;
+    }
+    score = fr_ld(x, UINT32_C(0x00500070));
+    left = fr_ldos(x, UINT32_C(0x00500028));
+    best = fr_ldos(x, UINT32_C(0x0050006e));
+    bonus = (fr_ldob(x, UINT32_C(0x00500090)) << 6u) - left;
+    bonus = (bonus * 100u) >> 6u;
+    fr_n(x, 4u + 2u + 3u + 1u + 2u);
+    fr_cmpo(x, UINT32_C(0x00057e40), score);
+    if (!(UINT32_C(0x00057e40) <= score)) {
+        fr_st(x, UINT32_C(0x00500070), score + bonus);
+        fr_n(x, 1u);
+    }
+    result = fr_ldob(x, UINT32_C(0x0050004d));
+    fr_n(x, 2u);
+    fr_cmpo(x, 2u, result);
+    if (result == 2u) {
+        return;
+    }
+    mode = fr_ldob(x, UINT32_C(0x0050004c));
+    fr_n(x, 2u);
+    fr_cmpo(x, 1u, mode);
+    byte_step(x, UINT32_C(0x0050008d));
+    result = fr_ldob(x, UINT32_C(0x0050004d));
+    fr_n(x, 2u);
+    fr_cmpo(x, mode == 1u ? 1u : 0u, result);
+    if (result != (mode == 1u ? 1u : 0u)) {
+        return;
+    }
+    byte_step(x, UINT32_C(0x0050008e));
+    fr_n(x, 1u);
+    fr_cmpo(x, bonus, best);
+    if (bonus > best) {
+        return;
+    }
+    fr_stos(x, UINT32_C(0x0050006e), bonus);
+    fr_n(x, mode == 1u ? 1u : 2u);
+}
+
+/* 0xe5a8 (phase 12): the round result. Decide the winner (by the
+ * 0x1ac halfwords, the 0x500066 byte or the 0x50004c mode when both
+ * fighters are down or the time ran out (0x500068 bit 0 sets the
+ * 0x500050 kind to 2)), mark the loser's flag word bit 5, count the
+ * winner's rounds (0x50004f / 0x500051 against 0x500052 needed) and the
+ * match end, score the round (0x5451c), queue the result sounds and
+ * voice, update the 0x500834 task and the streak counters, then wait 96
+ * frames in state 6 and step the phase. */
+static void round_result_e5a8(fr_ctx *x)
+{
+    const uint32_t f1 = fr_ld(x, UINT32_C(0x00500804));
+    const uint32_t f2 = fr_ld(x, UINT32_C(0x00500808));
+    uint32_t r3 = f1;
+    uint32_t r4 = f2;
+    uint32_t a = 0u;
+    uint32_t b = 0u;
+    uint32_t p = 0u;
+    int outcome = 0; /* 1: e740 (side 1 wins), 2: e7a0 (side 2), 3: draw */
+    int end = 0;     /* 1: through 0xe800 */
+
+    fr_n(x, 4u);
+    if (fr_bit(x, 0u, fr_ld(x, RD_FLAGS))) {
+        fr_stob(x, UINT32_C(0x00500050), 2u);
+        a = fr_ldos(x, f1 + 0x1acu);
+        b = fr_ldos(x, f2 + 0x1acu);
+        fr_n(x, 2u + 3u);
+        fr_cmpo(x, a, b);
+        if (a < b) {
+            outcome = 1;
+        } else {
+            a = fr_ldos(x, f1 + 0x1acu);
+            b = fr_ldos(x, f2 + 0x1acu);
+            fr_n(x, 3u);
+            fr_cmpo(x, a, b);
+            if (a > b) {
+                outcome = 2;
+            }
+        }
+    } else {
+        fr_stob(x, UINT32_C(0x00500050), 0u);
+        a = fr_ldos(x, f1 + 0x1acu);
+        fr_n(x, 2u + 2u);
+        fr_cmpo(x, 0u, a);
+        if (a != 0u) {
+            b = fr_ldos(x, f2 + 0x1acu);
+            fr_n(x, 2u);
+            fr_cmpo(x, 0u, b);
+            if (b != 0u) {
+                fr_n(x, 2u);
+                if (!fr_bit(x, 4u, fr_ld(x, RD_FLAGS))) {
+                    fr_stob(x, UINT32_C(0x00500050), 1u);
+                    fr_n(x, 2u);
+                }
+            }
+        }
+        fr_n(x, 2u);
+        if (!fr_bit(x, 5u, fr_ld(x, f1))) {
+            outcome = 2;
+        } else {
+            fr_n(x, 2u);
+            if (!fr_bit(x, 5u, fr_ld(x, f2))) {
+                outcome = 1;
+            } else {
+                fr_n(x, 1u);
+            }
+        }
+    }
+    if (outcome == 0) {
+        /* 0xe630 */
+        fr_n(x, 2u);
+        if (!fr_bit(x, 4u, fr_ld(x, RD_FLAGS))) {
+            outcome = 3;
+        } else {
+            uint32_t v = 0u;
+
+            a = fr_ldos(x, f1 + 0x1acu);
+            b = fr_ldos(x, f2 + 0x1acu);
+            fr_n(x, 3u);
+            fr_cmpo(x, a, b);
+            if (a < b) {
+                outcome = 1;
+            } else {
+                a = fr_ldos(x, f1 + 0x1acu);
+                b = fr_ldos(x, f2 + 0x1acu);
+                fr_n(x, 3u);
+                fr_cmpo(x, a, b);
+                if (a > b) {
+                    outcome = 2;
+                } else {
+                    v = fr_ldob(x, UINT32_C(0x00500066));
+                    fr_n(x, 2u);
+                    fr_cmpo(x, 0u, v);
+                    if (v == 0u) {
+                        outcome = 2;
+                    } else {
+                        v = fr_ldob(x, UINT32_C(0x00500066));
+                        fr_n(x, 2u);
+                        fr_cmpo(x, 1u, v);
+                        if (v == 1u) {
+                            outcome = 1;
+                        } else {
+                            v = fr_ldob(x, UINT32_C(0x0050004c));
+                            fr_n(x, 2u);
+                            fr_cmpo(x, 1u, v);
+                            if (1u < v) {
+                                v = fr_ld(x, UINT32_C(0x00500020));
+                                fr_n(x, 2u);
+                                fr_cmpo(x, 0u, v);
+                                if (v != 0u) {
+                                    outcome = 1;
+                                } else {
+                                    fr_n(x, 1u);
+                                    outcome = 2;
+                                }
+                            } else {
+                                v = fr_ldob(x, UINT32_C(0x0050004c));
+                                fr_n(x, 2u);
+                                fr_cmpo(x, 1u, v);
+                                if (v == 1u) {
+                                    outcome = 2;
+                                } else {
+                                    fr_n(x, 1u);
+                                    outcome = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (outcome == 3) {
+        /* 0xe698: a draw counts as a round for both sides. */
+        fr_stob(x, UINT32_C(0x0050004d), 2u);
+        fr_stob(x, UINT32_C(0x00500065), fr_ldib(x, UINT32_C(0x0050004d)));
+        fr_n(x, 4u);
+        byte_step(x, UINT32_C(0x0050004f));
+        byte_step(x, UINT32_C(0x00500051));
+        a = fr_ldob(x, UINT32_C(0x0050004f));
+        b = fr_ldob(x, UINT32_C(0x00500051));
+        fr_n(x, 3u);
+        fr_cmpo(x, a, b);
+        if (a != b) {
+            fr_stob(x, UINT32_C(0x0050004e), 0u);
+            a = fr_ldob(x, UINT32_C(0x00500052));
+            b = fr_ldob(x, UINT32_C(0x0050004f));
+            fr_n(x, 2u + 3u);
+            fr_cmpo(x, a, b);
+            if (a <= b) {
+                end = 1;
+            } else {
+                fr_stob(x, UINT32_C(0x0050004e), 1u);
+                a = fr_ldob(x, UINT32_C(0x00500052));
+                b = fr_ldob(x, UINT32_C(0x00500051));
+                fr_n(x, 2u + 3u);
+                fr_cmpo(x, a, b);
+                if (a <= b) {
+                    end = 1;
+                } else {
+                    fr_stob(x, UINT32_C(0x0050004e), 2u);
+                    fr_n(x, 2u + 1u);
+                }
+            }
+        }
+    } else {
+        const uint32_t loser = outcome == 1 ? r3 : r4;
+        const uint32_t side = outcome == 1 ? 1u : 0u;
+        const uint32_t wins = outcome == 1 ? UINT32_C(0x00500051)
+                                           : UINT32_C(0x0050004f);
+
+        flag_set(x, loser, 5u);
+        fr_stob(x, UINT32_C(0x0050004d), side);
+        fr_stob(x, UINT32_C(0x00500065), fr_ldib(x, UINT32_C(0x0050004d)));
+        fr_n(x, 4u);
+        byte_step(x, wins);
+        a = fr_ldob(x, UINT32_C(0x00500052));
+        b = fr_ldob(x, wins);
+        fr_n(x, 3u);
+        fr_cmpo(x, a, b);
+        if (!(a > b)) {
+            fr_stob(x, UINT32_C(0x0050004e), side);
+            fr_n(x, 3u);
+            end = 1;
+        }
+    }
+    if (end) {
+        /* 0xe800: the match is over. */
+        fr_stob(x, UINT32_C(0x00500065), fr_ldib(x, UINT32_C(0x0050004e)));
+        fr_n(x, 2u);
+        flag_set(x, RD_FLAGS, 1u);
+        flag_set(x, UINT32_C(0x00500240), 0u);
+    }
+    /* 0xe838 */
+    flag_set(x, UINT32_C(0x00500240), 2u);
+    a = fr_ldob(x, UINT32_C(0x00500054));
+    fr_n(x, 2u);
+    fr_cmpo(x, 11u, a);
+    if (!(11u <= a)) {
+        fr_call(x, UINT32_C(0x0005451c), round_score_5451c);
+    }
+    a = fr_ldob(x, UINT32_C(0x00500f00));
+    fr_n(x, 2u);
+    fr_cmpo(x, 1u, a);
+    if (a != 1u) {
+        FR_G(x, 0) = UINT32_C(0x00ba7b00);
+        fr_n(x, 1u);
+        fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+        FR_G(x, 0) = UINT32_C(0x00bb7b00);
+        fr_n(x, 1u);
+        fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+    }
+    /* 0xe880 */
+    fr_n(x, 2u);
+    if (fr_bit(x, 1u, fr_ld(x, RD_FLAGS))) {
+        int marks = 0;
+
+        a = fr_ldob(x, UINT32_C(0x0050004c));
+        fr_n(x, 2u);
+        fr_cmpo(x, 1u, a);
+        if (1u < a) {
+            marks = 1;
+        } else {
+            fr_st(x, UINT32_C(0x00500074), fr_ld(x, UINT32_C(0x00500070)));
+            r4 = fr_ldob(x, UINT32_C(0x00500054));
+            fr_n(x, 2u + 2u);
+            fr_cmpo(x, 11u, r4);
+            if (r4 != 11u) {
+                a = fr_ldob(x, UINT32_C(0x0050004c));
+                b = fr_ldob(x, UINT32_C(0x0050004e));
+                fr_n(x, 3u);
+                fr_cmpo(x, a, b);
+            }
+            if (r4 == 11u || a == b) {
+                uint32_t h = 0u;
+
+                fr_stob(x, UINT32_C(0x00500067), r4 + 1u);
+                fr_n(x, 2u);
+                flag_set(x, UINT32_C(0x00500240), 1u);
+                h = fr_ldos(x, UINT32_C(0x00500088));
+                fr_n(x, 2u);
+                if (fr_bit(x, 0u, h)) {
+                    fr_n(x, 1u);
+                    if (!fr_bit(x, 7u, h)) {
+                        fr_stos(x, UINT32_C(0x00500088), h | 2u);
+                        fr_n(x, 2u);
+                    }
+                }
+                marks = 1;
+            }
+        }
+        if (marks) {
+            /* 0xe904 */
+            flag_set(x, UINT32_C(0x00500240), 5u);
+            a = fr_ldob(x, UINT32_C(0x00500065));
+            fr_n(x, 2u);
+            fr_cmpo(x, 0u, a);
+            if (a != 0u) {
+                flag_set(x, UINT32_C(0x00500240), 3u);
+                fr_n(x, 1u);
+            } else {
+                flag_set(x, UINT32_C(0x00500240), 4u);
+            }
+        }
+    }
+    /* 0xe950: the result voice. */
+    a = fr_ldob(x, UINT32_C(0x00500050));
+    fr_n(x, 2u);
+    fr_cmpo(x, 0u, a);
+    if (a == 0u) {
+        a = fr_ldos(x, UINT32_C(0x005000a0));
+        b = fr_ldos(x, r3 + 0x1acu);
+        fr_n(x, 3u);
+        fr_cmpo(x, a, b);
+        if (a == b) {
+            FR_G(x, 0) = 108u;
+            fr_n(x, 2u);
+        } else {
+            a = fr_ldos(x, UINT32_C(0x005000a0));
+            b = fr_ldos(x, r4 + 0x1acu);
+            fr_n(x, 3u);
+            fr_cmpo(x, a, b);
+            FR_G(x, 0) = a == b ? 108u : 112u;
+            fr_n(x, 2u);
+        }
+    } else {
+        a = fr_ldob(x, UINT32_C(0x00500050));
+        fr_n(x, 2u);
+        fr_cmpo(x, 1u, a);
+        if (a == 1u) {
+            FR_G(x, 0) = 124u;
+            fr_n(x, 2u);
+        } else {
+            a = fr_ldob(x, UINT32_C(0x0050004d));
+            fr_n(x, 2u);
+            fr_cmpo(x, 2u, a);
+            if (a == 2u) {
+                FR_G(x, 0) = 116u;
+                fr_n(x, 1u);
+            } else {
+                FR_G(x, 0) = 120u;
+                fr_n(x, 2u);
+            }
+        }
+    }
+    FR_G(x, 1) = 0u;
+    fr_n(x, 1u);
+    fr_call(x, UINT32_C(0x00043a40), voice_queue_43a40);
+    /* 0xe9c8 */
+    flag_set(x, fr_ld(x, UINT32_C(0x00500834)), 14u);
+    fr_n(x, 1u + 2u);
+    if (fr_bit(x, 1u, fr_ld(x, RD_FLAGS))) {
+        a = fr_ldob(x, UINT32_C(0x0050004c));
+        fr_n(x, 2u);
+        fr_cmpo(x, 2u, a);
+        if (a == 2u) {
+            uint32_t count = 0u;
+
+            p = fr_ld(x, UINT32_C(0x00500834));
+            fr_st(x, p, fr_ld(x, p) | (UINT32_C(1) << 21u) |
+                            (UINT32_C(1) << 13u));
+            r3 = fr_ldob(x, UINT32_C(0x0050004e));
+            r4 = fr_ldob(x, UINT32_C(0x00500066));
+            fr_n(x, 5u + 3u);
+            fr_cmpo(x, r3, r4);
+            if (r3 == r4) {
+                count = (fr_ldos(x, UINT32_C(0x005000a2)) + 1u) & 0xffffu;
+                fr_stos(x, UINT32_C(0x005000a2), count);
+                fr_n(x, 3u + 2u);
+                fr_cmpo(x, 0u, count & 3u);
+                if ((count & 3u) == 0u) {
+                    fr_n(x, 1u);
+                    if (fr_bit(x, 0u, r4)) {
+                        flag_clear(x, RD_FLAGS, 19u);
+                    } else {
+                        flag_clear(x, RD_FLAGS, 18u);
+                        fr_n(x, 1u);
+                    }
+                }
+                count = fr_ldos(x, UINT32_C(0x005000a2));
+                fr_n(x, 2u);
+                fr_cmpo(x, 20u, count);
+                if (count == 20u) {
+                    uint32_t kind = fr_ldob(
+                        x, fr_ld(x, UINT32_C(0x00500804) + 4u * (r4 & 1u)) +
+                               0x1b1u);
+
+                    fr_n(x, 4u);
+                    fr_cmpo(x, 3u, kind);
+                    if (kind == 3u) {
+                        fr_st(x, UINT32_C(0x00500230),
+                              1u - fr_ld(x, UINT32_C(0x00500230)));
+                        fr_n(x, 3u);
+                    }
+                }
+                fr_st(x, UINT32_C(0x0050023c),
+                      fr_ld(x, UINT32_C(0x0050023c)) + 1u);
+                fr_n(x, 3u + 1u);
+            } else {
+                fr_stos(x, UINT32_C(0x005000a2), 1u);
+                fr_stob(x, UINT32_C(0x00500066), r3);
+                fr_st(x, UINT32_C(0x0050023c), 1u);
+                fr_n(x, 5u);
+            }
+            /* 0xead8 */
+            a = fr_ldob(x, fr_ld(x, UINT32_C(0x00500804)) + 0x1b1u);
+            b = fr_ldob(x, fr_ld(x, UINT32_C(0x00500808)) + 0x1b1u);
+            fr_n(x, 4u + 1u);
+            fr_cmpo(x, 4u, a);
+            if (a == 4u) {
+                fr_n(x, 1u);
+                fr_cmpo(x, 4u, b);
+            }
+            if (a == 4u && b == 4u) {
+                fr_n(x, 1u);
+            } else {
+                fr_st(x, UINT32_C(0x0050023c), 0u);
+                fr_n(x, 2u);
+            }
+        }
+    }
+    /* 0xeb08 */
+    fr_st(x, UINT32_C(0x00500024), 96u);
+    fr_stob(x, UINT32_C(0x00500048), 6u);
+    fr_stos(x, UINT32_C(0x00500092), 0u);
+    fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+    fr_n(x, 2u + 2u + 2u + 3u + 1u);
+    counter_step_f0d8(x);
+}
+
+/* 0x9480: the table CRC-16 of g2 bytes from g0, stepping g1 + 1 bytes
+ * at a time, through the 256 halfwords at 0x02000000; the result is in
+ * g0. */
+static void crc16_9480(fr_ctx *x)
+{
+    uint32_t address = FR_G(x, 0);
+    const uint32_t stride = FR_G(x, 1) + 1u;
+    int32_t left = (int32_t)(FR_G(x, 2) - 1u);
+    uint32_t crc = 0u;
+    int32_t old = 0;
+
+    fr_n(x, 4u);
+    do {
+        const uint32_t low = (crc << 8u) & UINT32_C(0xff00);
+        const uint32_t index = ((crc >> 8u) ^ fr_ldob(x, address)) & 0xffu;
+
+        address += stride;
+        crc = fr_ldos(x, UINT32_C(0x02000000) + 2u * index) ^ low;
+        old = left;
+        left -= 1;
+        fr_n(x, 12u);
+    } while (0 < old);
+    fr_cmpi(x, 0u, (uint32_t)old);
+    FR_G(x, 0) = crc;
+    FR_G(x, 1) = stride - 1u;
+    fr_n(x, 1u);
+}
+
+/* 0x5ff7c: the CRC of the 0x644 operator-data bytes at +0x33a8 of the
+ * 0x50016c backup block, kept at 0x01d03304. */
+static void backup_crc_5ff7c(fr_ctx *x)
+{
+    FR_G(x, 0) = fr_ld(x, UINT32_C(0x0050016c)) + UINT32_C(0x33a8);
+    FR_G(x, 2) = UINT32_C(0x644);
+    FR_G(x, 1) = 0u;
+    fr_n(x, 4u);
+    fr_call(x, UINT32_C(0x00009480), crc16_9480);
+    fr_stos(x, UINT32_C(0x01d03304), FR_G(x, 0));
+    fr_n(x, 1u);
+}
+
+static void byte_count(fr_ctx *x, uint32_t address)
+{
+    fr_stob(x, address, fr_ldob(x, address) + 1u);
+    fr_n(x, 3u);
+}
+
+/* 0x6d270: count the finished match in the operator statistics: a
+ * one-player match (0x50004c 0 or 1) at 0x500194 and, by how it ended,
+ * 0x500195 (draw) or 0x500196..0x500198 (by the 0x500050 kind); a
+ * versus match at 0x500199 and 0x50019a (draw) or 0x50019b..0x50019d.
+ * Then refresh the statistics CRC. */
+static void match_stats_6d270(fr_ctx *x)
+{
+    const uint32_t mode = fr_ldob(x, UINT32_C(0x0050004c));
+    uint32_t kind = 0u;
+    uint32_t base = 0u;
+
+    (void)fr_ld(x, UINT32_C(0x0050016c));
+    fr_n(x, 3u);
+    fr_cmpo(x, 1u, mode);
+    if (1u < mode) {
+        byte_count(x, UINT32_C(0x00500199));
+        fr_n(x, 2u);
+        fr_cmpo(x, 2u, fr_ldob(x, UINT32_C(0x0050004d)));
+        if (fr_ldob(x, UINT32_C(0x0050004d)) == 2u) {
+            byte_count(x, UINT32_C(0x0050019a));
+        } else {
+            fr_n(x, 2u);
+            fr_cmpo(x, 1u, fr_ldob(x, UINT32_C(0x0050004d)));
+            fr_n(x, fr_ldob(x, UINT32_C(0x0050004d)) == 1u ? 3u : 1u);
+            base = UINT32_C(0x0050019b);
+        }
+    } else {
+        fr_n(x, 2u);
+        fr_cmpo(x, 1u, mode);
+        byte_count(x, UINT32_C(0x00500194));
+        fr_n(x, mode == 1u ? 3u + 2u : 2u);
+        fr_cmpo(x, 2u, fr_ldob(x, UINT32_C(0x0050004d)));
+        if (fr_ldob(x, UINT32_C(0x0050004d)) == 2u) {
+            fr_n(x, 1u);
+            byte_count(x, UINT32_C(0x00500195));
+            fr_n(x, 1u);
+        } else {
+            base = UINT32_C(0x00500196);
+        }
+    }
+    if (base != 0u) {
+        kind = fr_ldob(x, UINT32_C(0x00500050));
+        fr_n(x, 2u);
+        fr_cmpo(x, 0u, kind);
+        if (kind != 0u) {
+            fr_n(x, 2u);
+            fr_cmpo(x, 1u, kind);
+        }
+        byte_count(x, base + (kind == 0u ? 0u : kind == 1u ? 1u : 2u));
+        fr_n(x, 1u);
+    }
+    fr_call(x, UINT32_C(0x0005ff7c), backup_crc_5ff7c);
+}
+
+/* 0x39e34: keep the round for the replay: the slot at 0x5a0010 +
+ * (round - 1) * 0x4050 gets the 0x50a00c seed, the winner, both
+ * fighters' characters (+0x1b0) and costumes (+0x69c), the 0x50085c
+ * task's 17 words from +0x40 and the 16 KB recording at 0x535000. */
+static void replay_save_39e34(fr_ctx *x)
+{
+    const uint32_t f1 = fr_ld(x, UINT32_C(0x00500804));
+    const uint32_t f2 = fr_ld(x, UINT32_C(0x00500808));
+    const uint32_t slot =
+        UINT32_C(0x005a0010) +
+        (fr_ldob(x, UINT32_C(0x00500054)) - 1u) * UINT32_C(0x4050);
+    uint32_t task = 0u;
+    uint32_t from = 0u;
+    uint32_t to = 0u;
+    uint32_t count = 0u;
+    uint32_t old = 0u;
+    uint32_t i = 0u;
+
+    FR_G(x, 7) = f1;
+    FR_G(x, 8) = f2;
+    FR_G(x, 5) = slot;
+    fr_st(x, slot, fr_ld(x, UINT32_C(0x0050a00c)));
+    fr_stob(x, slot + 5u, fr_ldib(x, f1 + 0x1b0u));
+    fr_stob(x, slot + 6u, fr_ldib(x, f1 + 0x69cu));
+    fr_stob(x, slot + 7u, fr_ldib(x, f2 + 0x1b0u));
+    fr_stob(x, slot + 8u, fr_ldib(x, f2 + 0x69cu));
+    fr_n(x, 8u + 2u + 8u + 2u);
+    fr_cmpo(x, 0u, fr_ldob(x, UINT32_C(0x0050004d)));
+    if (fr_ldob(x, UINT32_C(0x0050004d)) == 0u) {
+        fr_stob(x, slot + 4u, 0u);
+        fr_n(x, 3u);
+    } else {
+        fr_stob(x, slot + 4u, 1u);
+        fr_n(x, 2u);
+    }
+    task = fr_ld(x, UINT32_C(0x0050085c));
+    FR_G(x, 6) = task;
+    fr_n(x, 4u);
+    for (from = task + 0x40u, to = slot + 0xcu; from < task + 0x84u;
+         from += 4u, to += 4u) {
+        fr_st(x, to, fr_ld(x, from));
+        fr_n(x, 5u);
+    }
+    fr_cmpo(x, from, task + 0x84u);
+    fr_n(x, 3u);
+    from = UINT32_C(0x00535000);
+    to = slot + 0x50u;
+    count = 1024u;
+    do {
+        for (i = 0u; i < 4u; ++i) {
+            FR_G(x, i) = fr_ld(x, from + 4u * i);
+        }
+        for (i = 0u; i < 4u; ++i) {
+            fr_st(x, to + 4u * i, FR_G(x, i));
+        }
+        from += 16u;
+        to += 16u;
+        old = count;
+        count -= 1u;
+        fr_n(x, 6u);
+    } while (1u < old);
+    fr_cmpo(x, 1u, old);
+}
+
+static void task_stop(fr_ctx *x, uint32_t slot)
+{
+    const uint32_t task = fr_ld(x, slot);
+
+    fr_st(x, task, fr_ld(x, task) & ~(UINT32_C(1) << 31u));
+    fr_n(x, 5u);
+}
+
+/* 0xeb44 (phase 13): after the result, count the frames (0x500092)
+ * while the 0x500700 input bits of the side in 0x500065 are all held,
+ * keep the 0x500048 state at 7 and wait for the 0x500024 countdown.
+ * When it runs out, count the match in the statistics (0x6d270), hand
+ * the winner's 0x1f4..0x1fc words to the 0x500860 task, stop the
+ * 0x50081c task's bits 0 and 1, step the phase, keep a one-player round
+ * for the replay (0x39e34) and stop the 0x50085c, 0x500854 and 0x500858
+ * tasks. A drawn final round that ends the match (0xebe0) stays on the
+ * interpreter. */
+static void result_wait_eb44(fr_ctx *x)
+{
+    const uint32_t side = fr_ldob(x, UINT32_C(0x00500065));
+    const uint32_t shift = side << 3u;
+    const uint32_t mask = shift < 32u ? UINT32_C(0x700) << shift : 0u;
+    uint32_t winner = 0u;
+    uint32_t task = 0u;
+    uint32_t r7 = 0u;
+
+    fr_n(x, 6u);
+    fr_cmpo(x, mask, fr_ld(x, UINT32_C(0x00500700)) & mask);
+    fr_n(x, 1u);
+    if ((fr_ld(x, UINT32_C(0x00500700)) & mask) == mask) {
+        fr_stos(x, UINT32_C(0x00500092),
+                fr_ldis(x, UINT32_C(0x00500092)) + 1u);
+        fr_n(x, 3u);
+    }
+    fr_stob(x, UINT32_C(0x00500048), 7u);
+    fr_n(x, 4u);
+    fr_cmpi(x, 0u, fr_ld(x, UINT32_C(0x00500024)));
+    if ((int32_t)fr_ld(x, UINT32_C(0x00500024)) > 0) {
+        counter_step_f0d8(x);
+        return;
+    }
+    fr_st(x, UINT32_C(0x00500240),
+          fr_ld(x, UINT32_C(0x00500240)) & ~(UINT32_C(1) << 2u));
+    fr_n(x, 3u);
+    fr_call(x, UINT32_C(0x0006d270), match_stats_6d270);
+    /* 0xebac; the supported check keeps 0xebe0 off this path. */
+    winner = fr_ldob(x, UINT32_C(0x0050004d));
+    fr_n(x, 2u);
+    fr_cmpo(x, 2u, winner);
+    if (winner == 2u) {
+        const uint32_t w1 = fr_ldob(x, UINT32_C(0x0050004f));
+        const uint32_t w2 = fr_ldob(x, UINT32_C(0x00500051));
+
+        fr_n(x, 3u);
+        fr_cmpo(x, w1, w2);
+        if (w1 == w2) {
+            fr_n(x, 3u);
+            fr_cmpo(x, fr_ldob(x, UINT32_C(0x00500052)), w1);
+        }
+    }
+    /* 0xed1c */
+    task = fr_ld(x, UINT32_C(0x00500860));
+    r7 = fr_ld(x, UINT32_C(0x00500804));
+    fr_n(x, 5u);
+    fr_cmpo(x, 0u, winner);
+    if (winner != 0u) {
+        r7 = fr_ld(x, UINT32_C(0x00500808));
+        fr_n(x, 3u);
+    }
+    fr_st(x, task + 0x44u, fr_ld(x, r7 + 0x1f4u));
+    fr_st(x, task + 0x48u, fr_ld(x, r7 + 0x1f8u));
+    fr_st(x, task + 0x4cu, fr_ld(x, r7 + 0x1fcu));
+    task = fr_ld(x, UINT32_C(0x0050081c));
+    fr_st(x, task, fr_ld(x, task) & ~UINT32_C(3));
+    fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+    fr_n(x, 6u + 7u + 3u + 2u);
+    fr_cmpo(x, 2u, fr_ldob(x, UINT32_C(0x0050004c)));
+    if (fr_ldob(x, UINT32_C(0x0050004c)) != 2u) {
+        fr_call(x, UINT32_C(0x00039e34), replay_save_39e34);
+    }
+    task_stop(x, UINT32_C(0x0050085c));
+    task_stop(x, UINT32_C(0x00500854));
+    task_stop(x, UINT32_C(0x00500858));
+    fr_n(x, 1u);
+    counter_step_f0d8(x);
+}
+
+static void task_start_at(fr_ctx *x, uint32_t slot, uint32_t routine)
+{
+    const uint32_t task = fr_ld(x, slot);
+
+    fr_st(x, task, fr_ld(x, task) | (UINT32_C(1) << 31u));
+    fr_st(x, task + 0xcu, routine);
+    fr_n(x, 7u);
+}
+
+/* 0xedf4 (phase 14): close the round. Blank the two text fields and the
+ * 64 x 33 text area at 0x1000500, stop the fighters' and the round's
+ * tasks and restart the 0x500860 one at 0x3a824, hand it the winner and
+ * loser (by 0x50004e when the match is over), then either go to phase 16
+ * with the 0x500828 task at 0x221cc (a match won by time, a draw or with
+ * 0x500068 bit 20) or keep the 0x500092 hold count (and, after 31 frames
+ * of holding, mark the 0x500068 continue bit of that side), set the
+ * 0x500048 state to 17 and step the phase. */
+static void round_close_edf4(fr_ctx *x)
+{
+    static const uint32_t stops[6] = {
+        UINT32_C(0x00500858), UINT32_C(0x00500854), UINT32_C(0x00500844),
+        UINT32_C(0x00500850), UINT32_C(0x00500848), UINT32_C(0x00500828)
+    };
+    uint32_t r7 = 0u;
+    uint32_t r8 = 0u;
+    uint32_t flags = 0u;
+    uint32_t held = 0u;
+    uint32_t task = 0u;
+    uint32_t i = 0u;
+
+    FR_G(x, 9) = UINT32_C(0x01000392);
+    FR_G(x, 0) = 3u;
+    FR_G(x, 1) = 1u;
+    fr_n(x, 3u);
+    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    FR_G(x, 9) = UINT32_C(0x010003e4);
+    FR_G(x, 0) = 3u;
+    FR_G(x, 1) = 1u;
+    fr_n(x, 3u);
+    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    task_stop(x, UINT32_C(0x00500804));
+    task_stop(x, UINT32_C(0x00500808));
+    task_stop(x, UINT32_C(0x0050081c));
+    task_start_at(x, UINT32_C(0x00500860), UINT32_C(0x0003a824));
+    for (i = 0u; i < 6u; ++i) {
+        task_stop(x, stops[i]);
+    }
+    task = fr_ld(x, UINT32_C(0x0050081c));
+    fr_st(x, task, fr_ld(x, task) & ~UINT32_C(3));
+    FR_G(x, 9) = UINT32_C(0x01000500);
+    FR_G(x, 0) = 64u;
+    FR_G(x, 1) = 33u;
+    fr_n(x, 7u + 4u);
+    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    /* 0xef50 */
+    r7 = fr_ld(x, UINT32_C(0x00500804));
+    r8 = fr_ld(x, UINT32_C(0x00500808));
+    fr_n(x, 4u + 2u);
+    if (!fr_bit(x, 1u, fr_ld(x, RD_FLAGS))) {
+        fr_cmpo(x, 0u, fr_ldob(x, UINT32_C(0x0050004d)));
+        if (fr_ldob(x, UINT32_C(0x0050004d)) != 0u) {
+            r7 = r8;
+            r8 = fr_ld(x, UINT32_C(0x00500804));
+            fr_n(x, 4u);
+        }
+    } else {
+        fr_cmpo(x, 0u, fr_ldob(x, UINT32_C(0x0050004e)));
+        if (fr_ldob(x, UINT32_C(0x0050004e)) != 0u) {
+            r7 = r8;
+            r8 = fr_ld(x, UINT32_C(0x00500804));
+            fr_n(x, 3u);
+        }
+    }
+    task = fr_ld(x, UINT32_C(0x00500860));
+    fr_st(x, task + 0x74u, r7);
+    fr_st(x, task + 0x78u, r8);
+    fr_n(x, 3u + 2u);
+    fr_cmpo(x, 2u, fr_ldob(x, UINT32_C(0x00500050)));
+    if (fr_ldob(x, UINT32_C(0x00500050)) != 2u) {
+        fr_n(x, 2u);
+        fr_cmpo(x, 2u, fr_ldob(x, UINT32_C(0x0050004d)));
+        if (fr_ldob(x, UINT32_C(0x0050004d)) != 2u) {
+            fr_n(x, 2u);
+            if (!fr_bit(x, 20u, fr_ld(x, RD_FLAGS))) {
+                /* 0xf024 */
+                uint32_t value = UINT32_C(320);
+
+                held = fr_ldos(x, UINT32_C(0x00500092));
+                fr_n(x, 1u + 1u + 2u);
+                fr_cmpo(x, 31u, held);
+                if (!(31u > held)) {
+                    const uint32_t side = fr_ldob(x, UINT32_C(0x00500065));
+                    uint32_t bit = 0u;
+                    int set = 0;
+
+                    flags = fr_ld(x, RD_FLAGS);
+                    fr_n(x, 3u);
+                    fr_cmpo(x, 1u, side);
+                    fr_n(x, 1u);
+                    if (side != 1u) {
+                        if (!fr_bit(x, 18u, flags)) {
+                            fr_n(x, 2u);
+                            fr_cmpo(x, 1u, fr_ldob(x, UINT32_C(0x0050004c)));
+                            if (fr_ldob(x, UINT32_C(0x0050004c)) != 1u) {
+                                bit = UINT32_C(3) << 17u;
+                                fr_n(x, 2u);
+                                set = 1;
+                            }
+                        }
+                    } else if (!fr_bit(x, 19u, flags)) {
+                        fr_n(x, 2u);
+                        fr_cmpo(x, 0u, fr_ldob(x, UINT32_C(0x0050004c)));
+                        if (fr_ldob(x, UINT32_C(0x0050004c)) != 0u) {
+                            bit = UINT32_C(5) << 17u;
+                            fr_n(x, 1u);
+                            set = 1;
+                        }
+                    }
+                    if (set) {
+                        value = (value - 1u) << 1u;
+                        fr_st(x, RD_FLAGS, flags | bit);
+                        fr_st(x, UINT32_C(0x0050a000), UINT32_C(0x3a3117c4));
+                        fr_n(x, 6u);
+                    }
+                }
+                /* 0xf098 */
+                fr_st(x, UINT32_C(0x00500092), value);
+                fr_stob(x, UINT32_C(0x00500048), 17u);
+                task = fr_ld(x, UINT32_C(0x00500834));
+                fr_st(x, task, fr_ld(x, task) | (UINT32_C(1) << 13u));
+                fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+                fr_n(x, 1u + 2u + 4u + 3u + 1u);
+                counter_step_f0d8(x);
+                return;
+            }
+        }
+    }
+    /* 0xefd8 */
+    fr_stob(x, RD_PHASE, 16u);
+    fr_n(x, 2u);
+    task_stop(x, UINT32_C(0x00500860));
+    task_start_at(x, UINT32_C(0x00500828), UINT32_C(0x000221cc));
+    fr_n(x, 1u);
+    counter_step_f0d8(x);
+}
+
 /* 0x313d8: with all of the 0x171730 input bits held, flag the 0x50084c
  * task (0x40 bit 1). */
 static void input_hold_313d8(fr_ctx *x)
@@ -1005,7 +1869,7 @@ static int head_reaches_1344(fr_ctx *x)
            (flags & (UINT32_C(1) << 17u)) == 0u;
 }
 
-/* 0xd380 (selector 9) with phases 2 to 11. */
+/* 0xd380 (selector 9) with phases 2 to 14. */
 static void selector9_d380(fr_ctx *x)
 {
     uint32_t previous = 0u;
@@ -1100,6 +1964,12 @@ dispatch:
         fr_call(x, RD_TEXT_CLEAR, text_clear_e544);
     } else if (phase == 11u) {
         fr_call(x, RD_STEP_E590, phase_step_e590);
+    } else if (phase == 12u) {
+        fr_call(x, RD_RESULT, round_result_e5a8);
+    } else if (phase == 13u) {
+        fr_call(x, RD_RESULT_WAIT, result_wait_eb44);
+    } else if (phase == 14u) {
+        fr_call(x, RD_ROUND_CLOSE, round_close_edf4);
     } else {
         fr_unsupported(x);
     }
@@ -1167,13 +2037,27 @@ int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
             routines[phase - 5u]) {
             return 0;
         }
-    } else if (phase >= 9u && phase <= 11u) {
-        static const uint32_t later[3] = {
-            RD_FIGHT, RD_TEXT_CLEAR, RD_STEP_E590
+    } else if (phase >= 9u && phase <= 12u) {
+        static const uint32_t later[4] = {
+            RD_FIGHT, RD_TEXT_CLEAR, RD_STEP_E590, RD_RESULT
         };
 
         if (fr_ld(&x, UINT32_C(0x0000cfbc) + 4u * phase) !=
             later[phase - 9u]) {
+            return 0;
+        }
+    } else if (phase == 14u) {
+        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 56u) != RD_ROUND_CLOSE) {
+            return 0;
+        }
+    } else if (phase == 13u) {
+        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 52u) != RD_RESULT_WAIT ||
+            ((int32_t)fr_ld(&x, UINT32_C(0x00500024)) <= 0 &&
+             fr_ldob(&x, UINT32_C(0x0050004d)) == 2u &&
+             fr_ldob(&x, UINT32_C(0x0050004f)) ==
+                 fr_ldob(&x, UINT32_C(0x00500051)) &&
+             fr_ldob(&x, UINT32_C(0x00500052)) <=
+                 fr_ldob(&x, UINT32_C(0x0050004f)))) {
             return 0;
         }
     } else if (phase == 8u) {
