@@ -588,17 +588,112 @@ static void step_display_counter(fr_ctx *x)
     fr_n(x, 4u);
 }
 
+
+static void display_ready(fr_ctx *x)
+{
+    FR_G(x, 9) = 0x01000a20u;
+    FR_G(x, 0) = 0x02a6ab98u;
+    fr_n(x, 2u);
+    x->cpu->ip = 0x2ce3cu;
+    fr_call(x, 0x8f1cu, fr_put_block_8f1c);
+    step_display_counter(x);
+}
+
+/* The first results frame clears the prior banner and selects the
+ * original artwork for a win, a ring-out, a timeout, or a draw. */
+static void display_round_result(fr_ctx *x)
+{
+    const uint32_t winner = fr_ldob(x, 0x50004du);
+    FR_G(x, 9) = 0x01000b2eu;
+    FR_G(x, 0) = 17u;
+    FR_G(x, 1) = 3u;
+    fr_n(x, 3u);
+    x->cpu->ip = 0x2cf10u;
+    fr_call(x, 0x8ef0u, fr_fill_text_8ef0);
+    fr_stob(x, MODE_INDEX, 9u);
+    fr_cmpo(x, 2u, winner);
+    fr_n(x, 4u);
+    if (winner == 2u) {
+        FR_G(x, 9) = 0x01000a22u;
+        FR_G(x, 0) = 0x02a6a6cau;
+        x->cpu->ip = 0x2cf9cu;
+    } else {
+        const uint32_t ending = fr_ldob(x, 0x500050u);
+        fr_cmpo(x, 0u, ending);
+        fr_n(x, 2u);
+        if (ending == 0u) {
+            FR_G(x, 9) = 0x01000a30u;
+            FR_G(x, 0) = 0x02a6aaacu;
+            x->cpu->ip = 0x2cf84u;
+        } else {
+            fr_cmpo(x, 1u, ending);
+            fr_n(x, 2u);
+            if (ending == 1u) {
+                FR_G(x, 9) = 0x01000a14u;
+                FR_G(x, 0) = 0x02a6add6u;
+                x->cpu->ip = 0x2cf6cu;
+            } else {
+                FR_G(x, 9) = 0x01000a0eu;
+                FR_G(x, 0) = 0x02a6b144u;
+                x->cpu->ip = 0x2cf54u;
+            }
+        }
+    }
+    fr_n(x, 2u);
+    fr_call(x, 0x8f1cu, fr_put_block_8f1c);
+    step_display_counter(x);
+}
+
+static void display_match_result(fr_ctx *x)
+{
+    fr_stob(x, MODE_INDEX, 9u);
+    FR_G(x, 9) = 0x01000a00u;
+    FR_G(x, 0) = 64u;
+    FR_G(x, 1) = 28u;
+    fr_n(x, 5u);
+    x->cpu->ip = 0x2cfc4u;
+    fr_call(x, 0x8ef0u, fr_fill_text_8ef0);
+
+    const uint32_t side = fr_ldob(x, 0x50004cu);
+    fr_cmpo(x, 1u, side);
+    fr_n(x, 2u);
+    int alternate = side > 1u;
+    if (!alternate) {
+        const uint32_t choice = fr_ldob(x, 0x50004eu);
+        fr_cmpo(x, side, choice);
+        alternate = side == choice;
+        fr_n(x, 3u);
+    }
+    FR_G(x, 9) = alternate ? 0x0100119au : 0x01001192u;
+    FR_G(x, 0) = alternate ? 0x02a6b3feu : 0x02a6b610u;
+    fr_n(x, 2u);
+    x->cpu->ip = alternate ? 0x2d010u : 0x2cff8u;
+    fr_call(x, 0x8f1cu, fr_put_block_8f1c);
+    if (!alternate) fr_n(x, 1u);
+    step_display_counter(x);
+}
+
 vf2_status fr_active_display_mode(vf2_model2a *machine, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {machine, cpu, VF2_OK};
     const uint32_t flags = cpu ? cpu->registers[3] : 0u;
     uint32_t mode, handler;
+    fr_body body;
 
     if (!machine || !cpu || cpu->ip != 0x2b260u || cpu->local_frame_depth != 2u)
         return VF2_ERROR_UNSUPPORTED;
     mode = fr_ldob(&x, MODE_INDEX);
     handler = fr_ld(&x, MODE_HANDLERS + 4u * mode);
-    if (x.status != VF2_OK || (!(flags & (1u << 26u)) && handler != 0x2ce40u && handler != 0x2ce80u && handler != 0x2cfa0u))
+    switch (handler) {
+    case 0x2ce24u: case 0x2cfa0u: body = step_display_counter; break;
+    case 0x2ce28u: body = display_ready; break;
+    case 0x2ce40u: body = clear_fight_panels; break;
+    case 0x2ce80u: body = advance_fight_clock; break;
+    case 0x2cefcu: body = display_round_result; break;
+    case 0x2cfa4u: body = display_match_result; break;
+    default: body = NULL; break;
+    }
+    if (x.status != VF2_OK || (!(flags & (1u << 26u)) && body == NULL))
         return VF2_ERROR_UNSUPPORTED;
 
     fr_n(&x, 1u);
@@ -607,8 +702,7 @@ vf2_status fr_active_display_mode(vf2_model2a *machine, vf2_i960_cpu *cpu)
         cpu->registers[5] = handler;
         fr_n(&x, 2u);
         cpu->ip = 0x2b278u;
-        fr_call(&x, handler, handler == 0x2ce40u ? clear_fight_panels :
-                           handler == 0x2ce80u ? advance_fight_clock : step_display_counter);
+        fr_call(&x, handler, body);
     }
     if (x.status != VF2_OK)
         return x.status;

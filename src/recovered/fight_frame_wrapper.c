@@ -92,6 +92,14 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
         (cpu->ip == 0x149ccu || cpu->ip == 0x14a4cu || cpu->ip == 0x14a64u ||
          cpu->ip == 0x14a74u || cpu->ip == 0x14a84u))
         return 0x143f8u;
+    if (cpu->local_frame_depth == 4u && cpu->ip == 0x14640u &&
+        cpu->local_frames[2].registers[2] == 0x1438cu &&
+        (cpu->local_frames[3].registers[2] == 0x14438u ||
+         cpu->local_frames[3].registers[2] == 0x14444u))
+        return cpu->local_frames[3].registers[2];
+    if (cpu->local_frame_depth == 3u && cpu->local_frames[2].registers[2] == 0x1438cu &&
+        (cpu->ip == 0x14438u || cpu->ip == 0x14444u))
+        return 0x1438cu;
     if (cpu->local_frame_depth != 3u)
         return 0u;
     resume = cpu->local_frames[2].registers[2];
@@ -327,6 +335,7 @@ static void wrapper_flag_tail(fr_ctx *x, uint32_t player)
     }
 }
 
+static vf2_status active_exchange_step(vf2_model2a *m, vf2_i960_cpu *cpu);
 static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu);
 
 vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
@@ -337,7 +346,9 @@ vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
     if (fr_active_wrapper_child_return(machine, cpu) == 0u)
         return VF2_ERROR_UNSUPPORTED;
     const uint64_t before = cpu->executed_instructions;
-    const vf2_status action_status = active_action_step(machine, cpu);
+    vf2_status action_status = active_exchange_step(machine, cpu);
+    if (action_status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before)
+        action_status = active_action_step(machine, cpu);
     if (action_status != VF2_ERROR_UNSUPPORTED || cpu->executed_instructions != before)
         return action_status;
     if (!wrapper_leaf_shape(&x)) return x.status == VF2_OK ? VF2_ERROR_UNSUPPORTED : x.status;
@@ -562,5 +573,149 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         fr_st(&x, player + 0x19cu, 0u);
         fr_n(&x, 2u);
     }
+    return action_return(&x);
+}
+
+
+/* Consume each fighter's pending contact before arbitrating the exchange.
+ * A fresh throw setup has its own movement-table continuation. */
+static vf2_status exchange_fighter_update(fr_ctx *x)
+{
+    const uint32_t player = FR_G(x, 7);
+    const uint32_t pending = fr_ld(x, player + 0x198u);
+    const uint32_t queued = fr_ld(x, player + 0x654u);
+    const uint32_t cursor = fr_ldos(x, player + 0x1aau);
+    const uint32_t point = fr_ldos(x, player + 0x62au);
+    const uint32_t kind = fr_ldob(x, player + 0x197u);
+    if (x->status != VF2_OK || (!pending && (!queued || cursor != point) && kind == 27u))
+        return VF2_ERROR_UNSUPPORTED;
+    fr_cmpo(x, 0u, pending);
+    fr_n(x, 2u);
+    if (!pending) {
+        fr_cmpo(x, 0u, queued);
+        fr_n(x, 2u);
+        if (queued) {
+            fr_cmpo(x, cursor, point);
+            fr_n(x, 3u);
+        }
+    }
+    if (pending || (queued && cursor == point)) {
+        fr_st(x, player + 0x194u, pending ? pending : queued);
+        fr_st(x, player + 0x654u, 0u);
+        fr_n(x, 3u);
+        return action_return(x);
+    }
+
+    fr_cmpo(x, 28u, kind);
+    fr_n(x, 3u);
+    if (kind == 28u) {
+        fr_stos(x, player + 0x1aau, cursor + 3u);
+        fr_n(x, 4u);
+    } else {
+        fr_n(x, 2u);
+        if (!fr_bit(x, 4u, fr_ld(x, player)) || kind == 13u) {
+            if ((fr_ld(x, player) & 16u) != 0u) {
+                fr_cmpo(x, 13u, kind);
+                fr_n(x, 1u);
+            }
+            const uint32_t request = fr_ld(x, player + 0x194u);
+            fr_cmpo(x, 0u, request);
+            fr_n(x, 2u);
+            if (request != 0u) {
+                fr_st(x, player + 0x654u, 0u);
+                fr_n(x, 2u);
+            }
+            return action_return(x);
+        }
+        fr_cmpo(x, 13u, kind);
+        fr_n(x, 1u);
+    }
+    fr_st(x, player + 0x194u, 0u);
+    fr_n(x, 2u);
+    return action_return(x);
+}
+
+static vf2_status active_exchange_step(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {m, cpu, VF2_OK};
+    uint32_t *const r = cpu->registers;
+
+    switch (cpu->ip) {
+    case 0x1442cu:
+        r[10] = FR_G(&x, 7);
+        r[11] = FR_G(&x, 8);
+        fr_n(&x, 2u);
+        return action_enter(&x, 0x14640u, 0x14438u);
+    case 0x14438u:
+        FR_G(&x, 7) = r[11];
+        FR_G(&x, 8) = r[10];
+        fr_n(&x, 2u);
+        return action_enter(&x, 0x14640u, 0x14444u);
+    case 0x14640u:
+        return exchange_fighter_update(&x);
+    case 0x14444u:
+        break;
+    default:
+        return VF2_ERROR_UNSUPPORTED;
+    }
+
+    const uint32_t first = r[10], second = r[11];
+    const uint32_t type0 = fr_ldob(&x, first + 0x19bu);
+    const uint32_t type1 = fr_ldob(&x, second + 0x19bu);
+    const uint32_t kind0 = fr_ldob(&x, first + 0x197u);
+    const uint32_t kind1 = fr_ldob(&x, second + 0x197u);
+    const int locked = type0 == 16u || type1 == 16u;
+    const uint32_t receiver = kind0 == 24u ? second : first;
+    const uint32_t defending_kind = fr_ldob(&x, receiver + 0x19fu);
+    const int restricted = (kind0 == 24u || kind1 == 24u) &&
+                           (defending_kind == 25u || defending_kind == 22u);
+
+    /* Synchronized throws and paired motions have a separate continuation. */
+    if (x.status != VF2_OK || (!locked && !restricted &&
+        (kind0 == 25u || kind0 == 27u || kind0 == 16u ||
+         kind1 == 25u || kind1 == 27u || kind1 == 16u)))
+        return VF2_ERROR_UNSUPPORTED;
+
+    fr_cmpo(&x, 16u, type0);
+    fr_n(&x, 4u);
+    if (type0 != 16u) {
+        fr_cmpo(&x, 16u, type1);
+        fr_n(&x, 2u);
+    }
+    if (!locked) {
+        fr_cmpo(&x, 24u, kind0);
+        fr_n(&x, 3u);
+        if (kind0 != 24u) {
+            fr_cmpo(&x, 24u, kind1);
+            fr_n(&x, 1u);
+            if (kind1 == 24u) fr_n(&x, 2u);
+        }
+        if (kind0 == 24u || kind1 == 24u) {
+            fr_cmpo(&x, 25u, defending_kind);
+            fr_n(&x, 2u);
+            if (defending_kind != 25u) {
+                fr_cmpo(&x, 22u, defending_kind);
+                fr_n(&x, 1u);
+            }
+            if (restricted) {
+                fr_st(&x, receiver + 0x194u, 1u << 24u);
+                fr_st(&x, receiver + 0x1a4u, fr_ld(&x, receiver + 0x1a4u) & ~1u);
+                fr_n(&x, 6u);
+            } else {
+                fr_n(&x, 2u);
+            }
+        }
+        if (!restricted) {
+            /* The four paired-action selectors are distinct comparisons.
+             * For ordinary actions only the last condition survives. */
+            fr_cmpo(&x, 16u, kind1);
+            fr_n(&x, 6u);
+        }
+    }
+    FR_G(&x, 7) = first;
+    FR_G(&x, 8) = second;
+    fr_st(&x, first + 0x198u, 0u);
+    fr_st(&x, second + 0x198u, 0u);
+    fr_n(&x, 5u);
     return action_return(&x);
 }

@@ -34,20 +34,24 @@ static vf2_status write_byte(vf2_model2a *m, uint32_t address, uint8_t value)
 
 static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
 {
-    const int first = c->entry == 0x3b038u || c->entry == 0x3aed0u;
+    const int wrapper_child = c->entry == 0x1ab74u || c->entry == 0x1442cu;
+    const int first = c->entry == 0x3b038u || c->entry == 0x3aed0u || c->entry == 0x1442cu;
     const uint32_t player = first ? FIGHTER_A : FIGHTER_B;
     uint32_t i;
 
     vf2_i960_cpu_reset(cpu, 0u, 0u, 0x1000u);
     cpu->registers[1] = 0x5ff400u;
     cpu->registers[29] = c->entry == 0x3aadcu ? REPLAY :
-                         c->entry == 0x1ab74u ? player : SIDE;
+                         c->entry == 0x2b260u ? 0x515b00u :
+                         wrapper_child ? player : SIDE;
     if (vf2_i960_cpu_enter_procedure(cpu, 0x10d54u, 0xa014u) != VF2_OK)
         return 0;
-    if (c->entry == 0x1ab74u) {
+    if (wrapper_child) {
         cpu->registers[23] = player;
+        cpu->registers[24] = first ? FIGHTER_B : FIGHTER_A;
+        const uint32_t ret = c->entry == 0x1442cu ? 0x1438cu : 0x14400u;
         if (vf2_i960_cpu_enter_procedure(cpu, 0x142f4u, RETURN) != VF2_OK ||
-            vf2_i960_cpu_enter_procedure(cpu, c->entry, 0x14400u) != VF2_OK)
+            vf2_i960_cpu_enter_procedure(cpu, c->entry, ret) != VF2_OK)
             return 0;
     } else if (vf2_i960_cpu_enter_procedure(cpu, c->entry, RETURN) != VF2_OK) {
         return 0;
@@ -107,6 +111,21 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
         WORD(player + 0x800u, 49u);  /* duration 49; no successor action */
         WORD(player + 0xbd8u, 0x5207c8u);
     }
+    if (c->entry == 0x2b260u) {
+        BYTE(0x500030u, c->condition <= 3u ? 7u : 17u);
+        WORD(0x500048u, c->condition | 17u << 16);
+        BYTE(0x50004cu, c->winner);
+        BYTE(0x50004du, c->winner);
+        BYTE(0x50004eu, (uint8_t)c->state);
+        BYTE(0x500050u, (uint8_t)c->state);
+    }
+    if (c->entry == 0x1442cu) {
+        BYTE(FIGHTER_A + 0x197u, (uint8_t)c->condition);
+        BYTE(FIGHTER_B + 0x197u, (uint8_t)c->state);
+        BYTE(FIGHTER_B + 0x19fu, (uint8_t)c->previous);
+        WORD(FIGHTER_A + 0x198u, c->buttons);
+        WORD(FIGHTER_B, c->flags);
+    }
 #undef BYTE
 #undef WORD
     return 1;
@@ -123,6 +142,7 @@ static int run_case(const uint8_t *rom, size_t rom_size,
     vf2_status status = VF2_ERROR_INVALID_ARGUMENT;
     int result = 0;
     const uint32_t stop = test->entry == 0x1ab74u ? 0x28918u :
+                          test->entry == 0x1442cu ? 0x1438cu :
                           test->entry == 0x3aadcu && test->condition >= 4u ? 0x3aec4u : RETURN;
 
     if (vf2_native_runtime_initialize(&state, 4u) != VF2_OK)
@@ -628,6 +648,13 @@ int main(int argc, char **argv)
         {0x1ab74u, 0, 0, 0, 0, 48, 0, 0, 0},   /* below duration */
         {0x1ab74u, 0, 0, 0, 0, 49, 0, 0, 0},   /* exactly at last key */
         {0x1ab74u, 0, 0, 0, 0, 50, 0, 0, 0},   /* hold last key */
+        {0x2b260u, 2, 0, 0, 0, 0, 0, 0, 0},     /* countdown-only HUD */
+        {0x2b260u, 3, 0, 0, 0, 0, 0, 0, 0},     /* ready graphic */
+        {0x2b260u, 8, 1, 0, 0, 0, 0, 0, 0},     /* ring-out result */
+        {0x2b260u, 8, 0, 0, 0, 0, 0, 2, 0},     /* draw */
+        {0x2b260u, 10, 1, 0, 0, 0, 0, 0, 0},    /* match result */
+        {0x1442cu, 0, 0, 0, 0, 0, 0, 0, 0},     /* ordinary exchange */
+        {0x1442cu, 24, 0, 0x11u, 22, 0, 0x100u, 0, 0}, /* carry a pending request */
     };
     static const struct orbit_case orbits[] = {
         {7, 0, 0, 1, 2, 0, 1, 0, 0},      /* special yaw */
