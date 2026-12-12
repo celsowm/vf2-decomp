@@ -247,3 +247,206 @@ void fr_camera_victory_6aec4(fr_ctx *x)
     fr_n(x, 1u);
     fr_call(x, UINT32_C(0x0006afe0), look_6afe0);
 }
+
+/* Clamp the result camera's height for the two stage profiles that
+ * provide an explicit upper bound. */
+static void result_height_6bf64(fr_ctx *x)
+{
+    const uint32_t profile = fr_ldob(x, 0x500064u);
+
+    fr_cmpo(x, 9u, profile);
+    fr_n(x, 3u);
+    if (profile != 9u) {
+        fr_cmpo(x, 4u, profile);
+        fr_n(x, 2u);
+        if (profile != 4u) return;
+    }
+    const uint32_t cap = fr_ld(x, FR_G(x, 5) + 0x54u);
+    fr_cmpr(x, FR_G(x, 1), cap);
+    fr_n(x, 3u);
+    if (x->cpu->compare_result == VF2_I960_COMPARE_GREATER) {
+        FR_G(x, 1) = cap;
+        fr_n(x, 1u);
+    }
+}
+
+static void result_camera_6b27c(fr_ctx *x)
+{
+    uint32_t aim[3];
+
+    FR_G(x, 5) = fr_ld(x, WIN_TASK);
+    FR_G(x, 6) = fr_ld(x, CAMERA_TASK);
+    load3(x, fr_ld(x, FR_G(x, 5) + 0x74u) + 0x1f4u, aim);
+    for (unsigned i = 0u; i < 3u; ++i) FR_G(x, i) = aim[i];
+    FR_G(x, 3) = FR_G(x, 5) + 0x50u;
+    FR_G(x, 4) = 0x3c23d70au;
+    fr_n(x, 7u);
+    x->cpu->ip = 0x6b2a8u;
+    fr_call(x, 0x6b130u, approach_6b130);
+    store3(x, FR_G(x, 5) + 0x50u);
+    load3(x, FR_G(x, 5) + 0x44u, aim);
+    for (unsigned i = 0u; i < 3u; ++i) FR_G(x, i) = aim[i];
+    FR_G(x, 3) = FR_G(x, 6) + 0x18u;
+    FR_G(x, 4) = 0x3c23d70au;
+    fr_n(x, 4u);
+    x->cpu->ip = 0x6b2c0u;
+    fr_call(x, 0x6b130u, approach_6b130);
+    x->cpu->ip = 0x6b2c4u;
+    fr_call(x, 0x6bf64u, result_height_6bf64);
+    store3(x, FR_G(x, 6) + 0x18u);
+    const uint32_t minimum = 0x3dcccccdu;
+    const uint32_t height = fr_ld(x, FR_G(x, 6) + 0x1cu);
+    fr_cmpr(x, height, minimum);
+    fr_n(x, 5u);
+    if (!fr_ge(x)) {
+        fr_st(x, FR_G(x, 6) + 0x1cu, minimum);
+        fr_n(x, 1u);
+    }
+    x->cpu->ip = 0x6b2e4u;
+    fr_call(x, 0x6afe0u, look_6afe0);
+}
+
+/* Some camera profiles mark the opposite character for the next
+ * scene when the heading shows the stage's constrained side. */
+static void result_mark_6bf98(fr_ctx *x)
+{
+    const uint32_t profile = fr_ldob(x, 0x500064u);
+    const uint32_t camera = FR_G(x, 6);
+
+    fr_cmpo(x, profile, 5u);
+    fr_n(x, 4u);
+    if (profile == 5u) {
+        const uint32_t heading = fr_ldos(x, camera + 0x26u);
+        fr_cmpo(x, heading, 0x9c71u);
+        fr_n(x, 3u);
+        if (heading < 0x9c71u) return;
+        fr_cmpo(x, heading, 0xe38eu);
+        fr_n(x, 2u);
+        if (heading > 0xe38eu) return;
+        fr_n(x, 1u);
+    } else {
+        fr_cmpo(x, profile, 6u);
+        fr_n(x, 2u);
+        if (profile == 6u) {
+            fr_n(x, 1u);
+        } else {
+            fr_cmpo(x, profile, 8u);
+            fr_n(x, 2u);
+            if (profile != 8u) {
+                fr_n(x, 1u);
+                return;
+            }
+            const uint32_t heading = fr_ldos(x, camera + 0x26u);
+            fr_cmpo(x, heading, 0xf1c7u);
+            fr_n(x, 3u);
+            if (heading <= 0xf1c7u) {
+                fr_cmpo(x, heading, 0x871cu);
+                fr_n(x, 2u);
+                if (heading >= 0x871cu) {
+                    fr_n(x, 1u);
+                    return;
+                }
+            }
+        }
+    }
+
+    const uint32_t side = fr_ldob(x, FR_G(x, 0) + 4u);
+    const uint32_t other = fr_ld(x, 0x500804u + 4u * (1u - side));
+    const uint32_t action = fr_ld(x, other + 0x1a4u);
+    fr_n(x, 5u);
+    if (fr_bit(x, 22u, action)) {
+        fr_st(x, 0x500068u, fr_ld(x, 0x500068u) | (1u << 24u));
+        fr_n(x, 3u);
+    } else {
+        fr_cmpo(x, 0u, side);
+        fr_stob(x, camera + 0x2d4u, side == 0u ? 1u : 2u);
+        fr_n(x, side == 0u ? 5u : 4u);
+    }
+}
+
+static void result_camera_begin_6b19c(fr_ctx *x)
+{
+    uint32_t aim[3], offset[3], yaw, type, slot, table;
+
+    FR_G(x, 5) = fr_ld(x, WIN_TASK);
+    FR_G(x, 6) = fr_ld(x, CAMERA_TASK);
+    const uint32_t winner = fr_ld(x, FR_G(x, 5) + 0x74u);
+    (void)fr_ld(x, FR_G(x, 5) + 0x78u);
+    fr_st(x, FR_G(x, 6), fr_ld(x, FR_G(x, 6)) & ~(1u << 3u));
+    fr_st(x, FR_G(x, 6), fr_ld(x, FR_G(x, 6)) & ~(1u << 4u));
+    load3(x, winner + 0x1f4u, aim);
+    for (unsigned i = 0u; i < 3u; ++i) FR_G(x, i) = aim[i];
+    store3(x, FR_G(x, 5) + 0x50u);
+    yaw = fr_ldos(x, winner + 0x26u);
+    type = fr_ldob(x, winner + 0x1b1u);
+    fr_cmpo(x, 8u, type);
+    fr_n(x, 15u);
+    if (type == 8u) {
+        fr_st(x, FR_G(x, 6), fr_ld(x, FR_G(x, 6)) | (1u << 4u));
+        yaw -= 0x4000u;
+        fr_n(x, 5u);
+    }
+    slot = 12u * (fr_ldob(x, 0x500055u) & 3u);
+    table = type == 8u ? 0x7be58u : type == 10u ? 0x7be88u : 0x7be28u;
+    load3(x, table + slot, offset);
+    fr_cmpo(x, 10u, type);
+    fr_n(x, type == 8u || type == 10u ? 8u : 7u);
+
+    fr_fifo(x, 0x2d805b5bu);
+    fr_fifo(x, yaw);
+    fr_fifo(x, offset[0]);
+    fr_fifo(x, offset[2]);
+    FR_G(x, 0) = fr_addr(FR_G(x, 0), fr_fifo_read(x));
+    FR_G(x, 1) = fr_addr(FR_G(x, 1), offset[1]);
+    FR_G(x, 2) = fr_addr(FR_G(x, 2), fr_fifo_read(x));
+    fr_n(x, 11u);
+    x->cpu->ip = 0x6b25cu;
+    fr_call(x, 0x6bf64u, result_height_6bf64);
+    store3(x, FR_G(x, 5) + 0x44u);
+    store3(x, FR_G(x, 6) + 0x18u);
+    fr_n(x, 2u);
+    x->cpu->ip = 0x6b268u;
+    fr_call(x, 0x6afe0u, look_6afe0);
+    FR_G(x, 0) = fr_ld(x, FR_G(x, 5) + 0x78u);
+    fr_n(x, 1u);
+    x->cpu->ip = 0x6b270u;
+    fr_call(x, 0x6bf98u, result_mark_6bf98);
+    fr_stob(x, FR_G(x, 6) + 0x40u, fr_ldob(x, FR_G(x, 6) + 0x40u) + 1u);
+    fr_n(x, 3u);
+    result_camera_6b27c(x);
+}
+
+vf2_status fr_result_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    uint32_t *r, mode;
+
+    if (machine == NULL || cpu == NULL || cpu->ip != 0x1d458u ||
+        cpu->local_frame_depth != 2u ||
+        (fr_ld(&x, FR_G(&x, 13)) & (1u << 6u)) != 0u ||
+        (fr_ld(&x, 0x508000u) & (1u << 5u)) != 0u ||
+        x.status != VF2_OK)
+        return VF2_ERROR_UNSUPPORTED;
+
+    mode = fr_ldob(&x, FR_G(&x, 13) + 0x40u);
+    if ((mode != 5u && mode != 6u) || x.status != VF2_OK)
+        return VF2_ERROR_UNSUPPORTED;
+
+    r = cpu->registers;
+    fr_fifo(&x, 0x0b001616u);
+    fr_fifo(&x, fr_ld(&x, 0x501084u));
+    fr_fifo(&x, 0x435f3333u);
+    fr_st(&x, FR_G(&x, 13) + 0x5cu, fr_fifo_read(&x));
+    fr_fifo(&x, 0x0b001616u);
+    fr_fifo(&x, fr_ld(&x, 0x501088u));
+    fr_fifo(&x, 0x432ccccdu);
+    r[15] = fr_fifo_read(&x);
+    fr_st(&x, FR_G(&x, 13) + 0x60u, r[15]);
+    r[3] = mode;
+    r[4] = mode == 5u ? 0x6b19cu : 0x6b27cu;
+    fr_cc(&x, VF2_I960_COMPARE_NONE);
+    fr_n(&x, 23u);
+    cpu->ip = 0x1d4d8u;
+    fr_call(&x, r[4], mode == 5u ? result_camera_begin_6b19c : result_camera_6b27c);
+    return x.status;
+}

@@ -5802,9 +5802,23 @@ execute_coli_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
     const uint64_t start_instructions = cpu->executed_instructions;
     const uint64_t start_calls = cpu->procedure_calls;
     const uint64_t start_returns = cpu->procedure_returns;
-    vf2_status status = cpu->ip == UINT32_C(0x000225cc)
-        ? vf2_hybrid_coli_stage_two_hit_execute(machine, cpu)
-        : fr_coli_task_run(machine, cpu);
+    vf2_status status;
+
+    if (cpu->ip == 0x221ccu && cpu->local_frame_depth == 2u &&
+        cpu->registers[29] == 0x514980u) {
+        fr_ctx x = {machine, cpu, VF2_OK};
+        const uint32_t task = FR_G(&x, 13);
+
+        fr_st(&x, task + 0x0cu, 0x221e8u);
+        fr_st(&x, task + 0x90u, 0u);
+        fr_st(&x, task + 0x13cu, 0u);
+        fr_n(&x, 6u);
+        status = x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
+    } else if (cpu->ip == 0x225ccu) {
+        status = vf2_hybrid_coli_stage_two_hit_execute(machine, cpu);
+    } else {
+        status = fr_coli_task_run(machine, cpu);
+    }
 
     if (status != VF2_OK) {
         return status;
@@ -6175,6 +6189,20 @@ static int active_camera_needs_diagnostic(vf2_model2a *machine, const vf2_i960_c
            mode == 2u;
 }
 
+/* Late-round camera modes share the same task. Mode 5/6 composes in C;
+ * other result presentations stay visible as isolated diagnostic work. */
+static int result_camera_needs_diagnostic(vf2_model2a *machine, const vf2_i960_cpu *cpu)
+{
+    uint8_t stage = 0u, phase = 0u;
+
+    return machine != NULL && cpu != NULL && cpu->local_frame_depth == 2u &&
+           (cpu->ip == 0x1d458u || cpu->ip == 0x1d4d8u || cpu->ip == 0x1d660u) &&
+           cpu->registers[29] == 0x515400u &&
+           vf2_model2a_read(machine, 0x500054u, &stage, 1u) == VF2_OK && stage == 2u &&
+           vf2_model2a_read(machine, 0x500030u, &phase, 1u) == VF2_OK &&
+           (phase == 17u || phase == 4u);
+}
+
 static int active_display_needs_diagnostic(vf2_model2a *machine, const vf2_i960_cpu *cpu)
 {
     uint8_t stage = 0u, phase = 0u;
@@ -6182,7 +6210,8 @@ static int active_display_needs_diagnostic(vf2_model2a *machine, const vf2_i960_
     return machine != NULL && cpu != NULL && (cpu->ip == 0x2b1f8u || cpu->ip == 0x2b25cu || cpu->ip == 0x2b260u) &&
            cpu->local_frame_depth == 2u && cpu->registers[29] == 0x00515b00u &&
            vf2_model2a_read(machine, 0x00500054u, &stage, 1u) == VF2_OK && stage == 2u &&
-           vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK && phase >= 9u && phase <= 14u;
+           vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK &&
+           ((phase >= 9u && phase <= 14u) || phase == 17u || phase == 4u);
 }
 
 static vf2_status
@@ -6206,6 +6235,7 @@ execute_second_scheduler_wrapper_interpreter(
          !native_next_round_side_task(cpu->ip) &&
          !(cpu->ip == 0x13f08u && fr_active_wrapper_supported(machine, cpu)) &&
          !active_camera_needs_diagnostic(machine, cpu) &&
+         !result_camera_needs_diagnostic(machine, cpu) &&
          !active_display_needs_diagnostic(machine, cpu) &&
          fr_active_wrapper_child_return(machine, cpu) == 0u &&
          fr_result_pose_child_return(cpu) == 0u &&
@@ -6218,7 +6248,8 @@ execute_second_scheduler_wrapper_interpreter(
     if (!boundary.resume_address) boundary.resume_address = fr_result_pose_child_return(cpu);
     if (!boundary.resume_address) boundary.resume_address = fr_replay_curve_diagnostic_return(cpu);
     if (!boundary.resume_address) boundary.resume_address = fr_replay_diagnostic_return(cpu);
-    if (active_camera_needs_diagnostic(machine, cpu) || active_display_needs_diagnostic(machine, cpu))
+    if (active_camera_needs_diagnostic(machine, cpu) || result_camera_needs_diagnostic(machine, cpu) ||
+        active_display_needs_diagnostic(machine, cpu))
         boundary.resume_address = cpu->ip == 0x2b25cu ? 0x2b260u :
                                   cpu->local_frames[1].registers[2];
     status = native_arch_interpreter_run(machine, cpu, UINT64_C(1000000),
@@ -7255,7 +7286,8 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             local_report.recovered_procedure_returns =
                 bridge_report.recovered_procedure_returns;
         }
-    } else if (state->split_stage_two_wrapper && active_camera_needs_diagnostic(machine, cpu)) {
+    } else if (state->split_stage_two_wrapper && (active_camera_needs_diagnostic(machine, cpu) ||
+                                                result_camera_needs_diagnostic(machine, cpu))) {
         const uint64_t before = cpu->executed_instructions;
         const uint64_t calls = cpu->procedure_calls;
         const uint64_t returns = cpu->procedure_returns;
@@ -7278,6 +7310,8 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             status = vf2_i960_cpu_return_procedure(cpu, machine);
             if (status == VF2_OK)
                 ++cpu->executed_instructions;
+        } else if (result_camera_needs_diagnostic(machine, cpu)) {
+            status = fr_result_camera_prefix(machine, cpu);
         } else
             status = fr_active_camera_prefix(machine, cpu);
         if (status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before) {
@@ -7313,12 +7347,22 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
     } else if (cpu->ip == VF2_NATIVE_RECORD_ENTRY ||
                cpu->ip == VF2_NATIVE_RECORD_BODY) {
         status = execute_record_task(machine, cpu, &local_report);
-    } else if (cpu->ip == UINT32_C(0x000225cc)) {
+    } else if (cpu->ip == UINT32_C(0x000225cc) ||
+               (state->split_stage_two_wrapper && cpu->ip == 0x221ccu)) {
         status = execute_coli_task(machine, cpu, &local_report);
     } else if ((cpu->ip == VF2_NATIVE_COLI_TASK_ENTRY ||
                 cpu->ip == UINT32_C(0x0002223c)) &&
                coli_task_supported(machine, cpu)) {
         status = execute_coli_task(machine, cpu, &local_report);
+    } else if (state->split_stage_two_wrapper && cpu->ip == 0x51d3cu) {
+        const uint64_t before = cpu->executed_instructions;
+
+        status = fr_sampling_init(machine, cpu);
+        if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count = cpu->executed_instructions - before;
+        }
     } else if (cpu->ip == VF2_NATIVE_SAMPLING_TASK_ENTRY) {
         status = execute_sampling_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_NATIVE_GAME_INFO_TASK_ENTRY &&

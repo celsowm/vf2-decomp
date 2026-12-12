@@ -237,6 +237,7 @@ vf2_status fr_coli_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
  * CPU opponent. Every branch is translated. */
 void fr_sampling_task_51e7c(fr_ctx *x);
 vf2_status fr_sampling_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
+vf2_status fr_sampling_init(vf2_model2a *m, vf2_i960_cpu *cpu);
 
 /* fight_frame_info.c: get_game_info (0x1645c), each fighter's view of
  * itself and its opponent. Supported unless a fighter's 0x821 index is
@@ -271,6 +272,7 @@ vf2_status fr_active_display_hud(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_display_mode(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_display_events(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu);
+vf2_status fr_result_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_camera_heading(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_camera_allowance(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_camera_rotate(vf2_model2a *machine, vf2_i960_cpu *cpu);

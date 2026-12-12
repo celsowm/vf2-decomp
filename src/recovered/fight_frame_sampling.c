@@ -1237,3 +1237,77 @@ vf2_status fr_sampling_task_run(vf2_model2a *m, vf2_i960_cpu *cpu)
     }
     return fr_run_entered(m, cpu, fr_sampling_task_51e7c);
 }
+
+/* Initialize the per-fighter move recorder. The persisted sample replay
+ * (flag 0 at +0x1fd) is a separate path, not a cleared live recorder. */
+vf2_status fr_sampling_init(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    uint32_t flags, *r;
+    const uint32_t task = cpu == NULL ? 0u : FR_G(&x, 13);
+
+    if (machine == NULL || cpu == NULL || cpu->ip != 0x51d3cu ||
+        cpu->local_frame_depth != 2u || task != 0x514e00u ||
+        (fr_ldob(&x, task + 0x1fdu) & 1u) != 0u || x.status != VF2_OK)
+        return VF2_ERROR_UNSUPPORTED;
+
+    r = cpu->registers;
+    FR_G(&x, 2) = 0x56f000u;
+    FR_G(&x, 4) = 0x560000u;
+    FR_G(&x, 5) = 0x1d00000u;
+    FR_G(&x, 7) = fr_ld(&x, 0x500804u);
+    FR_G(&x, 8) = fr_ld(&x, 0x500808u);
+    for (unsigned i = 0u; i < 3u; ++i) fr_st(&x, task + 0x40u + 4u * i, 0u);
+    for (unsigned i = 0u; i < 2u; ++i) {
+        fr_st(&x, task + 0x54u + 4u * i, 0u);
+        fr_st(&x, task + 0x5cu + 4u * i, UINT32_MAX);
+    }
+    r[12] = r[13] = UINT32_MAX;
+    r[14] = 0u;
+    for (unsigned i = 0u; i < 3u; ++i) {
+        fr_st(&x, task + 0x64u + 8u * i, fr_ld(&x, FR_G(&x, 7) + 0x1230u + 4u * i));
+        fr_st(&x, task + 0x68u + 8u * i, fr_ld(&x, FR_G(&x, 8) + 0x1230u + 4u * i));
+    }
+    FR_G(&x, 1) = 1u;
+    r[10] = 0u;
+    fr_stob(&x, task + 0x1fdu, 0u);
+    flags = fr_ldos(&x, 0x500088u);
+    r[11] = flags;
+    fr_n(&x, 30u);
+    if (!fr_bit(&x, 8u, flags)) {
+        fr_n(&x, 1u);
+        if (!fr_bit(&x, 7u, flags)) {
+            const uint32_t control = fr_ld(&x, 0x500070u);
+
+            fr_cmpo(&x, 0u, control);
+            r[12] = r[13] = r[14] = 0u;
+            fr_n(&x, 4u);
+            if (control == 0u) {
+                fr_st(&x, 0x5001c0u, 0u);
+                fr_stob(&x, task + 0x230u, 0u);
+                fr_stos(&x, task + 0x244u, 0u);
+                for (unsigned i = 0u; i < 4u; ++i)
+                    fr_st(&x, task + 0x234u + 4u * i, 0u);
+                fr_stob(&x, task + 0x246u, 0u);
+                fr_stob(&x, task + 0x247u, 0u);
+                fr_n(&x, 8u);
+                if (!fr_bit(&x, 5u, flags)) {
+                    const uint32_t first = FR_G(&x, 7);
+                    FR_G(&x, 7) = FR_G(&x, 8);
+                    FR_G(&x, 8) = first;
+                    fr_n(&x, 3u);
+                }
+                r[13] = fr_ldob(&x, FR_G(&x, 7) + 0x1b1u);
+                fr_stob(&x, task + 0x231u, r[13]);
+                r[14] = fr_ldob(&x, 0x50a14u + r[13]);
+                fr_stob(&x, task + 0x232u, r[14]);
+                fr_n(&x, 4u);
+            }
+        }
+    }
+    r[15] = 0x51e7cu;
+    fr_st(&x, task + 0x0cu, r[15]);
+    fr_n(&x, 2u);
+    cpu->ip = r[15];
+    return x.status;
+}
