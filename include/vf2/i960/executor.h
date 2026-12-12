@@ -151,6 +151,20 @@ vf2_status vf2_i960_cpu_enter_interrupt(
     uint32_t level
 );
 
+/* cvtri/cvtzri: convert a real to a 32-bit integer, rounding by the AC
+ * rounding control (or truncating). A NaN, an infinity or a value out of
+ * the 32-bit range is a floating invalid-operation exception. With that
+ * exception masked (AC bit 26) the processor delivers the integer
+ * indefinite 0x80000000; with it unmasked the fault is not modeled and the
+ * call refuses. Like the other floating-point instructions here, the
+ * sticky exception flags in AC are not modeled. */
+vf2_status vf2_i960_convert_real_to_integer(
+    const vf2_i960_cpu *cpu,
+    uint32_t bits,
+    bool truncate,
+    uint32_t *result
+);
+
 vf2_status vf2_i960_step(
     vf2_i960_cpu *cpu,
     vf2_model2a *machine,

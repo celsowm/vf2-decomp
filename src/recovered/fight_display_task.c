@@ -17,7 +17,10 @@
  * differ, and stores the ring indices and the task word back.
  *
  * The mode handlers admitted here, 0x2db88..0x2db90, all branch to 0x2dae8,
- * which decrements the signed halfword at 0x50004a. */
+ * which decrements the signed halfword at 0x50004a. So does 0x2d174 (mode
+ * 18, after the round's replay) on the seven frames in eight where the low
+ * bits of the frame counter 0x500020 are nonzero; on the eighth it first
+ * redraws blinking text, which is not ported. */
 #include "vf2/recovered/fight_display_task.h"
 
 #define DISPLAY_TASK_ENTRY UINT32_C(0x0002b1f8)
@@ -29,6 +32,9 @@
 #define MODE_INDEX UINT32_C(0x00500048)
 #define MODE_HANDLERS UINT32_C(0x0003178c)
 #define MODE_COUNTER UINT32_C(0x0050004a)
+#define FRAME_COUNTER UINT32_C(0x00500020)
+/* Mode 18, the screen after the round's replay. */
+#define RESULT_HANDLER UINT32_C(0x0002d174)
 #define SOUND_LATCH UINT32_C(0x01c00008)
 
 /* Event bits 0x2ab94 services before the phase check. */
@@ -124,6 +130,7 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
     uint32_t head = 0u;
     uint32_t tail = 0u;
     uint32_t counter = 0u;
+    uint32_t frame = 0u;
     uint64_t helper = 0u;
     uint32_t task = 0u;
     int bit26 = 0;
@@ -160,8 +167,20 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
         (task_word & (PRE_EVENT_BITS | PENDING_EVENT_BITS)) != 0u ||
         (run_mode != 2u && run_mode != 3u && (phase == 8u || phase == 9u)) ||
         (!bit26 && handler != UINT32_C(0x0002db88) &&
-         handler != UINT32_C(0x0002db8c) && handler != UINT32_C(0x0002db90))) {
+         handler != UINT32_C(0x0002db8c) && handler != UINT32_C(0x0002db90) &&
+         handler != RESULT_HANDLER)) {
         return VF2_ERROR_UNSUPPORTED;
+    }
+    if (!bit26 && handler == RESULT_HANDLER) {
+        status = vf2_model2a_read_u32(machine, FRAME_COUNTER, &frame);
+        if (status != VF2_OK) {
+            return status;
+        }
+        /* Every eighth frame it redraws the blinking text (0x8f1c or
+         * 0x8ef0), which is not ported here. */
+        if ((frame & 7u) == 0u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
     }
 
     /* 0x2ab94 */
@@ -218,6 +237,14 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
     }
     if (status != VF2_OK) {
         return status;
+    }
+    if (handler == RESULT_HANDLER) {
+        /* ld, shlo, shro, cmpobne (0 against the nonzero low bits of the
+         * frame counter: less), b 0x2dae8, then the shared stub. */
+        cpu->arithmetic_control =
+            (cpu->arithmetic_control & ~UINT32_C(7)) | 4u;
+        cpu->compare_result = VF2_I960_COMPARE_LESS;
+        return finish(machine, cpu, 8u + helper + 5u + 9u, 2u);
     }
     /* bbs, ldob, ld, callx, the five-instruction stub and the final ret. */
     return finish(machine, cpu, 8u + helper + 5u + 5u, 2u);

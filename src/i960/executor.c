@@ -259,7 +259,11 @@ static void compare_signed(vf2_i960_cpu *cpu, uint32_t left, uint32_t right)
     }
 }
 
-static vf2_status convert_real_to_integer(
+enum {
+    I960_AC_FLOAT_INVALID_MASK = UINT32_C(1) << 26u
+};
+
+vf2_status vf2_i960_convert_real_to_integer(
     const vf2_i960_cpu *cpu,
     uint32_t bits,
     bool truncate,
@@ -270,43 +274,49 @@ static vf2_status convert_real_to_integer(
     double rounded = 0.0;
     unsigned mode = 0u;
 
-    if (cpu == NULL || result == NULL || !isfinite(value)) {
-        return VF2_ERROR_UNSUPPORTED;
+    if (cpu == NULL || result == NULL) {
+        return VF2_ERROR_INVALID_ARGUMENT;
     }
-    if (truncate) {
-        rounded = trunc((double)value);
-    } else {
-        mode = (unsigned)((cpu->arithmetic_control >> 30u) & 3u);
-        switch (mode) {
-        case 0u: {
-            const double lower = floor((double)value);
-            const double fraction = (double)value - lower;
-            if (fraction < 0.5) {
-                rounded = lower;
-            } else if (fraction > 0.5) {
-                rounded = lower + 1.0;
-            } else {
-                rounded = fmod(fabs(lower), 2.0) == 0.0
-                    ? lower : lower + 1.0;
-            }
-            break;
-        }
-        case 1u:
-            rounded = floor((double)value);
-            break;
-        case 2u:
-            rounded = ceil((double)value);
-            break;
-        case 3u:
-        default:
+    if (isfinite(value)) {
+        if (truncate) {
             rounded = trunc((double)value);
-            break;
+        } else {
+            mode = (unsigned)((cpu->arithmetic_control >> 30u) & 3u);
+            switch (mode) {
+            case 0u: {
+                const double lower = floor((double)value);
+                const double fraction = (double)value - lower;
+                if (fraction < 0.5) {
+                    rounded = lower;
+                } else if (fraction > 0.5) {
+                    rounded = lower + 1.0;
+                } else {
+                    rounded = fmod(fabs(lower), 2.0) == 0.0
+                        ? lower : lower + 1.0;
+                }
+                break;
+            }
+            case 1u:
+                rounded = floor((double)value);
+                break;
+            case 2u:
+                rounded = ceil((double)value);
+                break;
+            case 3u:
+            default:
+                rounded = trunc((double)value);
+                break;
+            }
+        }
+        if (rounded >= (double)INT32_MIN && rounded <= (double)INT32_MAX) {
+            *result = (uint32_t)(int32_t)rounded;
+            return VF2_OK;
         }
     }
-    if (rounded < (double)INT32_MIN || rounded > (double)INT32_MAX) {
+    if ((cpu->arithmetic_control & I960_AC_FLOAT_INVALID_MASK) == 0u) {
         return VF2_ERROR_UNSUPPORTED;
     }
-    *result = (uint32_t)(int32_t)rounded;
+    *result = UINT32_C(0x80000000);
     return VF2_OK;
 }
 
@@ -1098,7 +1108,7 @@ static vf2_status execute_instruction(
         if (status != VF2_OK) {
             return status;
         }
-        status = convert_real_to_integer(
+        status = vf2_i960_convert_real_to_integer(
             cpu, first, strcmp(mnemonic, "cvtzri") == 0, &converted
         );
         if (status != VF2_OK) {
