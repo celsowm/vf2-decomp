@@ -156,4 +156,8 @@ int fr_objects_idle(fr_ctx *x);
 /* Nonzero when the stage profile only takes ported branches. */
 int fr_stage_supported(fr_ctx *x);
 
+/* Selector 9 phase 2, the round setup (fight_frame_round.c). */
+int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
+vf2_status fr_round_dispatch_a6c0(vf2_model2a *m, vf2_i960_cpu *cpu);
+
 #endif

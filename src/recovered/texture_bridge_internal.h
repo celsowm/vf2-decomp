@@ -394,4 +394,9 @@ vf2_status execute_main_texture_orchestrator_call(vf2_model2a *machine, vf2_i960
 vf2_status execute_main_frame_timer_call(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
 vf2_status execute_interrupt_initial_cluster(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
 
+/* Selector 9 phase 2 (round setup) translated in fight_frame_round.c:
+ * the check reads only; the run starts at 0xa6c0's entry. */
+int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
+vf2_status fr_round_dispatch_a6c0(vf2_model2a *m, vf2_i960_cpu *cpu);
+
 #endif

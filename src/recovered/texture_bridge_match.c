@@ -21412,15 +21412,12 @@ vf2_status execute_frame_dispatch_tick(
     if (selector == UINT8_C(9)) {
         uint32_t pointer = 0u;
         uint32_t descriptor = 0u;
-        uint32_t descriptor_flags = 0u;
         uint32_t flags_value = 0u;
         uint32_t mode_value = 0u;
-        uint8_t task_mode = 0u;
         uint8_t phase = 0u;
         uint8_t zero = 0u;
         uint8_t one = UINT8_C(1);
         uint8_t two = UINT8_C(2);
-        uint8_t next_mode = 0u;
         uint16_t profile_halfword = 0u;
 
         /* 0xd380 is the selector-9 dispatcher.  The current boot path has
@@ -21429,6 +21426,27 @@ vf2_status execute_frame_dispatch_tick(
          * later selector-9 modes consume these bytes directly. */
         if (target != UINT32_C(0x0000d380)) {
             return VF2_ERROR_UNSUPPORTED;
+        }
+        if (fr_round_dispatch_supported(machine, cpu)) {
+            const uint64_t instructions = cpu->executed_instructions;
+            const uint64_t calls = cpu->procedure_calls;
+            const uint64_t returns = cpu->procedure_returns;
+
+            status = fr_round_dispatch_a6c0(machine, cpu);
+            if (status != VF2_OK) {
+                return status;
+            }
+            report->kind = VF2_HYBRID_BRIDGE_FRAME_DISPATCH_TICK;
+            report->entry_address = VF2_FRAME_DISPATCH_TICK_ENTRY;
+            report->exit_address = cpu->ip;
+            report->iterations = UINT64_C(1);
+            report->recovered_instruction_count =
+                cpu->executed_instructions - instructions;
+            report->recovered_procedure_calls = cpu->procedure_calls - calls;
+            report->recovered_procedure_returns =
+                cpu->procedure_returns - returns;
+            report->cpu_poststate_applied = 1;
+            return VF2_OK;
         }
         status = vf2_model2a_read(
             machine, UINT32_C(0x00500030), &phase, sizeof(phase)
@@ -22239,237 +22257,13 @@ vf2_status execute_frame_dispatch_tick(
             report->cpu_poststate_applied = 1;
             return VF2_OK;
         }
-        if (status == VF2_OK && phase != UINT8_C(2)) {
-            return VF2_ERROR_UNSUPPORTED;
-        }
         if (status == VF2_OK) {
-            /* Phase 2 (0xd94c) is the round setup: besides the state
-             * below it runs the 0x43888 queue, the 0x24314 copy, 0x6d85c,
-             * 0xd918 and 0x43fd0, about 225k instructions on the first
-             * fight frame. None of that is translated, so the modelled
-             * tail below (a flat 420 instructions) never matches the ROM;
-             * refuse until those callees are recovered. */
-            return VF2_ERROR_UNSUPPORTED;
+            /* Phase 2 (0xd94c, the round setup) runs translated through
+             * fr_round_dispatch_a6c0 above; a case it does not cover
+             * refuses here. */
+            status = VF2_ERROR_UNSUPPORTED;
         }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine, UINT32_C(0x00500068), &flags_value
-            );
-        }
-        if (status == VF2_OK &&
-            (flags_value & (UINT32_C(1) << 5u)) == 0u) {
-            return VF2_ERROR_UNSUPPORTED;
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(
-                machine, UINT32_C(0x00500068),
-                flags_value & ~(UINT32_C(1) << 23u)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read(
-                machine, UINT32_C(0x0050004c), &task_mode, sizeof(task_mode)
-            );
-        }
-        if (status == VF2_OK) {
-            profile_halfword = task_mode != 0u
-                ? UINT16_C(0xa70a) : UINT16_C(0xa708);
-            status = write_u16(
-                machine, UINT32_C(0x005000a0), profile_halfword
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine, UINT32_C(0x00500804), &pointer
-            );
-        }
-        if (status == VF2_OK) {
-            status = write_u16(
-                machine, pointer + UINT32_C(0x01ac), profile_halfword
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine, UINT32_C(0x00500808), &pointer
-            );
-        }
-        if (status == VF2_OK) {
-            status = write_u16(
-                machine, pointer + UINT32_C(0x01ac), profile_halfword
-            );
-        }
-        if (status == VF2_OK) {
-            status = phase16_update_descriptor(
-                machine, UINT32_C(0x0050081c), UINT32_C(1) << 31u,
-                0u, UINT32_C(0x0001b9ac), 1
-            );
-        }
-        if (status == VF2_OK) {
-            status = phase16_update_descriptor(
-                machine, UINT32_C(0x00500828), UINT32_C(1) << 31u,
-                0u, UINT32_C(0x000221cc), 1
-            );
-        }
-        if (status == VF2_OK) {
-            status = phase16_update_descriptor(
-                machine, UINT32_C(0x00500850), UINT32_C(1) << 31u,
-                0u, UINT32_C(0x00051d3c), 1
-            );
-        }
-        if (status == VF2_OK) {
-            status = phase16_update_descriptor(
-                machine, UINT32_C(0x00500824), UINT32_C(1) << 31u,
-                0u, UINT32_C(0x0001645c), 1
-            );
-        }
-        if (status == VF2_OK) {
-            status = phase16_update_descriptor(
-                machine, UINT32_C(0x0050084c), UINT32_C(1) << 31u,
-                0u, UINT32_C(0x0002eaa0), 1
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine, UINT32_C(0x00500804), &pointer
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(
-                machine, pointer + UINT32_C(0x069c), &zero, sizeof(zero)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(
-                machine, pointer + UINT32_C(0x069d), &one, sizeof(one)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine, UINT32_C(0x00500834), &pointer
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(machine, pointer, &descriptor);
-        }
-        if (status == VF2_OK) {
-            descriptor_flags =
-                (descriptor & ~(UINT32_C(1) << 30u)) |
-                (UINT32_C(1) << 28u);
-            status = vf2_model2a_write_u32(
-                machine, pointer, descriptor_flags
-            );
-        }
-        if (status == VF2_OK) {
-            status = write_u16(
-                machine, pointer + UINT32_C(0x40), profile_halfword
-            );
-        }
-        if (status == VF2_OK) {
-            status = write_u16(
-                machine, pointer + UINT32_C(0x42), profile_halfword
-            );
-        }
-        if (status == VF2_OK) {
-            status = phase16_update_descriptor(
-                machine, UINT32_C(0x00500864),
-                (UINT32_C(1) << 30u) | (UINT32_C(1) << 27u) |
-                    (UINT32_C(1) << 29u),
-                0u, 0u, 0
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(
-                machine, UINT32_C(0x00500048), 0u
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read(
-                machine, UINT32_C(0x0050004c), &task_mode, sizeof(task_mode)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read(
-                machine,
-                task_mode != 0u ? UINT32_C(0x00500059) : UINT32_C(0x0050005a),
-                &next_mode, sizeof(next_mode)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(
-                machine, UINT32_C(0x00500052), &next_mode, sizeof(next_mode)
-            );
-        }
-        if (status == VF2_OK) {
-            status = write_u16(machine, UINT32_C(0x00500028), 0u);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(
-                machine, UINT32_C(0x00500055), &one, sizeof(one)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(
-                machine, UINT32_C(0x0050004f), &zero, sizeof(zero)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(
-                machine, UINT32_C(0x00500051), &zero, sizeof(zero)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine, UINT32_C(0x00500068), &flags_value
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(
-                machine, UINT32_C(0x00500068),
-                flags_value & ~((UINT32_C(1) << 1u) | (UINT32_C(1) << 14u))
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read(
-                machine, UINT32_C(0x00500030), &phase, sizeof(phase)
-            );
-        }
-        if (status == VF2_OK) {
-            ++phase;
-            status = vf2_model2a_write(
-                machine, UINT32_C(0x00500030), &phase, sizeof(phase)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(
-                machine, UINT32_C(0x00500024), &mode_value
-            );
-        }
-        if (status == VF2_OK) {
-            --mode_value;
-            status = vf2_model2a_write_u32(
-                machine, UINT32_C(0x00500024), mode_value
-            );
-        }
-        if (status != VF2_OK) {
-            return status;
-        }
-        cpu->registers[3] = (uint32_t)selector;
-        account_nested_procedure(cpu, UINT64_C(1), UINT64_C(1));
-        status = finish_recovered_procedure(machine, cpu, UINT64_C(420));
-        if (status != VF2_OK) {
-            return status;
-        }
-        report->kind = VF2_HYBRID_BRIDGE_FRAME_DISPATCH_TICK;
-        report->entry_address = VF2_FRAME_DISPATCH_TICK_ENTRY;
-        report->exit_address = cpu->ip;
-        report->iterations = UINT64_C(1);
-        report->changed_values = UINT64_C(31);
-        report->bytes_written = 104u;
-        report->recovered_instruction_count = UINT64_C(420);
-        report->recovered_procedure_calls = UINT64_C(1);
-        report->recovered_procedure_returns = UINT64_C(2);
-        report->cpu_poststate_applied = 1;
-        return VF2_OK;
+        return status;
     }
     if (selector == UINT8_C(16)) {
         if (target != UINT32_C(0x00010a0c)) {
