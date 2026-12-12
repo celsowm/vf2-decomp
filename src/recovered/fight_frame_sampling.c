@@ -65,12 +65,12 @@ static uint32_t cmpinco(fr_ctx *x, uint32_t src1, uint32_t src2)
     return src2 + 1u;
 }
 
-/* concmpo as the reference stepper runs it: keep an EQUAL the previous
- * compare left, otherwise compare src1 with src2. */
+/* concmpo, as the i960 manual gives it: with LESS set nothing changes;
+ * otherwise EQUAL when src1 <= src2, GREATER when not. */
 static void concmpo(fr_ctx *x, uint32_t src1, uint32_t src2)
 {
-    if ((x->cpu->arithmetic_control & UINT32_C(2)) == 0u) {
-        fr_cmpo(x, src1, src2);
+    if ((x->cpu->arithmetic_control & UINT32_C(4)) == 0u) {
+        fr_cmpo(x, src1 <= src2 ? 0u : 1u, 0u);
     }
 }
 

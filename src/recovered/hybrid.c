@@ -39943,18 +39943,18 @@ static void hybrid_publish_compare_result(
  *   - sample == 8 (sentinel): keep, +4 instr, final CC EQUAL.
  *   - sample matches the 0x50910/0x50911 pair: reject (store 0xff),
  *     +11 instr, final CC EQUAL.
- *   - sample matches the indexed 0x50912/0x50913 pair: reject,
+ *   - sample inside the indexed 0x50912/0x50913 range: reject,
  *     +17 instr, final CC EQUAL.
- *   - no match: keep, +16 instr, final CC is the unsigned compare
- *     of mem[0x50912+idx*2] against the sample (LESS/GREATER).
+ *   - outside it: keep, +16 instr, final CC LESS when the sample is
+ *     above mem[0x50913+idx*2], else GREATER (below 0x50912+idx*2).
  *
  * Load-bearing semantic notes (each verified against the executor
  * source, then proved by the ROM-backed differential, not assumed):
- *   - `concmpo` (executor.c:1071-1093): preserves a preceding EQUAL
- *     (AC bit 1 set), else compares and replaces. So each
- *     cmpo/concmpo/be chain branches iff the sample equals EITHER
- *     table byte. All comparisons here are equalities, so operand
- *     order is immaterial (no v0732 trap possible).
+ *   - `concmpo`, per the i960 Jx manual: keeps the codes when LESS
+ *     is set, else EQUAL when src1 <= src2 and GREATER otherwise.
+ *     `cmpo r15, r12` is LESS only when r15 < r12, so each
+ *     cmpo/concmpo/be chain branches iff r14 <= sample <= r15: the
+ *     two table bytes are the low and high ends of a range.
  *   - Indexed scale: the disassembler's `[g1]` vs `[r13*2]` forms
  *     print the decoded scale (decoder.c:558, executor.c:201-203):
  *     sample at g13+0x5c+g1, table at 0x50912+r13*2. The ROM-backed
@@ -40039,10 +40039,10 @@ static vf2_status hybrid_execute_reject_sample_53884(
     if (status != VF2_OK) return status;
     r15 = (uint32_t)byte;
 
-    /* 000538a4 cmpo r15, r12; 000538a8 concmpo r14, r12 (preserve an
-     * EQUAL, else compare); 000538ac be 0x538d4 on either match. */
-    if (r15 == r12 || r14 == r12) {
-        /* First-pair match: reject, +11 instr. */
+    /* 000538a4 cmpo r15, r12; 000538a8 concmpo r14, r12;
+     * 000538ac be 0x538d4 when r14 <= r12 <= r15. */
+    if (r14 <= r12 && r12 <= r15) {
+        /* Inside the first range: reject, +11 instr. */
         byte = UINT8_C(0xff);
         status = vf2_model2a_write(
             machine, sample_addr, &byte, sizeof(byte));
@@ -40077,9 +40077,9 @@ static vf2_status hybrid_execute_reject_sample_53884(
     r15 = (uint32_t)byte;
 
     /* 000538c4 cmpo r15, r12; 000538c8 concmpo r14, r12;
-     * 000538cc be 0x538d4 on either match, else b 0x538e0. */
-    if (r15 == r12 || r14 == r12) {
-        /* Second-pair match: reject, +17 instr. */
+     * 000538cc be 0x538d4 when r14 <= r12 <= r15, else b 0x538e0. */
+    if (r14 <= r12 && r12 <= r15) {
+        /* Inside the second range: reject, +17 instr. */
         byte = UINT8_C(0xff);
         status = vf2_model2a_write(
             machine, sample_addr, &byte, sizeof(byte));
@@ -40094,17 +40094,11 @@ static vf2_status hybrid_execute_reject_sample_53884(
         return VF2_OK;
     }
 
-    /* Full miss: keep the sample, +16 instr. The final instruction
-     * that wrote CC is the concmpo, which RAN (AC EQUAL bit was
-     * clear) with operands (r14, r12): publish that exact unsigned
-     * outcome, mirroring compare_unsigned(tbl0, sample). */
-    if (r14 < r12) {
-        hybrid_publish_compare_result(cpu, VF2_I960_COMPARE_LESS);
-    } else if (r14 > r12) {
-        hybrid_publish_compare_result(cpu, VF2_I960_COMPARE_GREATER);
-    } else {
-        hybrid_publish_compare_result(cpu, VF2_I960_COMPARE_EQUAL);
-    }
+    /* Outside the range: keep the sample, +16 instr. The cmpo left
+     * LESS when r15 < r12 and the concmpo kept it; otherwise the
+     * concmpo ran and found r14 > r12, giving GREATER. */
+    hybrid_publish_compare_result(cpu, r15 < r12
+        ? VF2_I960_COMPARE_LESS : VF2_I960_COMPARE_GREATER);
     cpu->registers[12u] = r12;
     cpu->registers[13u] = r13;
     cpu->registers[14u] = r14;

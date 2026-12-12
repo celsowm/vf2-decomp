@@ -1080,10 +1080,13 @@ static vf2_status execute_instruction(
     }
     if (strcmp(mnemonic, "concmpo") == 0 ||
         strcmp(mnemonic, "concmpi") == 0) {
-        /* Conditional compare implements the i960 two-sided range idiom:
-         * once the preceding comparison has produced equality, preserve it;
-         * otherwise compare the new operands and replace the condition code. */
-        if ((cpu->arithmetic_control & UINT32_C(2)) != 0u) {
+        /* Conditional compare, as the i960 manual gives it: when the
+         * condition code's LESS bit (bit 2) is set, nothing changes;
+         * otherwise the code becomes EQUAL (010) when src1 <= src2 and
+         * GREATER (001) when not. After a cmp against the low bound, this
+         * leaves EQUAL exactly when low <= value <= high: the two-sided
+         * range idiom. */
+        if ((cpu->arithmetic_control & UINT32_C(4)) != 0u) {
             return VF2_OK;
         }
         status = operand_value(cpu, &instruction->operands[0], &first);
@@ -1094,10 +1097,12 @@ static vf2_status execute_instruction(
         if (status != VF2_OK) {
             return status;
         }
-        if (strcmp(mnemonic, "concmpo") == 0) {
-            compare_unsigned(cpu, first, second);
+        if (strcmp(mnemonic, "concmpo") == 0
+                ? first <= second
+                : (int32_t)first <= (int32_t)second) {
+            set_compare_result(cpu, VF2_I960_COMPARE_EQUAL);
         } else {
-            compare_signed(cpu, first, second);
+            set_compare_result(cpu, VF2_I960_COMPARE_GREATER);
         }
         return VF2_OK;
     }

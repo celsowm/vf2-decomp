@@ -50,12 +50,12 @@ static int fr_le(const fr_ctx *x)
     return fr_lt(x) || fr_eq(x);
 }
 
-/* concmpi as the reference stepper runs it: keep an EQUAL the previous
- * compare left, otherwise compare. */
+/* concmpi, as the i960 manual gives it: with LESS set nothing changes;
+ * otherwise EQUAL when src1 <= src2, GREATER when not. */
 static void concmpi(fr_ctx *x, uint32_t src1, uint32_t src2)
 {
-    if ((x->cpu->arithmetic_control & UINT32_C(2)) == 0u) {
-        fr_cmpi(x, src1, src2);
+    if ((x->cpu->arithmetic_control & UINT32_C(4)) == 0u) {
+        fr_cmpi(x, (int32_t)src1 <= (int32_t)src2 ? 0u : 1u, 0u);
     }
 }
 
