@@ -1078,7 +1078,7 @@ static void side_delay_action(fr_ctx *x)
 
 /* Steps on the measured branch to the common distance gate at 0x41a24.
  * A zero means the earlier opponent-motion reaction body would run. */
-static unsigned side_reaction_gate_steps(fr_ctx *x)
+static unsigned side_reaction_gate_steps(fr_ctx *x, unsigned *motion_steps)
 {
     const uint32_t state = ai(x);
     const uint32_t rival = opponent(x);
@@ -1107,8 +1107,10 @@ static unsigned side_reaction_gate_steps(fr_ctx *x)
         return steps;
 
     steps += 3u;
-    if (fr_ldos(x, state + 0x8cu) >= 256u)
+    if (fr_ldos(x, state + 0x8cu) >= 256u) {
+        if (motion_steps != NULL) *motion_steps = steps;
         return 0u;
+    }
     steps += 4u;
     const uint32_t roll = fr_ldob(x, state + 0xb1u);
     const uint32_t limit = fr_ldob(x, state + 0x63u);
@@ -1120,7 +1122,28 @@ static unsigned side_reaction_gate_steps(fr_ctx *x)
     steps += 5u;
     const int32_t motion = (int32_t)fr_ldis(x, rival + 0x5deu) -
                            (int32_t)fr_ldis(x, rival + 0x5dcu);
-    return motion <= 15 ? steps : 0u;
+    if (motion <= 15) return steps;
+    if (motion_steps != NULL) *motion_steps = steps;
+    return 0u;
+}
+
+/* The motion gate selects a mirrored character-specific response.
+ * The stronger negative-recovery response uses a separate table. */
+static int side_motion_reaction_supported(fr_ctx *x)
+{
+    unsigned steps = 0u;
+    (void)side_reaction_gate_steps(x, &steps);
+    return x->status == VF2_OK && steps != 0u &&
+           (int32_t)fr_ldis(x, ai(x) + 0x72u) >= -40;
+}
+static void side_motion_reaction(fr_ctx *x)
+{
+    unsigned steps = 0u;
+    (void)side_reaction_gate_steps(x, &steps);
+    const uint32_t side = fr_ldos(x, ai(x) + 0x80u) & 1u;
+    fr_n(x, steps + 5u);
+    if (side_take_new_action(x))
+        side_queue_action(x, 0x3c9a4u, 2u, side, 0x41a1cu);
 }
 
 /* At mid-range or farther the AI preserves its running phrase unless
@@ -1129,7 +1152,7 @@ static unsigned side_reaction_gate_steps(fr_ctx *x)
 static int side_distant_reaction_supported(fr_ctx *x)
 {
     const float distance = fr_f(fr_ld(x, own(x) + 0x5f4u));
-    return distance > 2.0f && side_reaction_gate_steps(x) != 0u;
+    return distance > 2.0f && side_reaction_gate_steps(x, NULL) != 0u;
 }
 
 static void side_distant_reaction(fr_ctx *x)
@@ -1137,7 +1160,7 @@ static void side_distant_reaction(fr_ctx *x)
     const uint32_t state = ai(x);
     const uint32_t distance = fr_ld(x, own(x) + 0x5f4u);
     const int far = fr_f(distance) > 4.0f;
-    const unsigned steps = side_reaction_gate_steps(x);
+    const unsigned steps = side_reaction_gate_steps(x, NULL);
     if (!far) {
         const uint32_t id = fr_ldob(x, state + 0xafu) & 15u;
         const uint32_t threshold = fr_ld(x, 0x4369cu + 4u * id);
@@ -1159,7 +1182,7 @@ static void side_distant_reaction(fr_ctx *x)
 static int side_close_reaction_supported(fr_ctx *x)
 {
     const float distance = fr_f(fr_ld(x, own(x) + 0x5f4u));
-    return distance >= 0.0f && distance <= 2.0f && side_reaction_gate_steps(x) != 0u;
+    return distance >= 0.0f && distance <= 2.0f && side_reaction_gate_steps(x, NULL) != 0u;
 }
 
 /* At the close range gate, a fresh reaction queues the first entry from
@@ -1168,7 +1191,7 @@ static void side_close_reaction(fr_ctx *x)
 {
     const uint32_t flags = fr_ld(x, ai(x) + 0x40u);
 
-    fr_n(x, side_reaction_gate_steps(x) + 6u);
+    fr_n(x, side_reaction_gate_steps(x, NULL) + 6u);
     if (fr_bit(x, 4u, flags)) return;
     fr_n(x, 1u);
     if (side_take_new_action(x))
@@ -1235,6 +1258,7 @@ vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x41f28u) act = side_delay_action;
         if (target == 0x41878u && side_distant_reaction_supported(&x)) act = side_distant_reaction;
         if (target == 0x41878u && side_close_reaction_supported(&x)) act = side_close_reaction;
+        if (target == 0x41878u && side_motion_reaction_supported(&x)) act = side_motion_reaction;
         if (target == 0x41398u) act = side_hold_defense;
         if (act == NULL || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
         r[3] = action;
