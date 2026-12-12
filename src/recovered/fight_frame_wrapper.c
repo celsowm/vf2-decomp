@@ -80,6 +80,18 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
     if (cpu->ip == 0x1abf8u && cpu->local_frame_depth == 3u &&
         cpu->local_frames[2].registers[2] == 0x14400u)
         return 0x14400u;
+    if (cpu->local_frame_depth == 4u && cpu->local_frames[2].registers[2] == 0x143f8u) {
+        const uint32_t child_resume = cpu->local_frames[3].registers[2];
+        if (((child_resume == 0x149ccu || child_resume == 0x14a84u) && cpu->ip == 0x19ef8u) ||
+            (child_resume == 0x14a4cu && cpu->ip == 0x1b668u) ||
+            (child_resume == 0x14a64u && cpu->ip == 0x1b654u) ||
+            (child_resume == 0x14a74u && cpu->ip == 0x1b74cu))
+            return child_resume;
+    }
+    if (cpu->local_frame_depth == 3u && cpu->local_frames[2].registers[2] == 0x143f8u &&
+        (cpu->ip == 0x149ccu || cpu->ip == 0x14a4cu || cpu->ip == 0x14a64u ||
+         cpu->ip == 0x14a74u || cpu->ip == 0x14a84u))
+        return 0x143f8u;
     if (cpu->local_frame_depth != 3u)
         return 0u;
     resume = cpu->local_frames[2].registers[2];
@@ -315,6 +327,8 @@ static void wrapper_flag_tail(fr_ctx *x, uint32_t player)
     }
 }
 
+static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu);
+
 vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
 {
     fr_ctx x = { .m = machine, .cpu = cpu, .status = VF2_OK };
@@ -322,6 +336,10 @@ vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
 
     if (fr_active_wrapper_child_return(machine, cpu) == 0u)
         return VF2_ERROR_UNSUPPORTED;
+    const uint64_t before = cpu->executed_instructions;
+    const vf2_status action_status = active_action_step(machine, cpu);
+    if (action_status != VF2_ERROR_UNSUPPORTED || cpu->executed_instructions != before)
+        return action_status;
     if (!wrapper_leaf_shape(&x)) return x.status == VF2_OK ? VF2_ERROR_UNSUPPORTED : x.status;
     if (x.status != VF2_OK) return x.status;
     player = FR_G(&x, 7);
@@ -409,4 +427,140 @@ vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
     if (x.status != VF2_OK) return x.status;
     fr_n(&x, 1u);
     return vf2_i960_cpu_return_procedure(cpu, machine);
+}
+
+/* Ordinary action arbitration. Selection/reset calls are
+ * deliberately separate from the state-machine decisions around them. */
+static vf2_status action_enter(fr_ctx *x, uint32_t target, uint32_t resume)
+{
+    if (x->status != VF2_OK) return x->status;
+    fr_n(x, 1u);
+    return vf2_i960_cpu_enter_procedure(x->cpu, target, resume);
+}
+
+static vf2_status action_return(fr_ctx *x)
+{
+    if (x->status != VF2_OK) return x->status;
+    fr_n(x, 1u);
+    return vf2_i960_cpu_return_procedure(x->cpu, x->m);
+}
+
+static vf2_status action_ordinary(fr_ctx *x, uint32_t player)
+{
+    uint32_t *const r = x->cpu->registers;
+    const uint32_t selectors = FR_G(x, 6);
+    r[7] = fr_ld(x, player + 0x1a4u);
+    r[6] = fr_ld(x, player);
+    fr_n(x, 3u);
+    if (fr_bit(x, 3u, r[7])) {
+        FR_G(x, 0) = fr_ldos(x, selectors + 4u);
+        r[14] = fr_ldos(x, player + 0x810u);
+        fr_n(x, 3u);
+        if (fr_bit(x, 7u, r[14]))
+            return action_enter(x, 0x19ef8u, 0x14a84u);
+        return action_enter(x, 0x1b654u, 0x14a64u);
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 9u, r[7])) return action_return(x);
+    r[14] = fr_ldos(x, player + 0x802u);
+    fr_cmpo(x, 0u, r[14]);
+    fr_n(x, 2u);
+    int choose_default = 0;
+    if (r[14] == 0u) {
+        fr_n(x, 1u);
+        choose_default = fr_bit(x, 0u, r[6]);
+    }
+    if (!choose_default) {
+        r[13] = fr_ldos(x, selectors + 4u);
+        r[14] = fr_ldos(x, player + 0x1a8u);
+        fr_cmpi(x, r[13], r[14]);
+        fr_n(x, 3u);
+        if (r[13] == r[14]) return action_return(x);
+        r[14] = fr_ldos(x, player + 0x810u);
+        fr_n(x, 2u);
+        if (fr_bit(x, 7u, r[14])) {
+            FR_G(x, 0) = fr_ldos(x, selectors + 4u);
+            fr_n(x, 1u);
+            return action_enter(x, 0x1b668u, 0x14a4cu);
+        }
+        r[15] = fr_ld(x, player + 0x804u);
+        fr_n(x, 2u);
+        if (fr_bit(x, 13u, r[15])) {
+            FR_G(x, 0) = fr_ldos(x, selectors + 0x12u);
+            fr_n(x, 2u);
+            if (!fr_bit(x, 1u, r[7])) return action_enter(x, 0x19ef8u, 0x14a84u);
+            fr_n(x, 1u);
+            return action_enter(x, 0x1b654u, 0x14a64u);
+        }
+        fr_n(x, 1u);
+        if (fr_bit(x, 2u, r[7])) return action_return(x);
+        fr_n(x, 1u);
+    }
+
+    r[14] = fr_ldob(x, player + 0x1b1u);
+    fr_cmpo(x, 8u, r[14]);
+    fr_n(x, 2u);
+    if (r[14] == 8u)
+        return action_enter(x, 0x1b74cu, 0x14a74u);
+    FR_G(x, 0) = fr_ldos(x, selectors);
+    fr_n(x, 1u);
+    return action_enter(x, 0x19ef8u, 0x14a84u);
+}
+
+static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {m, cpu, VF2_OK};
+    if (cpu == NULL || (cpu->ip != 0x1499cu && cpu->ip != 0x149ccu &&
+                        cpu->ip != 0x14a4cu && cpu->ip != 0x14a64u &&
+                        cpu->ip != 0x14a74u && cpu->ip != 0x14a84u))
+        return VF2_ERROR_UNSUPPORTED;
+    const uint32_t player = FR_G(&x, 7);
+    uint32_t *const r = cpu->registers;
+
+    switch (cpu->ip) {
+    case 0x1499cu: {
+        const uint32_t request = fr_ld(&x, player + 0x19cu);
+        if (request == 0u || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
+        const uint32_t index = fr_ldob(&x, player + 0x19fu);
+        const uint32_t target = fr_ld(&x, 0x1b80cu + 8u * index);
+        if (x.status != VF2_OK || (target != 0x149ecu && target != 0x149b8u))
+            return VF2_ERROR_UNSUPPORTED;
+        r[14] = request;
+        r[3] = index;
+        r[4] = target;
+        fr_cmpo(&x, 0u, request);
+        fr_n(&x, 5u);
+        if (target == 0x149ecu) return action_ordinary(&x, player);
+        r[14] = fr_ldob(&x, player + 0x1b2u);
+        fr_cmpo(&x, 0u, r[14]);
+        fr_n(&x, 2u);
+        if (r[14] == 0u) {
+            FR_G(&x, 0) = fr_ldos(&x, player + 0x19cu);
+            fr_n(&x, 1u);
+            return action_enter(&x, 0x19ef8u, 0x149ccu);
+        }
+        fr_n(&x, 1u);
+        break;
+    }
+    case 0x149ccu:
+        r[14] = fr_ldob(&x, player + 0x1b2u);
+        r[15] = r[14] + 1u;
+        fr_stob(&x, player + 0x1b2u, r[15]);
+        fr_n(&x, 3u);
+        break;
+    case 0x14a74u:
+        fr_n(&x, 1u);
+        return action_enter(&x, 0x19ef8u, 0x14a84u);
+    default:
+        return action_return(&x);
+    }
+    r[14] = fr_ldos(&x, player + 0x1a8u);
+    fr_cmpi(&x, 0u, r[14]);
+    fr_n(&x, 2u);
+    if (r[14] == 0u) {
+        r[15] = 0u;
+        fr_st(&x, player + 0x19cu, 0u);
+        fr_n(&x, 2u);
+    }
+    return action_return(&x);
 }
