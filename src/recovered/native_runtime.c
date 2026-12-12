@@ -158,6 +158,7 @@
 #define VF2_NATIVE_SOUND_CONTINUATION_ENTRY UINT32_C(0x00043abc)
 #define VF2_NATIVE_KILL_OSAGE_TASK_ENTRY UINT32_C(0x000657dc)
 #define VF2_NATIVE_OSAGE_TASK_ENTRY UINT32_C(0x000640f4)
+#define VF2_NATIVE_OSAGE_DSP_ENTRY UINT32_C(0x0006428c)
 #define VF2_NATIVE_OBJECT_TASK_ENTRY UINT32_C(0x0006ca64)
 #define VF2_NATIVE_OBJECT_HANDLER0_ENTRY UINT32_C(0x0006cae0)
 #define VF2_NATIVE_OBJECT_HANDLER0_NEXT UINT32_C(0x0006caf0)
@@ -5651,6 +5652,58 @@ static void accumulate_step(vf2_native_runtime_state *state,
     }
 }
 
+/* The hair task's first frame runs natively whenever every branch it
+ * takes is ported; otherwise the first-dispatch model keeps it. */
+static int osage_init_supported(vf2_model2a *machine, vf2_i960_cpu *cpu) {
+    fr_ctx check;
+
+    check.m = machine;
+    check.cpu = cpu;
+    check.status = VF2_OK;
+    return cpu->local_frame_depth != 0u && fr_osage_init_supported(&check);
+}
+
+/* osage_init (0x640f4) and the per-frame osage_dsp (0x6428c), the
+ * fighters' hair. */
+static vf2_status
+execute_osage_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
+                   vf2_native_runtime_step_report *report) {
+    const uint64_t start_instructions = cpu->executed_instructions;
+    const uint64_t start_calls = cpu->procedure_calls;
+    const uint64_t start_returns = cpu->procedure_returns;
+    const uint32_t task = cpu->registers[29];
+    const int init = cpu->ip == VF2_NATIVE_OSAGE_TASK_ENTRY;
+    uint8_t instance = 0u;
+    fr_ctx check;
+    vf2_status status = VF2_OK;
+
+    if (cpu->local_frame_depth == 0u) {
+        return VF2_ERROR_INVALID_ARGUMENT;
+    }
+    check.m = machine;
+    check.cpu = cpu;
+    check.status = VF2_OK;
+    if (!(init ? fr_osage_init_supported(&check) : fr_osage_dsp_supported(&check))) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    status = vf2_model2a_read(machine, task + 4u, &instance, 1u);
+    if (status != VF2_OK) {
+        return status;
+    }
+    status = fr_run_entered(machine, cpu,
+                            init ? fr_osage_init_640f4 : fr_osage_dsp_6428c);
+    if (status != VF2_OK) {
+        return status;
+    }
+    report->kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+    report->task_kind = instance == 0u ? VF2_HYBRID_TASK_OSAGE0 : VF2_HYBRID_TASK_OSAGE1;
+    report->exit_address = cpu->ip;
+    report->recovered_instruction_count = cpu->executed_instructions - start_instructions;
+    report->recovered_procedure_calls = cpu->procedure_calls - start_calls;
+    report->recovered_procedure_returns = cpu->procedure_returns - start_returns;
+    return VF2_OK;
+}
+
 static vf2_status
 execute_recurring_camera_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
                               vf2_native_runtime_step_report *report) {
@@ -6882,6 +6935,10 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
         }
     } else if (cpu->ip == VF2_NATIVE_CAMERA_RECURRING_ENTRY) {
         status = execute_recurring_camera_task(machine, cpu, &local_report);
+    } else if (cpu->ip == VF2_NATIVE_OSAGE_DSP_ENTRY ||
+               (cpu->ip == VF2_NATIVE_OSAGE_TASK_ENTRY &&
+                osage_init_supported(machine, cpu))) {
+        status = execute_osage_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_NATIVE_SOUND_CONTINUATION_ENTRY) {
         status = execute_sound_continuation_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_TEXTURE_DEFAULT_LIMITS_ENTRY) {

@@ -90,6 +90,7 @@ vf2_status fr_run_entered(vf2_model2a *m, vf2_i960_cpu *cpu, fr_body body);
  * where the ROM carries one. Each is called with its frame entered. */
 void fr_set_mmode_7b18(fr_ctx *x);
 void fr_set_obj_7c60(fr_ctx *x);
+void fr_set_obj_tail_7ca4(fr_ctx *x);
 void fr_set_window_7f24(fr_ctx *x);
 void fr_area_check_214dc(fr_ctx *x);
 void fr_sub_21550(fr_ctx *x);
@@ -137,6 +138,14 @@ void fr_camera_control_1d458(fr_ctx *x);
 /* Nonzero when the in-fight frame only takes ported branches; checked
  * before the body runs, so nothing is written on a refusal. */
 int fr_camera_control_supported(fr_ctx *x);
+/* fight_frame_osage.c: the fighters' hair (osage) task. */
+void fr_set_obj_fifo_7dc4(fr_ctx *x);
+void fr_osage_init_640f4(fr_ctx *x);
+void fr_osage_dsp_6428c(fr_ctx *x);
+/* Nonzero when osage_init / osage_dsp (g13 the task) only take ported
+ * branches; the checks write nothing. */
+int fr_osage_init_supported(fr_ctx *x);
+int fr_osage_dsp_supported(fr_ctx *x);
 
 /* fight_frame_script.c */
 void fr_camera_script_21c08(fr_ctx *x);

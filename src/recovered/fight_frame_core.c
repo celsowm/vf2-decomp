@@ -283,10 +283,6 @@ void fr_set_obj_7c60(fr_ctx *x)
     const uint32_t budget = fr_ld(x, UINT32_C(0x00501018));
     const uint32_t used = fr_ld(x, UINT32_C(0x0050101c));
     uint32_t base = 0u;
-    uint32_t object[4];
-    uint32_t count = 0u;
-    uint32_t value = 0u;
-    unsigned index = 0u;
 
     fr_cmpo(x, used, budget);
     fr_n(x, 3u);
@@ -299,6 +295,19 @@ void fr_set_obj_7c60(fr_ctx *x)
     fr_st(x, FR_G(x, 10) + 0x1008u, base + 0x30u);
     fr_fifo(x, base);
     (void)fr_fifo_read(x);
+    fr_n(x, 9u);
+    fr_set_obj_tail_7ca4(x);
+}
+
+/* 0x7ca4, the second half of set_obj, which set_obj_fifo (0x7dc4) also
+ * jumps to once its own matrix has gone to the display port. */
+void fr_set_obj_tail_7ca4(fr_ctx *x)
+{
+    uint32_t object[4];
+    uint32_t count = 0u;
+    uint32_t value = 0u;
+    unsigned index = 0u;
+
     value = fr_ld(x, UINT32_C(0x00501010));
     fr_st(x, UINT32_C(0x00501010), value + 1u);
     FR_G(x, 0) = UINT32_C(0x020e0004) + FR_G(x, 0) * 16u;
@@ -307,7 +316,7 @@ void fr_set_obj_7c60(fr_ctx *x)
     }
     count = object[3] & UINT32_C(0xffff);
     fr_cmpo(x, 0u, FR_G(x, 1));
-    fr_n(x, 18u);
+    fr_n(x, 9u);
     if (FR_G(x, 1) != 0u) {
         object[1] += (object[3] >> 16u) * 4u;
         value = fr_ld(x, UINT32_C(0x005010d0));

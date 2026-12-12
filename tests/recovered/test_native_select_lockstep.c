@@ -15,7 +15,8 @@
  * It then follows the select screen for about 64 more frames (7667
  * blocks / 3.34M instructions) until the select timer reaches zero and
  * the handler forces a pick and the fight starts; the run then follows
- * the first two fight frames up to the hair setup task.
+ * the first two fight frames, including both hair tasks, up to the
+ * round setup that the next frame's dispatcher starts.
  */
 
 #include <stdio.h>
@@ -31,9 +32,9 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)7729u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3463710)
-#define OSAGE_TASK UINT32_C(0x000640f4)
+#define EXPECTED_TIMER_BLOCKS ((size_t)7759u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3469545)
+#define FRAME_DISPATCH UINT32_C(0x0000a6c0)
 
 static int failures = 0;
 
@@ -130,9 +131,12 @@ int main(int argc, char **argv)
      * the select screen over to the fight (selector 8 -> 9, handler
      * 0xd014) and runs both fighter tasks again, then that frame's camera
      * task: the next script step and the whole in-fight draw (stage,
-     * fighters, shadows, extras), translated in fight_frame_*.c. The run
-     * ends at the next task, the hair setup (osage_init, 0x640f4), which
-     * is not translated yet and must refuse. */
+     * fighters, shadows, extras), translated in fight_frame_*.c, then the
+     * hair setup (osage_init, 0x640f4) and the hair draw (osage_dsp,
+     * 0x6428c) of both fighters, translated in fight_frame_osage.c. The
+     * run ends in the next 0x9ff8 cluster, where the frame dispatcher
+     * (0xa6c0) reaches the round setup (selector 9 phase 2, 0xd94c),
+     * which is not translated yet and must refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
@@ -143,12 +147,21 @@ int main(int argc, char **argv)
            (unsigned long long)report.reference_instructions_executed,
            (unsigned)report.final_reference_address,
            (unsigned)report.final_native_address);
+    if (!report.diff.equal) {
+        fprintf(stderr,
+                "native-select-lockstep: entry=0x%x component=%s offset=%zu "
+                "expected=0x%x actual=0x%x\n",
+                (unsigned)report.last_step.entry_address, report.diff.component,
+                report.diff.first_offset, (unsigned)report.diff.expected_value,
+                (unsigned)report.diff.actual_value);
+    }
     CHECK(status == VF2_ERROR_UNSUPPORTED);
     CHECK(report.diff.equal);
     CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
-    CHECK(report.final_reference_address == OSAGE_TASK);
+    CHECK(report.final_reference_address == FINAL_CLUSTER);
+    CHECK(report.final_native_address == FRAME_DISPATCH);
     {
         uint32_t timer = 1u;
         uint8_t selector = 0u;

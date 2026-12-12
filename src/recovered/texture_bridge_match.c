@@ -22243,6 +22243,15 @@ vf2_status execute_frame_dispatch_tick(
             return VF2_ERROR_UNSUPPORTED;
         }
         if (status == VF2_OK) {
+            /* Phase 2 (0xd94c) is the round setup: besides the state
+             * below it runs the 0x43888 queue, the 0x24314 copy, 0x6d85c,
+             * 0xd918 and 0x43fd0, about 225k instructions on the first
+             * fight frame. None of that is translated, so the modelled
+             * tail below (a flat 420 instructions) never matches the ROM;
+             * refuse until those callees are recovered. */
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        if (status == VF2_OK) {
             status = vf2_model2a_read_u32(
                 machine, UINT32_C(0x00500068), &flags_value
             );
