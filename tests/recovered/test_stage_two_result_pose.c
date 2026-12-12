@@ -39,7 +39,7 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
 
     vf2_i960_cpu_reset(cpu, 0u, 0u, 0x1000u);
     cpu->registers[1] = 0x5ff400u;
-    cpu->registers[29] = SIDE;
+    cpu->registers[29] = c->entry == 0x3aadcu ? REPLAY : SIDE;
     if (vf2_i960_cpu_enter_procedure(cpu, 0x10d54u, 0xa014u) != VF2_OK ||
         vf2_i960_cpu_enter_procedure(cpu, c->entry, RETURN) != VF2_OK)
         return 0;
@@ -74,6 +74,25 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
         WORD(row + 0x20u, 0xffffu);
         WORD(row + 0x24u, 19u);
     }
+    if (c->entry == 0x3aadcu) {
+        const uint32_t row = RECORD + 0x60u;
+        BYTE(0x500030u, 15u);
+        BYTE(0x50004cu, c->winner);
+        WORD(0x500704u, c->buttons);
+        WORD(0x508000u, c->condition == 1u ? 0x20u : 0u);
+        WORD(REPLAY, 0x80000000u);
+        WORD(REPLAY + 0x6cu, 1u);
+        WORD(REPLAY + 0x70u, c->condition == 2u ? 2u : 55u);
+        if (c->condition >= 4u) {
+            WORD(0x500068u, 0x20000u);
+            WORD(0x500092u, 1u);
+            WORD(FIGHTER_A + 0x1a8u, 0x001302e2u);
+            WORD(FIGHTER_A + 0x18u, 0x40400000u);
+            WORD(row + 0x20u, c->condition == 4u ? 0x02e20003u : 0x02010003u);
+        } else if (c->condition == 3u) {
+            WORD(row + 0x14u, 0x00201002u);
+        }
+    }
 #undef BYTE
 #undef WORD
     return 1;
@@ -89,6 +108,7 @@ static int run_case(const uint8_t *rom, size_t rom_size,
     vf2_native_differential_report report = {0};
     vf2_status status = VF2_ERROR_INVALID_ARGUMENT;
     int result = 0;
+    const uint32_t stop = test->entry == 0x3aadcu && test->condition >= 4u ? 0x3aec4u : RETURN;
 
     if (vf2_native_runtime_initialize(&state, 4u) != VF2_OK)
         return 0;
@@ -101,7 +121,7 @@ static int run_case(const uint8_t *rom, size_t rom_size,
             goto done;
     }
     status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
-                                               &state, RETURN, 10u, &report);
+                                               &state, stop, 20u, &report);
     result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
              report.reference_instructions_executed == report.native_recovered_instructions;
 done:
@@ -133,6 +153,12 @@ int main(int argc, char **argv)
         {0x3aed0u, 0, 0, 1, 0, 0, 0, 1, 0},    /* result setup both sides */
         {0x3aed0u, 2, 0, 1, 0, 0, 0, 1, 3},    /* restore first record half */
         {0x3af9cu, 0, 0, 1, 0, 0, 0, 0, 3},    /* restore second record half */
+        {0x3aadcu, 0, 0, 0, 0, 0, 0, 0, 0},     /* replay both idle poses */
+        {0x3aadcu, 1, 0, 0, 0, 0, 0, 0, 0},     /* paused playback */
+        {0x3aadcu, 2, 0, 0, 0, 0, 0, 0, 0},     /* terminal cursor */
+        {0x3aadcu, 3, 0, 0, 0, 0, 0x10, 0, 0},  /* voice + skip button */
+        {0x3aadcu, 4, 0, 0, 0, 0, 0, 0, 0},     /* same-action interpolation */
+        {0x3aadcu, 5, 0, 0, 0, 0, 0, 0, 0},     /* different actions */
     };
     uint8_t *rom = NULL, *data = NULL;
     size_t rom_size = 0u, data_size = 0u;

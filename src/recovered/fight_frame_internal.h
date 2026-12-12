@@ -98,6 +98,7 @@ vf2_status fr_run_entered(vf2_model2a *m, vf2_i960_cpu *cpu, fr_body body);
  * where the ROM carries one. Each is called with its frame entered. */
 void fr_set_mmode_7b18(fr_ctx *x);
 void fr_random_94d0(fr_ctx *x);
+void fr_sound_queue_command(fr_ctx *x);
 void fr_set_obj_7c60(fr_ctx *x);
 void fr_set_obj_tail_7ca4(fr_ctx *x);
 void fr_set_window_7f24(fr_ctx *x);
@@ -219,6 +220,9 @@ vf2_status fr_result_select_pose(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_result_prepare_pose(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_result_restore_pose(vf2_model2a *machine, vf2_i960_cpu *cpu);
 uint32_t fr_result_pose_child_return(const vf2_i960_cpu *cpu);
+int fr_replay_frame_address(uint32_t ip);
+vf2_status fr_replay_frame_step(vf2_model2a *machine, vf2_i960_cpu *cpu);
+uint32_t fr_replay_diagnostic_return(const vf2_i960_cpu *cpu);
 
 /* fight_frame_coli.c: fa_coli, the collision task 0x221e8. Supported
  * when 0x508000 bit 5 is set or neither fighter is attacking; the check

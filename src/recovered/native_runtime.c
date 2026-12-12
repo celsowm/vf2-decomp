@@ -149,9 +149,8 @@
 #define VF2_NATIVE_GAME_INFO_TASK_ENTRY UINT32_C(0x0001645c)
 #define VF2_NATIVE_PLAYER_TASK_ENTRY UINT32_C(0x00013f08)
 #define VF2_NATIVE_PLAYER_19EF8_ENTRY UINT32_C(0x00014288)
-/* The replay task (0x500860 slot) drives the same pose engine (0x27ce0,
- * 0x16504) as the 0x142f4 fighter wrapper, so it runs on the same
- * interpreter bridge until that engine is translated. */
+/* The replay task (0x500860 slot) now has a native frame driver.
+ * Entry setup and legacy unsegmented runs still use the diagnostic bridge. */
 #define VF2_NATIVE_REPLAY_ENTRY UINT32_C(0x0003a824)
 #define VF2_NATIVE_REPLAY_BODY UINT32_C(0x0003aadc)
 
@@ -6209,12 +6208,14 @@ execute_second_scheduler_wrapper_interpreter(
          !active_camera_needs_diagnostic(machine, cpu) &&
          !active_display_needs_diagnostic(machine, cpu) &&
          fr_active_wrapper_child_return(machine, cpu) == 0u &&
-         fr_result_pose_child_return(cpu) == 0u) ||
+         fr_result_pose_child_return(cpu) == 0u &&
+         fr_replay_diagnostic_return(cpu) == 0u) ||
         cpu->local_frame_depth == 0u) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
     boundary.resume_address = fr_active_wrapper_child_return(machine, cpu);
     if (!boundary.resume_address) boundary.resume_address = fr_result_pose_child_return(cpu);
+    if (!boundary.resume_address) boundary.resume_address = fr_replay_diagnostic_return(cpu);
     if (active_camera_needs_diagnostic(machine, cpu) || active_display_needs_diagnostic(machine, cpu))
         boundary.resume_address = cpu->ip == 0x2b25cu ? 0x2b260u :
                                   cpu->local_frames[1].registers[2];
@@ -7497,6 +7498,21 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
             local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
         }
+    } else if (state->split_stage_two_wrapper && fr_replay_frame_address(cpu->ip)) {
+        const uint64_t before = cpu->executed_instructions;
+        const uint64_t calls = cpu->procedure_calls;
+        const uint64_t returns = cpu->procedure_returns;
+
+        status = fr_replay_frame_step(machine, cpu);
+        if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count = cpu->executed_instructions - before;
+            local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
+            local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
+        }
+    } else if (state->split_stage_two_wrapper && fr_replay_diagnostic_return(cpu) != 0u) {
+        status = execute_second_scheduler_wrapper_interpreter(machine, cpu, &local_report);
     } else if (state->split_stage_two_wrapper &&
                (cpu->ip == 0x3aed0u || cpu->ip == 0x3af9cu || cpu->ip == 0x3af78u ||
                 cpu->ip == 0x3b014u || cpu->ip == 0x3ac10u ||

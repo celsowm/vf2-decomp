@@ -1,0 +1,336 @@
+/* The playback side of the fight recorder: apply both recorded poses,
+ * keep the replay clock in sync, and publish the exit to the scheduler. */
+#include "fight_frame_internal.h"
+
+#define RECORD_RING UINT32_C(0x00535000)
+#define RECORD_LAST 0xa9u
+
+/* 0x3aadc drives the recorded positions of both fighters. The two
+ * applications use bal: the outer task's locals are live across them. */
+static void swap_replay_lane(fr_ctx *x)
+{
+    x->cpu->registers[15] = FR_G(x, 8);
+    FR_G(x, 8) = FR_G(x, 7);
+    FR_G(x, 7) = x->cpu->registers[15];
+}
+
+static uint32_t advance_replay_cursor(fr_ctx *x, uint32_t *r, uint32_t task)
+{
+    r[5] = fr_ld(x, task + 0x6cu);
+    r[6] = fr_ld(x, task + 0x70u);
+    r[15] = fr_ld(x, 0x500068u);
+    fr_n(x, 4u);
+    if (fr_bit(x, 17u, r[15])) {
+        r[14] = fr_ldos(x, 0x500092u);
+        fr_n(x, 2u);
+        if (fr_bit(x, 0u, r[14])) goto compare_cursor;
+    }
+    ++r[5];
+    r[15] = RECORD_LAST;
+    fr_cmpo(x, r[5], r[15]);
+    fr_n(x, 3u);
+    if (r[5] > r[15]) {
+        r[5] = 0u;
+        fr_n(x, 1u);
+    }
+compare_cursor:
+    fr_cmpo(x, r[5], r[6]);
+    fr_n(x, 1u);
+    if (r[5] == r[6]) return 0x3ac04u;
+
+    fr_st(x, task + 0x6cu, r[5]);
+    r[15] = fr_ld(x, 0x508000u);
+    fr_n(x, 3u);
+    if (fr_bit(x, 2u, r[15])) return 0x3abd0u;
+    r[15] = fr_ld(x, 0x500068u);
+    fr_n(x, 2u);
+    if (fr_bit(x, 17u, r[15])) return 0x3abd0u;
+
+    r[3] = fr_ld(x, 0x500704u);
+    r[15] = fr_ldob(x, 0x50002bu);
+    r[14] = 12u;
+    fr_cmpo(x, r[14], r[15]);
+    fr_n(x, 4u);
+    if (r[14] == r[15]) return 0x3abd0u;
+    r[14] = 13u;
+    fr_cmpo(x, r[14], r[15]);
+    fr_n(x, 2u);
+    if (r[14] == r[15]) return 0x3abd0u;
+    r[14] = fr_ldob(x, 0x50004cu);
+    fr_cmpo(x, 1u, r[14]);
+    fr_n(x, 2u);
+    if (r[14] != 1u) {
+        fr_n(x, 1u);
+        if (fr_bit(x, 4u, r[3])) return 0x3ac04u;
+    }
+    r[14] = fr_ldob(x, 0x50004cu);
+    fr_cmpo(x, 0u, r[14]);
+    fr_n(x, 2u);
+    if (r[14] == 0u) return 0x3abd0u;
+    fr_n(x, 1u);
+    return fr_bit(x, 5u, r[3]) ? 0x3ac04u : 0x3abd0u;
+}
+
+static void blend_replay_position(fr_ctx *x, uint32_t *r)
+{
+    for (unsigned i = 0u; i < 3u; ++i) {
+        r[12u + i] = fr_ld(x, r[4] + 4u + i * 4u);
+        r[8u + i] = fr_ld(x, r[7] + 0x18u + i * 4u);
+        r[12u + i] = fr_mulr(r[11], fr_addr(r[8u + i], r[12u + i]));
+    }
+    for (unsigned i = 0u; i < 3u; ++i)
+        fr_st(x, r[7] + 0x18u + i * 4u, r[12u + i]);
+    fr_n(x, 9u);
+}
+
+static void blend_replay_heading(fr_ctx *x, uint32_t *r)
+{
+    r[13] = fr_ldis(x, r[4] + 0x20u);
+    r[14] = (fr_ldis(x, r[7] + 0x26u) + r[13]);
+    r[14] = (r[14] >> 1u) | (r[14] & UINT32_C(0x80000000));
+    fr_stos(x, r[7] + 0x26u, r[14]);
+    fr_n(x, 5u);
+}
+
+/* Half-speed playback averages only channels that are continuous across
+ * the two recorded animation states. Joint recalculation is a separate call. */
+static vf2_status replay_interpolate(fr_ctx *x, uint32_t *r)
+{
+    r[11] = UINT32_C(0x3f000000);
+    FR_G(x, 0) = fr_ldos(x, r[7] + 0x1a8u);
+    fr_cmpo(x, 0u, FR_G(x, 0));
+    fr_n(x, 3u);
+    x->cpu->ip = 0x3aec8u;
+    if (FR_G(x, 0) == 0u) return x->status;
+    FR_G(x, 1) = fr_ldos(x, r[4] + 0x22u);
+    fr_cmpo(x, 0u, FR_G(x, 1));
+    fr_n(x, 2u);
+    if (FR_G(x, 1) == 0u) return x->status;
+    fr_cmpo(x, FR_G(x, 0), FR_G(x, 1));
+    fr_n(x, 1u);
+    if (FR_G(x, 0) == FR_G(x, 1)) {
+        r[12] = fr_ld(x, r[7] + 0x1a4u);
+        r[13] = fr_ld(x, r[4] + 0x10u);
+        r[6] = r[12] ^ r[13];
+        fr_n(x, 4u);
+        if (!fr_bit(x, 4u, r[6])) blend_replay_position(x, r);
+        fr_n(x, 1u);
+        if (!fr_bit(x, 6u, r[6])) blend_replay_heading(x, r);
+    } else {
+        r[12] = fr_ld(x, fr_ld(x, 0x0200d34cu + 4u * FR_G(x, 0)));
+        r[13] = fr_ld(x, fr_ld(x, 0x0200d34cu + 4u * FR_G(x, 1)));
+        r[6] = r[12] ^ r[13];
+        r[15] = 0x400u;
+        r[14] = r[15] & r[6];
+        fr_cmpo(x, 0u, r[14]);
+        fr_n(x, 8u);
+        if (r[14] == 0u) {
+            r[14] = fr_ld(x, r[4]);
+            fr_n(x, 2u);
+            if (!fr_bit(x, 2u, r[14])) blend_replay_position(x, r);
+        }
+        r[15] = 0x00100040u;
+        r[14] = r[15] & r[6];
+        fr_cmpo(x, 0u, r[14]);
+        fr_n(x, 3u);
+        if (r[14] == 0u) blend_replay_heading(x, r);
+        fr_n(x, 1u);
+    }
+    r[5] = fr_ldos(x, r[4] + 0x22u);
+    fr_cmpo(x, 0u, r[5]);
+    fr_n(x, 2u);
+    if (r[5] == 0u) return x->status;
+    r[10] = FR_G(x, 7);
+    FR_G(x, 7) = r[7];
+    r[15] = fr_ldos(x, r[4] + 0x24u);
+    r[14] = fr_ldos(x, r[7] + 0x1aau);
+    fr_cmpo(x, r[14], r[15]);
+    fr_n(x, 5u);
+    if (r[14] == r[15]) {
+        fr_n(x, 1u);
+        x->cpu->ip = 0x3aec4u;
+    } else {
+        x->cpu->ip = 0x3ae04u;
+    }
+    return x->status;
+}
+
+static vf2_status replay_apply_record(fr_ctx *x, uint32_t *r)
+{
+    const uint32_t record = r[4], player = r[7];
+    uint32_t prior, action;
+    unsigned i;
+
+    /* The replay clock can show a half-frame between recorded poses. */
+    r[15] = fr_ld(x, 0x500068u);
+    fr_n(x, 2u);
+    if (fr_bit(x, 17u, r[15])) {
+        r[14] = fr_ldos(x, 0x500092u);
+        fr_n(x, 2u);
+        if (fr_bit(x, 0u, r[14])) return replay_interpolate(x, r);
+    }
+    r[15] = fr_ld(x, record);
+    fr_st(x, player, r[15]);
+    r[15] = fr_ld(x, player) & ~UINT32_C(0x80000000);
+    fr_st(x, player, r[15]);
+    for (i = 0u; i < 3u; ++i) {
+        r[15] = fr_ld(x, record + 4u + i * 4u);
+        fr_st(x, player + 0x18u + i * 4u, r[15]);
+    }
+    r[15] = fr_ldis(x, record + 0x20u);
+    fr_stos(x, player + 0x26u, r[15]);
+    r[15] = fr_ldis(x, record + 0x24u);
+    fr_stos(x, player + 0x1aau, r[15]);
+    r[15] = fr_ld(x, record + 0x10u);
+    fr_st(x, player + 0x1a4u, r[15]);
+    r[15] = fr_ld(x, record + 0x1cu);
+    fr_st(x, FR_G(x, 7) + 0x714u, r[15]);
+    r[15] = fr_ld(x, record + 0x28u);
+    fr_st(x, player + 0x650u, r[15]);
+    fr_n(x, 21u);
+    for (i = 0u; i < 2u; ++i) {
+        const uint32_t voice = fr_ld(x, record + 0x14u + i * 4u);
+        FR_G(x, 0) = voice;
+        fr_cmpo(x, 0u, voice);
+        fr_n(x, 2u);
+        if (voice != 0u) {
+            x->cpu->ip = i == 0u ? 0x3ae6cu : 0x3ae78u;
+            fr_call(x, 0x43888u, fr_sound_queue_command);
+        }
+    }
+    prior = fr_ldos(x, player + 0x1a8u);
+    action = fr_ldos(x, record + 0x22u);
+    r[6] = prior;
+    r[5] = action;
+    fr_stos(x, player + 0x1a8u, action);
+    r[10] = FR_G(x, 7);
+    FR_G(x, 7) = player;
+    fr_cmpo(x, 0u, action);
+    fr_n(x, 6u);
+    x->cpu->ip = 0x3aec8u;
+    if (action == 0u) return x->status;
+    fr_cmpo(x, action, prior);
+    fr_n(x, 1u);
+    if (action != prior) {
+        FR_G(x, 0) = fr_ldos(x, player + 0x1a8u);
+        fr_cmpo(x, 0u, FR_G(x, 0));
+        fr_n(x, 2u);
+        if (FR_G(x, 0) != 0u) {
+            FR_G(x, 0) = r[5];
+            fr_n(x, 1u);
+            x->cpu->ip = 0x3aeb4u;
+        }
+    } else {
+        r[6] = fr_ldos(x, player + 0x1aau);
+        r[5] = fr_ldos(x, player + 0x800u);
+        fr_cmpo(x, 1u, r[6]);
+        fr_n(x, 3u);
+        x->cpu->ip = 0x3aebcu;
+        if (r[6] != 1u) {
+            fr_cmpo(x, r[6], r[5]);
+            fr_n(x, r[6] <= r[5] ? 1u : 2u);
+            x->cpu->ip = 0x3aec0u;
+        }
+    }
+    return x->status;
+}
+
+int fr_replay_frame_address(uint32_t ip)
+{
+    return ip == 0x3aadcu || ip == 0x3ab14u || ip == 0x3ab2cu ||
+           ip == 0x3abd0u || ip == 0x3ac04u || ip == 0x3ace8u ||
+           ip == 0x3ae04u || ip == 0x3ae08u ||
+           (ip >= 0x3aeb4u && ip <= 0x3aec8u && (ip & 3u) == 0u);
+}
+
+uint32_t fr_replay_diagnostic_return(const vf2_i960_cpu *cpu)
+{
+    if (cpu == NULL) return 0u;
+    if (cpu->local_frame_depth == 3u &&
+        (cpu->registers[30] == 0x3ab14u || cpu->registers[30] == 0x3ab2cu)) {
+        switch (cpu->local_frames[2].registers[2]) {
+        case 0x3ae08u: return cpu->ip == 0x27ce0u ? 0x3ae08u : 0u;
+        case 0x3aeb8u: return cpu->ip == 0x1a1e4u ? 0x3aeb8u : 0u;
+        case 0x3aebcu: return cpu->ip == 0x26ef0u ? 0x3aebcu : 0u;
+        case 0x3aec0u: return cpu->ip == 0x27130u ? 0x3aec0u : 0u;
+        case 0x3aec4u: return cpu->ip == 0x27ce0u ? 0x3aec4u : 0u;
+        case 0x3aec8u: return cpu->ip == 0x16504u ? 0x3aec8u : 0u;
+        default: break;
+        }
+    }
+    return 0u;
+}
+
+vf2_status fr_replay_frame_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    const uint32_t entry = cpu == NULL ? 0u : cpu->ip;
+    uint32_t *r;
+
+    if (machine == NULL || cpu == NULL || cpu->local_frame_depth != 2u ||
+        cpu->local_frames[1].registers[2] != 0x10dccu)
+        return VF2_ERROR_UNSUPPORTED;
+    r = cpu->registers;
+    const uint32_t task = FR_G(&x, 13);
+    switch (entry) {
+    case 0x3aadcu:
+        r[15] = fr_ld(&x, 0x508000u);
+        fr_n(&x, 2u);
+        cpu->ip = 0x3abd0u;
+        if (fr_bit(&x, 5u, r[15])) break;
+        FR_G(&x, 7) = fr_ld(&x, 0x500804u);
+        FR_G(&x, 8) = fr_ld(&x, 0x500808u);
+        r[5] = fr_ld(&x, task + 0x6cu);
+        r[13] = 0x60u;
+        r[6] = r[13] * r[5];
+        r[4] = RECORD_RING + r[6];
+        r[7] = FR_G(&x, 7);
+        FR_G(&x, 14) = 0x3ab14u;
+        fr_n(&x, 8u);
+        cpu->ip = 0x3ace8u;
+        break;
+    case 0x3ab14u:
+        r[4] += 0x30u;
+        swap_replay_lane(&x);
+        r[7] = FR_G(&x, 7);
+        FR_G(&x, 14) = 0x3ab2cu;
+        fr_n(&x, 6u);
+        cpu->ip = 0x3ace8u;
+        break;
+    case 0x3ab2cu:
+        swap_replay_lane(&x);
+        fr_n(&x, 3u);
+        cpu->ip = advance_replay_cursor(&x, r, task);
+        break;
+    case 0x3ac04u:
+        r[15] = 0u;
+        fr_st(&x, task, 0u);
+        fr_n(&x, 2u);
+        /* fall through */
+    case 0x3abd0u:
+        fr_n(&x, 1u);
+        return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
+    case 0x3ace8u:
+        return replay_apply_record(&x, r);
+    case 0x3ae04u:
+        fr_n(&x, 1u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0x27ce0u, 0x3ae08u);
+    case 0x3ae08u:
+        fr_n(&x, 1u);
+        cpu->ip = 0x3aec4u;
+        break;
+    case 0x3aeb4u: case 0x3aeb8u: case 0x3aebcu: case 0x3aec0u: case 0x3aec4u: {
+        static const uint32_t children[] = {0x1a1e4u, 0x26ef0u, 0x27130u, 0x27ce0u, 0x16504u};
+        fr_n(&x, 1u);
+        return vf2_i960_cpu_enter_procedure(cpu, children[(entry - 0x3aeb4u) / 4u], entry + 4u);
+    }
+    case 0x3aec8u:
+        FR_G(&x, 7) = r[10];
+        cpu->ip = FR_G(&x, 14);
+        fr_n(&x, 2u);
+        break;
+    default:
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    return x.status;
+}

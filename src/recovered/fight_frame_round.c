@@ -45,7 +45,7 @@
  * bracketed by the 0xe80004 handshake. While the game selector bit 2 or
  * 3 is set, a pending flag at 0x50016c->0x3351 bit 0 drops the command;
  * with 0x500068 bit 20 set, 0x9e.... commands are moved down by 0x20000. */
-static void sound_queue_43888(fr_ctx *x)
+void fr_sound_queue_command(fr_ctx *x)
 {
     uint32_t g0 = FR_G(x, 0);
     uint32_t count = 0u;
@@ -211,13 +211,13 @@ vf2_status fr_sound_queue_output_run(vf2_model2a *machine, vf2_i960_cpu *cpu)
          * underlying 16-entry command ring is already full. */
         FR_G(&x, 0) = UINT32_C(0x00ba7b00);
         fr_n(&x, 3u);
-        fr_call(&x, UINT32_C(0x00043888), sound_queue_43888);
+        fr_call(&x, UINT32_C(0x00043888), fr_sound_queue_command);
         FR_G(&x, 0) = UINT32_C(0x00bb7b00);
         fr_n(&x, 1u);
-        fr_call(&x, UINT32_C(0x00043888), sound_queue_43888);
+        fr_call(&x, UINT32_C(0x00043888), fr_sound_queue_command);
         FR_G(&x, 0) = command;
         fr_n(&x, 1u);
-        fr_call(&x, UINT32_C(0x00043888), sound_queue_43888);
+        fr_call(&x, UINT32_C(0x00043888), fr_sound_queue_command);
         fr_stos(&x, UINT32_C(0x00504070), delay);
         fr_st(&x, UINT32_C(0x00504074), stream + 7u);
         fr_n(&x, 5u);
@@ -476,7 +476,7 @@ static void round_sounds_43fd0(fr_ctx *x)
     for (i = 0u; i < 4u; ++i) {
         FR_G(x, 0) = commands[i];
         fr_n(x, 1u);
-        fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+        fr_call(x, UINT32_C(0x00043888), fr_sound_queue_command);
     }
 }
 
@@ -517,7 +517,7 @@ static void round_setup_d94c(fr_ctx *x)
     set_descriptor(x, UINT32_C(0x0050084c), UINT32_C(0x0002eaa0));
     FR_G(x, 0) = UINT32_C(0x00bd1a50);
     fr_n(x, 1u);
-    fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+    fr_call(x, UINT32_C(0x00043888), fr_sound_queue_command);
     fr_call(x, UINT32_C(0x00024314), stage_load_24314);
     fr_st(x, RD_FLAGS, fr_ld(x, RD_FLAGS) & ~(UINT32_C(1) << 14u));
     fr_n(x, 3u);
@@ -1080,15 +1080,15 @@ static void round_start_db98(fr_ctx *x)
     fr_stos(x, p + 0x3e20u, 0u);
     FR_G(x, 0) = UINT32_C(0x00ba7b00);
     fr_n(x, 11u);
-    fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+    fr_call(x, UINT32_C(0x00043888), fr_sound_queue_command);
     FR_G(x, 0) = UINT32_C(0x00bb7b00);
     fr_n(x, 1u);
-    fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+    fr_call(x, UINT32_C(0x00043888), fr_sound_queue_command);
     fr_n(x, 2u);
     if (fr_bit(x, 4u, fr_ld(x, RD_FLAGS))) {
         FR_G(x, 0) = UINT32_C(0x00ad220c);
         fr_n(x, 1u);
-        fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+        fr_call(x, UINT32_C(0x00043888), fr_sound_queue_command);
         fr_n(x, 1u);
     } else {
         FR_G(x, 0) = UINT32_C(0x50);
@@ -1367,7 +1367,7 @@ static void fight_start_df60(fr_ctx *x)
                 }
             }
             if (call) {
-                fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+                fr_call(x, UINT32_C(0x00043888), fr_sound_queue_command);
             }
         }
     }
@@ -1750,10 +1750,10 @@ static void round_result_e5a8(fr_ctx *x)
     if (a != 1u) {
         FR_G(x, 0) = UINT32_C(0x00ba7b00);
         fr_n(x, 1u);
-        fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+        fr_call(x, UINT32_C(0x00043888), fr_sound_queue_command);
         FR_G(x, 0) = UINT32_C(0x00bb7b00);
         fr_n(x, 1u);
-        fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+        fr_call(x, UINT32_C(0x00043888), fr_sound_queue_command);
     }
     /* 0xe880 */
     fr_n(x, 2u);
@@ -2516,10 +2516,10 @@ static void start_skip_f918(fr_ctx *x)
 {
     FR_G(x, 0) = UINT32_C(0x00ba7b00);
     fr_n(x, 1u);
-    fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+    fr_call(x, UINT32_C(0x00043888), fr_sound_queue_command);
     FR_G(x, 0) = UINT32_C(0x00bb7b00);
     fr_n(x, 1u);
-    fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+    fr_call(x, UINT32_C(0x00043888), fr_sound_queue_command);
     side_tasks_stop_f930(x);
 }
 
@@ -2716,7 +2716,7 @@ static void next_round_f61c(fr_ctx *x)
                            (UINT32_C(1) << 28u));
         FR_G(x, 0) = UINT32_C(0x00ad1006);
         fr_n(x, 6u);
-        fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+        fr_call(x, UINT32_C(0x00043888), fr_sound_queue_command);
         {
             const uint32_t own = fr_ldob(x, UINT32_C(0x0050004c));
             const uint32_t other = fr_ldob(x, UINT32_C(0x0050004e));

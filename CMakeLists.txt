@@ -151,6 +151,7 @@ add_library(vf2_core STATIC
     src/recovered/fight_frame_ai_decisions.c
     src/recovered/fight_frame_record.c
     src/recovered/fight_frame_result_pose.c
+    src/recovered/fight_frame_replay.c
     src/recovered/fight_frame_victory.c
     src/recovered/fight_frame_hud.c
     src/recovered/fight_frame_coli.c
