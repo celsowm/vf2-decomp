@@ -34,8 +34,8 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)13804u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(12359380)
+#define EXPECTED_TIMER_BLOCKS ((size_t)19191u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20724770)
 #define FRAME_DISPATCHER UINT32_C(0x0000a6c0)
 
 static int failures = 0;
@@ -164,10 +164,14 @@ int main(int argc, char **argv)
      * timer, win markers and the credit text) and blinks the result
      * text, translated in fight_frame_hud.c, followed by the idle task
      * (0x2eab0) and the kill_osage task (0x657dc), whose two record
-     * checks now both mark the hair for removal. The run ends in the
-     * next 0x9ff8 cluster, where the frame dispatcher (0xa6c0) reaches
-     * selector 9 phase 16, which is not translated yet and must
-     * refuse. */
+     * checks now both mark the hair for removal. Phase 16 (0xf61c) then
+     * prepares the next round and starts the per-side tasks (0x3aed0 and
+     * 0x3af9c, which drive the pose engine on the interpreter bridge like
+     * the replay task), and phase 17 (0xf85c) waits for the countdown,
+     * stops them and goes back to phase 4 with the round counter at 2.
+     * The run ends in that 0x9ff8 cluster: the round start (0xdb98) of
+     * the second round re-places the fighters, which is not translated
+     * yet and must refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
@@ -199,8 +203,8 @@ int main(int argc, char **argv)
         uint8_t selector = 0u;
         uint8_t phase = 0u;
 
-        /* Phase 15 stops the replay task when its count runs out and
-         * leaves selector 9 in phase 16. */
+        /* Phase 15 stopped the replay task; phase 17 left selector 9
+         * in phase 4 of the second round. */
         CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500860),
                                    &replay) == VF2_OK);
         CHECK(vf2_model2a_read_u32(&reference_machine, replay, &flags) ==
@@ -211,17 +215,14 @@ int main(int argc, char **argv)
         CHECK(selector == UINT8_C(9));
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
                                &phase, sizeof(phase)) == VF2_OK);
-        CHECK(phase == UINT8_C(16));
+        CHECK(phase == UINT8_C(4));
         {
-            uint32_t camera = 0u;
-            uint8_t mode = 0u;
+            uint8_t round = 0u;
 
-            CHECK(vf2_model2a_read_u32(&reference_machine,
-                                       UINT32_C(0x00500814), &camera) ==
-                  VF2_OK);
-            CHECK(vf2_model2a_read(&reference_machine, camera + 0x40u,
-                                   &mode, sizeof(mode)) == VF2_OK);
-            CHECK(mode == UINT8_C(4));
+            CHECK(vf2_model2a_read(&reference_machine,
+                                   UINT32_C(0x00500055), &round,
+                                   sizeof(round)) == VF2_OK);
+            CHECK(round == UINT8_C(2));
         }
     }
 

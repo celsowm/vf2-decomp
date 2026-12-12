@@ -154,6 +154,17 @@
  * interpreter bridge until that engine is translated. */
 #define VF2_NATIVE_REPLAY_ENTRY UINT32_C(0x0003a824)
 #define VF2_NATIVE_REPLAY_BODY UINT32_C(0x0003aadc)
+
+/* The two per-side tasks phase 16 starts for the next round (0x500884 at
+ * 0x3aed0, 0x500888 at 0x3af9c) and the continuations they set. They
+ * drive the fighters' pose engine (0x3ac10) like the replay task, so they
+ * run on the same interpreter bridge. */
+static int native_next_round_side_task(uint32_t ip)
+{
+    return ip == UINT32_C(0x0003aed0) || ip == UINT32_C(0x0003af9c) ||
+           ip == UINT32_C(0x0003b038) || ip == UINT32_C(0x0003b0a0) ||
+           ip == UINT32_C(0x0003b130) || ip == UINT32_C(0x0003b1dc);
+}
 #define VF2_NATIVE_CAMERA_INITIAL_ENTRY UINT32_C(0x0001d320)
 #define VF2_NATIVE_CAMERA_RECURRING_ENTRY UINT32_C(0x0001d458)
 #define VF2_NATIVE_CAMERA_GATE_ENTRY UINT32_C(0x0001d660)
@@ -6064,7 +6075,8 @@ execute_second_scheduler_wrapper_interpreter(
     if (machine == NULL || cpu == NULL || report == NULL ||
         (cpu->ip != UINT32_C(0x000142f4) &&
          cpu->ip != VF2_NATIVE_REPLAY_ENTRY &&
-         cpu->ip != VF2_NATIVE_REPLAY_BODY) ||
+         cpu->ip != VF2_NATIVE_REPLAY_BODY &&
+         !native_next_round_side_task(cpu->ip)) ||
         cpu->local_frame_depth == 0u) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
@@ -7168,7 +7180,8 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
         }
     } else if (cpu->ip == UINT32_C(0x000142f4) ||
                cpu->ip == VF2_NATIVE_REPLAY_ENTRY ||
-               cpu->ip == VF2_NATIVE_REPLAY_BODY) {
+               cpu->ip == VF2_NATIVE_REPLAY_BODY ||
+               native_next_round_side_task(cpu->ip)) {
         status = execute_second_scheduler_wrapper_interpreter(
             machine, cpu, &local_report
         );
