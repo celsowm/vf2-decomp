@@ -6189,7 +6189,7 @@ static int active_camera_needs_diagnostic(vf2_model2a *machine, const vf2_i960_c
            mode == 2u;
 }
 
-/* Late-round camera modes share the same task. Mode 5/6 composes in C;
+/* Late-round camera modes share the same task. Modes 5–8 compose in C;
  * other result presentations stay visible as isolated diagnostic work. */
 static int result_camera_needs_diagnostic(vf2_model2a *machine, const vf2_i960_cpu *cpu)
 {

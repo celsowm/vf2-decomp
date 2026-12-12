@@ -416,10 +416,193 @@ static void result_camera_begin_6b19c(fr_ctx *x)
     result_camera_6b27c(x);
 }
 
+/* Result modes 7/8: start from a fighter's head, then slowly pull the
+ * camera out along their heading. If the loser can still pose, the
+ * alternate result selects them instead; otherwise it skips to mode 9. */
+static void result_head(fr_ctx *x, uint32_t fighter, int use_special_head)
+{
+    uint32_t head[3];
+    load3(x, fighter + 0x20cu, head);
+    fr_n(x, 1u);
+    if (use_special_head) {
+        const uint32_t type = fr_ldob(x, fighter + 0x1b1u);
+        fr_cmpo(x, 8u, type);
+        fr_n(x, 2u);
+        if (type == 8u) {
+            load3(x, fighter + 0x260u, head);
+            fr_n(x, 1u);
+        }
+        fr_cmpo(x, 10u, type);
+        fr_n(x, 1u);
+        if (type == 10u) {
+            load3(x, fighter + 0x260u, head);
+            fr_n(x, 1u);
+        }
+    }
+    for (unsigned i = 0u; i < 3u; ++i) FR_G(x, i) = head[i];
+}
+
+static void result_orbit_heading(fr_ctx *x, uint32_t fighter)
+{
+    const uint32_t type = fr_ldob(x, fighter + 0x1b1u);
+    const uint32_t yaw = fr_ldos(x, fighter + 0x26u);
+    fr_cmpo(x, 1u, type);
+    fr_n(x, type == 1u ? 7u : 6u);
+    fr_stos(x, FR_G(x, 5) + 0x64u, yaw + (type == 1u ? 0x9000u : 0x8000u));
+}
+
+static void result_orbit_begin_6b2e8(fr_ctx *x)
+{
+    fr_stos(x, FR_G(x, 13) + 0x42u, 1u);
+    FR_G(x, 5) = fr_ld(x, WIN_TASK);
+    FR_G(x, 6) = fr_ld(x, CAMERA_TASK);
+    uint32_t focus = fr_ld(x, FR_G(x, 5) + 0x74u);
+    uint32_t other = fr_ld(x, FR_G(x, 5) + 0x78u);
+    const uint32_t side = fr_ldob(x, 0x50004cu);
+    const uint32_t camera = FR_G(x, 6);
+    int alternate = 0;
+    fr_n(x, 8u);
+    fr_cmpo(x, 0u, side);
+    if (side == 0u) {
+        const uint32_t choice = fr_ldob(x, 0x50004eu);
+        fr_cmpo(x, 0u, choice);
+        alternate = choice != 0u;
+        fr_n(x, alternate ? 2u : 3u);
+    } else {
+        fr_cmpo(x, 1u, side);
+        fr_n(x, 1u);
+        if (side == 1u) {
+            const uint32_t choice = fr_ldob(x, 0x50004eu);
+            fr_cmpo(x, 1u, choice);
+            alternate = choice != 1u;
+            fr_n(x, 2u);
+        } else {
+            fr_n(x, 1u);
+        }
+    }
+
+    if (alternate) {
+        fr_st(x, camera, fr_ld(x, camera) | 8u);
+        const uint32_t ready = fr_ldos(x, other + 0x1acu);
+        fr_cmpo(x, 0u, ready);
+        fr_n(x, 5u);
+        int skip_pose = ready == 0u;
+        if (!skip_pose) {
+            skip_pose = fr_bit(x, 16u, fr_ld(x, other + 0x1a4u));
+            fr_n(x, 2u);
+        }
+        if (skip_pose) {
+            fr_stob(x, camera + 0x40u, 9u);
+            fr_n(x, 2u);
+            return;
+        }
+        const uint32_t tmp = focus;
+        focus = other;
+        other = tmp;
+        fr_n(x, 4u);
+    }
+    result_head(x, focus, !alternate);
+    store3(x, FR_G(x, 5) + 0x50u);
+    fr_n(x, 1u);
+    result_orbit_heading(x, focus);
+    FR_G(x, 3) = 0x3fc00000u;
+    fr_n(x, 3u);
+    if (!fr_bit(x, 3u, fr_ld(x, camera))) {
+        const uint32_t type = fr_ldob(x, focus + 0x1b1u);
+        fr_cmpo(x, 8u, type);
+        if (type == 8u) FR_G(x, 3) = 0x40400000u;
+        fr_cmpo(x, 10u, type);
+        if (type == 10u) FR_G(x, 3) = 0x40000000u;
+        fr_n(x, type == 8u || type == 10u ? 4u : 3u);
+    }
+    fr_st(x, FR_G(x, 5) + 0x68u, FR_G(x, 3));
+    FR_G(x, 1) = 0x3fc00000u;
+    fr_n(x, 2u);
+    x->cpu->ip = 0x6b3acu;
+    fr_call(x, 0x6bf64u, result_height_6bf64);
+    fr_st(x, camera + 0x1cu, FR_G(x, 1));
+    fr_n(x, 1u);
+    x->cpu->ip = 0x6b3b4u;
+    fr_call(x, 0x6af94u, orbit_6af94);
+    store3(x, camera + 0x18u);
+    fr_n(x, 1u);
+    x->cpu->ip = 0x6b3bcu;
+    fr_call(x, 0x6afe0u, look_6afe0);
+    FR_G(x, 0) = other;
+    fr_n(x, 1u);
+    x->cpu->ip = 0x6b3c4u;
+    fr_call(x, 0x6bf98u, result_mark_6bf98);
+    fr_stob(x, camera + 0x40u, fr_ldob(x, camera + 0x40u) + 1u);
+    fr_n(x, 3u);
+}
+
+static void result_orbit_6b410(fr_ctx *x)
+{
+    FR_G(x, 5) = fr_ld(x, WIN_TASK);
+    FR_G(x, 6) = fr_ld(x, CAMERA_TASK);
+    const uint32_t camera = FR_G(x, 6);
+    const uint32_t winner = fr_ld(x, FR_G(x, 5) + 0x74u);
+    const uint32_t loser = fr_ld(x, FR_G(x, 5) + 0x78u);
+    const int alternate = fr_bit(x, 3u, fr_ld(x, camera));
+    const uint32_t focus = alternate ? loser : winner;
+    fr_n(x, alternate ? 9u : 6u);
+    result_head(x, focus, 1);
+    FR_G(x, 3) = FR_G(x, 5) + 0x50u;
+    FR_G(x, 4) = 0x3ca3d70au;
+    fr_n(x, 2u);
+    x->cpu->ip = 0x6b464u;
+    fr_call(x, 0x6b130u, approach_6b130);
+    store3(x, FR_G(x, 5) + 0x50u);
+    uint32_t limit = 0x40a00000u;
+    fr_n(x, 4u);
+    if (!fr_bit(x, 3u, fr_ld(x, camera))) {
+        const uint32_t type = fr_ldob(x, focus + 0x1b1u);
+        fr_cmpo(x, 8u, type);
+        if (type == 8u) limit = 0x40f33333u;
+        fr_cmpo(x, 10u, type);
+        if (type == 10u) limit = 0x40a9999au;
+        fr_n(x, type == 8u || type == 10u ? 4u : 3u);
+    }
+    FR_G(x, 3) = fr_addr(0x3ca3d70au, fr_ld(x, FR_G(x, 5) + 0x68u));
+    fr_cmpr(x, FR_G(x, 3), limit);
+    fr_n(x, 5u);
+    if (!fr_ge(x)) {
+        fr_st(x, FR_G(x, 5) + 0x68u, FR_G(x, 3));
+        fr_n(x, 1u);
+    }
+    result_orbit_heading(x, focus);
+    x->cpu->ip = 0x6b4d0u;
+    fr_call(x, 0x6af94u, orbit_6af94);
+    FR_G(x, 3) = camera + 0x18u;
+    FR_G(x, 4) = 0x3c23d70au;
+    FR_G(x, 1) = fr_ld(x, focus + 0x210u);
+    fr_n(x, 3u);
+    x->cpu->ip = 0x6b4e4u;
+    fr_call(x, 0x6bf64u, result_height_6bf64);
+    x->cpu->ip = 0x6b4e8u;
+    fr_call(x, 0x6b130u, approach_6b130);
+    store3(x, camera + 0x18u);
+    FR_G(x, 1) = fr_ld(x, camera + 0x1cu);
+    fr_cmpr(x, FR_G(x, 1), 0x3dcccccdu);
+    fr_n(x, 5u);
+    if (!fr_ge(x)) {
+        fr_st(x, camera + 0x1cu, 0x3dcccccdu);
+        fr_n(x, 1u);
+    }
+    x->cpu->ip = 0x6b508u;
+    fr_call(x, 0x6afe0u, look_6afe0);
+}
+
 vf2_status fr_result_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {machine, cpu, VF2_OK};
     uint32_t *r, mode;
+    static const struct { uint32_t address; fr_body body; } modes[] = {
+        {0x6b19cu, result_camera_begin_6b19c},
+        {0x6b27cu, result_camera_6b27c},
+        {0x6b2e8u, result_orbit_begin_6b2e8},
+        {0x6b410u, result_orbit_6b410}
+    };
 
     if (machine == NULL || cpu == NULL || cpu->ip != 0x1d458u ||
         cpu->local_frame_depth != 2u ||
@@ -429,7 +612,7 @@ vf2_status fr_result_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
         return VF2_ERROR_UNSUPPORTED;
 
     mode = fr_ldob(&x, FR_G(&x, 13) + 0x40u);
-    if ((mode != 5u && mode != 6u) || x.status != VF2_OK)
+    if ((mode < 5u || mode >= 5u + sizeof(modes) / sizeof(modes[0])) || x.status != VF2_OK)
         return VF2_ERROR_UNSUPPORTED;
 
     r = cpu->registers;
@@ -443,10 +626,10 @@ vf2_status fr_result_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
     r[15] = fr_fifo_read(&x);
     fr_st(&x, FR_G(&x, 13) + 0x60u, r[15]);
     r[3] = mode;
-    r[4] = mode == 5u ? 0x6b19cu : 0x6b27cu;
+    r[4] = modes[mode - 5u].address;
     fr_cc(&x, VF2_I960_COMPARE_NONE);
     fr_n(&x, 23u);
     cpu->ip = 0x1d4d8u;
-    fr_call(&x, r[4], mode == 5u ? result_camera_begin_6b19c : result_camera_6b27c);
+    fr_call(&x, r[4], modes[mode - 5u].body);
     return x.status;
 }

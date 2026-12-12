@@ -7,6 +7,7 @@
 
 #include "vf2/native_differential.h"
 #include "vf2/rom.h"
+#include "vf2/tgp_fighter_device.h"
 
 enum {
     FIGHTER_A = 0x510980u, FIGHTER_B = 0x512980u,
@@ -136,6 +137,99 @@ done:
     return result;
 }
 
+struct orbit_case {
+    uint8_t mode, side, choice, type, profile;
+    uint32_t flags, loser_pose, loser_action, radius;
+};
+
+static int seed_orbit(vf2_model2a *m, vf2_i960_cpu *cpu, const struct orbit_case *c)
+{
+    vf2_i960_cpu_reset(cpu, 0u, 0u, 0x1000u);
+    cpu->registers[1] = 0x5ff400u;
+    cpu->registers[29] = CAMERA;
+    if (vf2_i960_cpu_enter_procedure(cpu, 0x10d54u, 0xa014u) != VF2_OK ||
+        vf2_i960_cpu_enter_procedure(cpu, 0x1d458u, RETURN) != VF2_OK)
+        return 0;
+#define WORD(a,v) if (vf2_model2a_write_u32(m, (a), (v)) != VF2_OK) return 0
+#define BYTE(a,v) if (write_byte(m, (a), (v)) != VF2_OK) return 0
+    BYTE(0x500030u, 17u);
+    BYTE(0x500054u, 2u);
+    BYTE(0x500064u, c->profile);
+    BYTE(0x50004cu, c->side);
+    BYTE(0x50004eu, c->choice);
+    WORD(0x500804u, FIGHTER_A);
+    WORD(0x500808u, FIGHTER_B);
+    WORD(0x500814u, CAMERA);
+    WORD(0x500860u, REPLAY);
+    WORD(CAMERA, c->flags);
+    BYTE(CAMERA + 0x40u, c->mode);
+    WORD(CAMERA + 0x18u, 0x3f800000u);
+    WORD(CAMERA + 0x1cu, 0x3f000000u);
+    WORD(CAMERA + 0x20u, 0x40400000u);
+    WORD(REPLAY + 0x54u, 0x3f000000u);
+    WORD(REPLAY + 0x68u, c->radius);
+    WORD(REPLAY + 0x74u, FIGHTER_A);
+    WORD(REPLAY + 0x78u, FIGHTER_B);
+    BYTE(FIGHTER_B + 4u, 1u);
+    WORD(FIGHTER_B + 0x1acu, c->loser_pose);
+    WORD(FIGHTER_B + 0x1a4u, c->loser_action);
+    for (unsigned side = 0u; side < 2u; ++side) {
+        const uint32_t p = side == 0u ? FIGHTER_A : FIGHTER_B;
+        BYTE(p + 0x1b1u, c->type);
+        BYTE(p + 0x27u, 0x29u);
+        WORD(p + 0x20cu, side == 0u ? 0x3e800000u : 0xbe800000u);
+        WORD(p + 0x210u, 0x3fa00000u);
+        WORD(p + 0x214u, 0x3f800000u);
+        WORD(p + 0x260u, 0x3f000000u);
+        WORD(p + 0x264u, 0x40000000u);
+        WORD(p + 0x268u, 0x40200000u);
+    }
+#undef WORD
+#undef BYTE
+    return 1;
+}
+
+static int run_orbit(const uint8_t *rom, size_t rom_size, const uint8_t *tables,
+                     size_t tables_size, const struct orbit_case *test)
+{
+    vf2_model2a m[2] = {0};
+    vf2_i960_cpu cpu[2];
+    vf2_tgp tgp[2];
+    vf2_tgp_fighter_device device[2];
+    vf2_native_runtime_state state;
+    vf2_native_differential_report report = {0};
+    vf2_status status = VF2_ERROR_INVALID_ARGUMENT;
+    int result = 0;
+
+    if (vf2_native_runtime_initialize(&state, 4u) != VF2_OK)
+        return 0;
+    state.split_stage_two_wrapper = 1;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        if (!vf2_model2a_initialize(&m[i]) ||
+            vf2_model2a_attach_main_rom(&m[i], rom, rom_size) != VF2_OK ||
+            vf2_tgp_initialize(&tgp[i], tables, tables_size, NULL, 0u) != VF2_OK ||
+            vf2_tgp_fighter_attach(&device[i], &m[i], &tgp[i]) != VF2_OK ||
+            !seed_orbit(&m[i], &cpu[i], test))
+            goto done;
+    }
+    status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
+                                               &state, 0x1d4d8u, 1u, &report);
+    result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
+             report.reference_instructions_executed == report.native_recovered_instructions &&
+             device[0].commands == device[1].commands;
+done:
+    if (!result)
+        fprintf(stderr, "result camera %u type=%u side=%u/%u flags=%x: %d, %s+%zx, %llx/%llx, counts=%llu/%llu\n",
+                test->mode, test->type, test->side, test->choice, test->flags, status,
+                report.diff.component, report.diff.first_offset,
+                (unsigned long long)report.diff.expected_value,
+                (unsigned long long)report.diff.actual_value,
+                (unsigned long long)report.reference_instructions_executed,
+                (unsigned long long)report.native_recovered_instructions);
+    for (unsigned i = 0u; i < 2u; ++i) vf2_model2a_shutdown(&m[i]);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     static const struct result_case cases[] = {
@@ -160,21 +254,39 @@ int main(int argc, char **argv)
         {0x3aadcu, 4, 0, 0, 0, 0, 0, 0, 0},     /* same-action interpolation */
         {0x3aadcu, 5, 0, 0, 0, 0, 0, 0, 0},     /* different actions */
     };
+    static const struct orbit_case orbits[] = {
+        {7, 0, 0, 1, 2, 0, 1, 0, 0},      /* special yaw */
+        {7, 1, 1, 8, 4, 0, 1, 0, 0},      /* alternate head + height cap */
+        {7, 2, 0, 10, 9, 0, 1, 0, 0},
+        {7, 0, 1, 8, 2, 0, 0, 0, 0},      /* loser cannot pose */
+        {7, 1, 0, 10, 2, 0, 1, 0x10000, 0},
+        {7, 1, 0, 8, 6, 0, 1, 0, 0},      /* orbit the loser instead */
+        {8, 0, 0, 1, 2, 0, 1, 0, 0x40000000},
+        {8, 0, 0, 8, 4, 0, 1, 0, 0x41000000}, /* beyond dolly cap */
+        {8, 0, 0, 10, 9, 8, 1, 0, 0x40000000}
+    };
+    uint8_t *tables = NULL;
+    size_t tables_size = 0u;
     uint8_t *rom = NULL, *data = NULL;
     size_t rom_size = 0u, data_size = 0u;
     int result = 1;
 
     if (argc != 2) return 77;
     if (vf2_romset_build_region(argv[1], VF2_REGION_MAINCPU, &rom, &rom_size) != VF2_OK ||
-        vf2_romset_build_region(argv[1], VF2_REGION_MAIN_DATA, &data, &data_size) != VF2_OK) {
+        vf2_romset_build_region(argv[1], VF2_REGION_MAIN_DATA, &data, &data_size) != VF2_OK ||
+        vf2_romset_build_region(argv[1], VF2_REGION_COPRO_TGP_TABLES, &tables, &tables_size) != VF2_OK) {
         free(rom);
         free(data);
+        free(tables);
         return 77;
     }
     for (unsigned i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i)
         result &= run_case(rom, rom_size, data, data_size, &cases[i]);
-    if (result) printf("Stage 2 result pose: %zu ROM differential cases passed\n",
-                       sizeof(cases) / sizeof(cases[0]));
+    for (unsigned i = 0u; i < sizeof(orbits) / sizeof(orbits[0]); ++i)
+        result &= run_orbit(rom, rom_size, tables, tables_size, &orbits[i]);
+    if (result) printf("Stage 2 result pose and camera: %zu ROM differential cases passed\n",
+                       sizeof(cases) / sizeof(cases[0]) + sizeof(orbits) / sizeof(orbits[0]));
+    free(tables);
     free(rom);
     free(data);
     return result ? EXIT_SUCCESS : EXIT_FAILURE;
