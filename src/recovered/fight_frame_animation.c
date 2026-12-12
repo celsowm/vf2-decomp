@@ -70,8 +70,9 @@ vf2_status fr_active_animation_apply(vf2_model2a *machine, vf2_i960_cpu *cpu)
     uint32_t player, rival, flags, counter, blend, action, phase, mode;
     uint32_t source, table, target[4], action_tick, clock, end, pivot, transition;
     int blend_in, blend_out;
+    const int resumed = cpu != NULL && cpu->ip == 0x28338u;
 
-    if (!machine || !cpu || cpu->ip != 0x28274u ||
+    if (!machine || !cpu || (cpu->ip != 0x28274u && !resumed) ||
         (cpu->local_frame_depth != 5u &&
          !(cpu->local_frame_depth == 4u && fr_replay_curve_address(cpu))))
         return VF2_ERROR_UNSUPPORTED;
@@ -94,9 +95,8 @@ vf2_status fr_active_animation_apply(vf2_model2a *machine, vf2_i960_cpu *cpu)
     blend_out = blend >= 2u && !blend_in && pivot < counter;
 
     /* The second frame can initialize extra constraints for three
-     * opponent types. A fresh blend-out also prepares the delta table. */
+     * opponent types. Keep those combinations fail-closed. */
     if (x.status != VF2_OK || !player || !rival ||
-        (blend_out && !(transition & 1u)) ||
         (counter == 2u && (fr_ldob(&x, rival + 0x1b1u) == 10u ||
                            fr_ldob(&x, rival + 0x1b1u) == 6u ||
                            fr_ldob(&x, rival + 0x1b1u) == 8u)) ||
@@ -111,13 +111,45 @@ vf2_status fr_active_animation_apply(vf2_model2a *machine, vf2_i960_cpu *cpu)
     if (x.status != VF2_OK)
         return x.status;
 
-    FR_G(&x, 6) = clock;
-    if ((action_tick & 0x20010u) != 0u) {
-        fr_stos(&x, player + 0xbe2u, clock);
-        fr_n(&x, 3u);
+    if (!resumed && blend_out && !(transition & 1u)) {
+        /* Save the actual parent registers across the pose-delta builder. */
+        uint32_t *r = cpu->registers;
+        r[14] = 0x20010u;
+        r[15] = blend;
+        if (blend != 2u) r[3] = end;
+        r[4] = counter;
+        r[7] = pivot;
+        r[13] = transition;
+        FR_G(&x, 6) = clock;
+        const int uses_alt_clock = (action_tick & 0x20010u) != 0u;
+        if (uses_alt_clock) fr_stos(&x, player + 0xbe2u, clock);
+        (void)fr_bit(&x, 0u, transition);
+        fr_n(&x, (blend == 2u ? 15u : 17u) + (uses_alt_clock ? 3u : 0u));
+        return x.status == VF2_OK ?
+            vf2_i960_cpu_enter_procedure(cpu, 0x2776cu, 0x28338u) : x.status;
     }
 
-    if (blend_in) {
+    if (!resumed) {
+        FR_G(&x, 6) = clock;
+        if ((action_tick & 0x20010u) != 0u) {
+            fr_stos(&x, player + 0xbe2u, clock);
+            fr_n(&x, 3u);
+        }
+    }
+
+    if (resumed) {
+        const uint32_t tick = cpu->registers[4] - cpu->registers[7];
+        transition = cpu->registers[13] | 1u;
+        if (tick == end - 1u) {
+            transition |= 2u;
+            fr_n(&x, 1u);
+        }
+        FR_G(&x, 6) = tick;
+        fr_stob(&x, player + 0xbe5u, transition);
+        fr_n(&x, 9u);
+        blend_transition(&x, table + 0xf0u, table, tick);
+        fr_n(&x, 2u);
+    } else if (blend_in) {
         FR_G(&x, 6) = end - clock;
         fr_n(&x, 14u);
         blend_transition(&x, table, table, FR_G(&x, 6));

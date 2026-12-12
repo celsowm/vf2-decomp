@@ -2273,6 +2273,25 @@ static void player_tail_28780(
 /* One 0x272c8/0x27338-style loop: eight 12-byte records at `base`, each
  * of whose words 0 and 8 is replaced by a TGP 0x0a001414 product with the
  * fixed operand words r14 (record 0 word 0) and r13 (record 0 word 2). */
+vf2_status fr_active_curve_unpack(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    player_tail_context context = {machine, cpu, VF2_OK, 0u, 0u, cpu->compare_result};
+    uint32_t globals[16];
+    const uint32_t player = FR_G(&x, 7);
+    if (!player || !FR_G(&x, 5) || !fr_ld(&x, player + 0xbd8u) || x.status != VF2_OK)
+        return VF2_ERROR_UNSUPPORTED;
+
+    memcpy(globals, cpu->registers + VF2_I960_G0_REGISTER, sizeof(globals));
+    ++cpu->executed_instructions;
+    player_tail_28780(&context, player, globals);
+    if (context.status != VF2_OK) return context.status;
+    memcpy(cpu->registers + VF2_I960_G0_REGISTER, globals, sizeof(globals));
+    fr_cc(&x, context.compare);
+    cpu->executed_instructions += context.steps - 1u;
+    return vf2_i960_cpu_return_procedure(cpu, machine);
+}
+
 static void player_tail_27130_fifo_pairs(
     player_tail_context *context, uint32_t fifo, uint32_t base
 )

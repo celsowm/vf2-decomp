@@ -7483,7 +7483,7 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             status = fr_active_animation_finish(machine, cpu);
         else if (entry == 0x28918u)
             status = vf2_stage_two_active_animation_curve(machine, cpu);
-        else if (entry == 0x28274u)
+        else if (entry == 0x28274u || entry == 0x28338u)
             status = fr_active_animation_apply(machine, cpu);
         else
             status = fr_active_wrapper_leaf(machine, cpu);

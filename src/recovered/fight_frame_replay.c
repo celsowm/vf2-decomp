@@ -591,8 +591,10 @@ int fr_replay_curve_address(const vf2_i960_cpu *cpu)
     switch (cpu->local_frame_depth - base) {
     case 0u: return cpu->ip == 0x27ce0u || cpu->ip == 0x27d00u;
     case 1u: return cpu->ip == 0x28184u || cpu->ip == 0x28268u ||
-                    cpu->ip == 0x2826cu || cpu->ip == 0x28270u || cpu->ip == 0x28274u;
-    case 2u: return cpu->ip == 0x28918u && cpu->local_frames[base + 1u].registers[2] == 0x28274u;
+                    cpu->ip == 0x2826cu || cpu->ip == 0x28270u || cpu->ip == 0x28274u ||
+                    cpu->ip == 0x28338u;
+    case 2u: return (cpu->ip == 0x28918u && cpu->local_frames[base + 1u].registers[2] == 0x28274u) ||
+                    (cpu->ip == 0x28780u && cpu->local_frames[base + 1u].registers[2] == 0x2826cu);
     default: return 0;
     }
 }
@@ -603,9 +605,10 @@ uint32_t fr_replay_curve_diagnostic_return(const vf2_i960_cpu *cpu)
     if (base == 0u) return 0u;
     const unsigned depth = cpu->local_frame_depth - base;
     if (depth == 0u && cpu->ip == 0x27d04u) return cpu->local_frames[base - 1u].registers[2];
-    if (depth == 1u && (cpu->ip == 0x28184u || cpu->ip == 0x28274u)) return 0x27d04u;
+    if (depth == 1u && (cpu->ip == 0x28184u || cpu->ip == 0x28274u || cpu->ip == 0x28338u)) return 0x27d04u;
     if (depth == 2u) {
         const uint32_t caller = cpu->local_frames[base + 1u].registers[2];
+        if (cpu->ip == 0x2776cu && caller == 0x28338u) return 0x28338u;
         if (cpu->ip == 0x28780u && caller == 0x2826cu) return 0x2826cu;
         if (cpu->ip == 0x28918u && caller == 0x28274u) return 0x28274u;
     }
@@ -674,8 +677,10 @@ vf2_status fr_replay_curve_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
         fr_n(&x, 1u);
         cpu->ip = 0x28274u;
         break;
-    case 0x28274u:
+    case 0x28274u: case 0x28338u:
         return fr_active_animation_apply(machine, cpu);
+    case 0x28780u:
+        return fr_active_curve_unpack(machine, cpu);
     case 0x28918u:
         return vf2_stage_two_active_animation_curve(machine, cpu);
     default:

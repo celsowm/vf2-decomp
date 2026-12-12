@@ -80,7 +80,7 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
         return 0u;
     if ((cpu->ip == 0x28918u && cpu->local_frame_depth == 6u &&
          cpu->local_frames[5].registers[2] == 0x28274u) ||
-        (cpu->ip == 0x28274u && cpu->local_frame_depth == 5u)) {
+        ((cpu->ip == 0x28274u || cpu->ip == 0x28338u) && cpu->local_frame_depth == 5u)) {
         if (cpu->local_frames[4].registers[2] == 0x27d04u &&
             cpu->local_frames[3].registers[2] == 0x1abf8u &&
             cpu->local_frames[2].registers[2] == 0x14400u)
@@ -101,6 +101,23 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
     if (cpu->ip == 0x1abf8u && cpu->local_frame_depth == 3u &&
         cpu->local_frames[2].registers[2] == 0x14400u)
         return 0x14400u;
+    if (cpu->local_frame_depth >= 4u && cpu->local_frames[2].registers[2] == 0x143ecu &&
+        cpu->local_frames[3].registers[2] == 0x14790u) {
+        if (cpu->local_frame_depth == 4u &&
+            (cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
+             cpu->ip == 0x1a0c8u || cpu->ip == 0x1a0ccu))
+            return 0x14790u;
+        if (cpu->local_frame_depth == 5u) {
+            const uint32_t child_resume = cpu->local_frames[4].registers[2];
+            if ((child_resume == 0x1a048u && cpu->ip == 0x1a1e4u) ||
+                (child_resume == 0x1a0c8u && cpu->ip == 0x26ef0u) ||
+                (child_resume == 0x1a0ccu && cpu->ip == 0x27130u))
+                return child_resume;
+        }
+    }
+    if (cpu->local_frame_depth == 3u && cpu->ip == 0x14790u &&
+        cpu->local_frames[2].registers[2] == 0x143ecu)
+        return 0x143ecu;
     if (cpu->local_frame_depth >= 5u && cpu->local_frame_depth <= 6u &&
         cpu->local_frames[2].registers[2] == 0x143f8u) {
         const unsigned depth = cpu->local_frame_depth;
@@ -323,6 +340,12 @@ vf2_status fr_active_wrapper_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
 
 /* Each fast path validates its shape before modifying the live frame.
  * Unhandled variants remain at the original call entry for diagnostics. */
+static int contact_action_selector(uint32_t target)
+{
+    return target == 0x14708u || target == 0x14714u || target == 0x14720u ||
+           target == 0x14754u || target == 0x14760u || target == 0x14778u;
+}
+
 static int wrapper_leaf_shape(fr_ctx *x)
 {
     const uint32_t player = FR_G(x, 7);
@@ -334,8 +357,11 @@ static int wrapper_leaf_shape(fr_ctx *x)
 
         if (fr_ld(x, player + 0x194u) == 0u) return 1;
         target = fr_ld(x, 0x1b808u + 8u * fr_ldob(x, player + 0x197u));
-        return target == 0x14798u || target == 0x147a4u || target == 0x147b8u;
+        return target == 0x14798u || target == 0x147a4u || target == 0x147b8u ||
+               contact_action_selector(target);
     }
+    case 0x14790u:
+        return 1;
     case 0x1b568u:
         return fr_ldob(x, player + 0x60cu) == 0u;
     case 0x1b5c8u: {
@@ -417,6 +443,7 @@ vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
     case 0x146ecu: {
         const uint32_t incoming = fr_ld(&x, player + 0x194u);
 
+        cpu->registers[11] = incoming;
         fr_cmpo(&x, 0u, incoming);
         fr_n(&x, 2u);
         if (incoming) {
@@ -425,6 +452,44 @@ vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
             uint32_t current = 0u;
 
             fr_n(&x, 3u);
+            if (contact_action_selector(target)) {
+                uint32_t *r = cpu->registers;
+                uint32_t offset;
+                r[3] = slot;
+                r[4] = target;
+                if (target == 0x14720u) {
+                    const uint32_t profile = fr_ld(&x, 0x50016cu);
+                    r[15] = fr_ldob(&x, profile + 0x3351u);
+                    fr_n(&x, 3u);
+                    if (fr_bit(&x, 6u, r[15])) {
+                        r[14] = fr_ldos(&x, player + 0x1aau);
+                        fr_cmpo(&x, 18u, r[14]);
+                        fr_n(&x, 2u);
+                        if (r[14] <= 18u) {
+                            r[13] = slot;
+                            r[14] = fr_ldob(&x, player + 0x19fu);
+                            fr_cmpo(&x, r[13], r[14]);
+                            fr_n(&x, 3u);
+                            if (r[13] == r[14]) break;
+                        }
+                    }
+                    offset = 0x1eu;
+                } else if (target == 0x14760u || target == 0x14778u) {
+                    r[13] = slot;
+                    r[14] = fr_ldob(&x, player + 0x19fu);
+                    fr_cmpo(&x, r[13], r[14]);
+                    fr_n(&x, 3u);
+                    if (r[13] == r[14]) break;
+                    offset = target == 0x14760u ? 0x22u : 0x20u;
+                } else {
+                    offset = target == 0x14708u ? 0x26u :
+                             target == 0x14714u ? 0x24u : 0x1cu;
+                }
+                FR_G(&x, 0) = fr_ldos(&x, FR_G(&x, 6) + offset);
+                fr_n(&x, target == 0x14778u ? 2u : 3u);
+                return x.status == VF2_OK ?
+                    vf2_i960_cpu_enter_procedure(cpu, 0x19ef8u, 0x14790u) : x.status;
+            }
             if (target == 0x14798u) {
                 current = fr_ldob(&x, player + 0x19fu);
                 fr_cmpo(&x, slot, current);
@@ -439,6 +504,10 @@ vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
         }
         break;
     }
+    case 0x14790u:
+        fr_st(&x, player + 0x19cu, cpu->registers[11]);
+        fr_n(&x, 1u);
+        break;
     case 0x1b568u:
         FR_G(&x, 0) = 0u;
         fr_cmpo(&x, 0u, 0u);
