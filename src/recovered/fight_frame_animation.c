@@ -186,6 +186,43 @@ vf2_status fr_active_animation_apply(vf2_model2a *machine, vf2_i960_cpu *cpu)
     return vf2_i960_cpu_return_procedure(cpu, machine);
 }
 
+/* A repeating authored action resets its event cursor, refreshes
+ * the pose blend, and starts again at keyframe one. */
+vf2_status fr_active_animation_restart(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    uint32_t *r = cpu->registers;
+    const uint32_t player = FR_G(&x, 7);
+
+    if (cpu->ip == 0x1abecu) {
+        r[15] = 1u;
+        fr_stos(&x, player + 0x1aau, 1u);
+        if (x.status != VF2_OK) return x.status;
+        fr_n(&x, 3u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0x27ce0u, 0x1abf8u);
+    }
+
+    const uint32_t action = fr_ldos(&x, player + 0x1a8u);
+    const uint32_t counter = fr_ldos(&x, player + 0x1aau);
+    const uint32_t duration = fr_ldos(&x, player + 0x800u);
+    const uint32_t successor = fr_ldos(&x, player + 0x802u);
+    if (x.status != VF2_OK || !action || !counter || counter <= duration || successor != 0xffffu)
+        return VF2_ERROR_UNSUPPORTED;
+    r[14] = action;
+    r[3] = counter;
+    r[4] = duration;
+    FR_G(&x, 0) = successor;
+    r[13] = 0xffffu;
+    fr_cmpo(&x, r[13], successor);
+    r[15] = fr_ld(&x, player + 0x6d0u);
+    fr_st(&x, player + 0x82cu, r[15]);
+    r[15] = fr_ld(&x, player + 0x1a4u);
+    fr_st(&x, player + 0xbd4u, r[15]);
+    if (x.status != VF2_OK) return x.status;
+    fr_n(&x, 14u);
+    return vf2_i960_cpu_enter_procedure(cpu, 0x27130u, 0x1abecu);
+}
+
 /* Advance the event windows stored on the current action. Each threshold
  * can release more than one window in the same frame. */
 static void animation_action_windows(fr_ctx *x, uint32_t player)
@@ -298,17 +335,23 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
 
     const uint32_t player = FR_G(&x, 7);
     const uint32_t event = fr_ld(&x, player + 0x82cu);
-    const uint32_t opcode = fr_ldob(&x, event);
-    unsigned event_test_steps = 0u;
-    if (opcode != 0u) {
-        uint32_t due = fr_ldob(&x, event + 1u) | (fr_ldob(&x, event + 2u) << 8);
-        event_test_steps = 8u;
-        if (fr_ld(&x, 0x500068u) & (1u << 20u)) {
-            due <<= 1;
-            ++event_test_steps;
-        }
-        if (fr_ldos(&x, player + 0x1aau) >= due)
+    const uint32_t tick = fr_ldos(&x, player + 0x1aau);
+    const int double_time = (fr_ld(&x, 0x500068u) & (1u << 20u)) != 0u;
+    uint32_t cursor = event;
+    unsigned event_test_steps = 0u, ramps = 0u;
+    for (;;) {
+        const uint32_t kind = fr_ldob(&x, cursor);
+        if (kind == 0u) break;
+        uint32_t due = fr_ldob(&x, cursor + 1u) | (fr_ldob(&x, cursor + 2u) << 8);
+        if (double_time) due <<= 1;
+        event_test_steps += double_time ? 9u : 8u;
+        if (tick < due) break;
+        /* Authored event 18 ramps one of the two secondary pose offsets. */
+        if (kind != 18u || ramps == 16u || fr_ldob(&x, cursor + 3u) > 1u)
             return VF2_ERROR_UNSUPPORTED;
+        cursor += 7u;
+        ++ramps;
+        event_test_steps += 4u; /* dispatch and next event's test */
     }
     if (x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
     animation_action_windows(&x, player);
@@ -316,9 +359,30 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
     if (fr_ldob(&x, fr_ld(&x, 0x50016cu) + 0x3351u) & 64u)
         animation_special_windows(&x, player);
 
-    FR_G(&x, 4) = event;
+    FR_G(&x, 4) = cursor;
     fr_n(&x, 3u + event_test_steps);
-    fr_st(&x, player + 0x82cu, event);
+    for (unsigned i = 0u; i < ramps; ++i) {
+        const uint32_t record = event + 7u * i;
+        const uint32_t slot = player + 0x6c4u + 6u * fr_ldob(&x, record + 3u);
+        const uint32_t target = fr_ldob(&x, record + 4u);
+        const uint32_t limit = fr_ldob(&x, record + 5u) | (fr_ldob(&x, record + 6u) << 8);
+        const int32_t remaining = (int32_t)limit - (int32_t)(tick & 0xffu);
+        fr_n(&x, 13u); /* fields, end-frame check and cursor advance */
+        if (remaining > 0) {
+            const int32_t origin = (int32_t)fr_ldis(&x, slot + 2u);
+            fr_stob(&x, slot, (uint32_t)remaining + 1u);
+            fr_stob(&x, slot + 1u, target);
+            fr_stos(&x, slot + 4u, (uint32_t)(((int32_t)target * 256 - origin) /
+                                             (remaining + 1)));
+            fr_n(&x, 9u);
+        } else {
+            fr_stob(&x, slot, 1u);
+            fr_stob(&x, slot + 1u, target);
+            fr_stos(&x, slot + 2u, target << 8);
+            fr_n(&x, 6u);
+        }
+    }
+    fr_st(&x, player + 0x82cu, cursor);
     uint32_t state = fr_ld(&x, player + 0x1a4u);
     fr_n(&x, 3u);
     if (state & (1u << 20u)) {

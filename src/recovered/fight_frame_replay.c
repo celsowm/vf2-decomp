@@ -567,44 +567,47 @@ vf2_status fr_replay_frame_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
     return x.status;
 }
 
-/* Recognize the scheduler -> replay -> animation call chain, rather
- * than taking over every use of the shared player animation engine. */
-static uint32_t replay_curve_owner(const vf2_i960_cpu *cpu)
+/* Identify the replay or looping fighter procedure which owns the
+ * shared animation call. Apply the same bounded C leaves to both. */
+static unsigned curve_base_depth(const vf2_i960_cpu *cpu)
 {
-    uint32_t resume;
     if (cpu == NULL || cpu->local_frame_depth < 3u ||
-        cpu->local_frame_depth > 5u ||
         cpu->local_frames[1].registers[2] != 0x10dccu)
         return 0u;
-    resume = cpu->local_frames[2].registers[2];
-    if (resume != 0x3ae08u && resume != 0x3aec4u) return 0u;
-    if (cpu->local_frame_depth >= 4u && cpu->local_frames[3].registers[2] != 0x27d04u)
+    const uint32_t caller = cpu->local_frames[2].registers[2];
+    const unsigned base = (caller == 0x3ae08u || caller == 0x3aec4u) ? 3u :
+        (caller == 0x14400u && cpu->local_frame_depth >= 4u &&
+         cpu->local_frames[3].registers[2] == 0x1abf8u) ? 4u : 0u;
+    if (base == 0u || cpu->local_frame_depth > base + 2u ||
+        (cpu->local_frame_depth > base && cpu->local_frames[base].registers[2] != 0x27d04u))
         return 0u;
-    return resume;
+    return base;
 }
 
 int fr_replay_curve_address(const vf2_i960_cpu *cpu)
 {
-    if (replay_curve_owner(cpu) == 0u) return 0;
-    switch (cpu->local_frame_depth) {
-    case 3u: return cpu->ip == 0x27ce0u || cpu->ip == 0x27d00u;
-    case 4u: return cpu->ip == 0x28184u || cpu->ip == 0x28268u ||
+    const unsigned base = curve_base_depth(cpu);
+    if (base == 0u) return 0;
+    switch (cpu->local_frame_depth - base) {
+    case 0u: return cpu->ip == 0x27ce0u || cpu->ip == 0x27d00u;
+    case 1u: return cpu->ip == 0x28184u || cpu->ip == 0x28268u ||
                     cpu->ip == 0x2826cu || cpu->ip == 0x28270u || cpu->ip == 0x28274u;
-    case 5u: return cpu->ip == 0x28918u && cpu->local_frames[4].registers[2] == 0x28274u;
+    case 2u: return cpu->ip == 0x28918u && cpu->local_frames[base + 1u].registers[2] == 0x28274u;
     default: return 0;
     }
 }
 
 uint32_t fr_replay_curve_diagnostic_return(const vf2_i960_cpu *cpu)
 {
-    const uint32_t resume = replay_curve_owner(cpu);
-    if (resume == 0u) return 0u;
-    if (cpu->local_frame_depth == 3u && cpu->ip == 0x27d04u) return resume;
-    if (cpu->local_frame_depth == 4u &&
-        (cpu->ip == 0x28184u || cpu->ip == 0x28274u)) return 0x27d04u;
-    if (cpu->local_frame_depth == 5u) {
-        if (cpu->ip == 0x28780u && cpu->local_frames[4].registers[2] == 0x2826cu) return 0x2826cu;
-        if (cpu->ip == 0x28918u && cpu->local_frames[4].registers[2] == 0x28274u) return 0x28274u;
+    const unsigned base = curve_base_depth(cpu);
+    if (base == 0u) return 0u;
+    const unsigned depth = cpu->local_frame_depth - base;
+    if (depth == 0u && cpu->ip == 0x27d04u) return cpu->local_frames[base - 1u].registers[2];
+    if (depth == 1u && (cpu->ip == 0x28184u || cpu->ip == 0x28274u)) return 0x27d04u;
+    if (depth == 2u) {
+        const uint32_t caller = cpu->local_frames[base + 1u].registers[2];
+        if (cpu->ip == 0x28780u && caller == 0x2826cu) return 0x2826cu;
+        if (cpu->ip == 0x28918u && caller == 0x28274u) return 0x28274u;
     }
     return 0u;
 }

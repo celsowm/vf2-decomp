@@ -7547,9 +7547,16 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             entry == 0x1791cu || entry == 0x4b640u) {
             status = vf2_stage_two_player_semantic_leaf(machine, cpu);
         }
-        else if (entry == 0x1ab74u)
-            status = vf2_stage_two_active_animation_prefix(machine, cpu);
-        else if (entry == 0x1abf8u)
+        else if (entry == 0x1ab74u || entry == 0x1abecu) {
+            status = fr_active_animation_restart(machine, cpu);
+            if (entry == 0x1ab74u && status == VF2_ERROR_UNSUPPORTED &&
+                cpu->executed_instructions == before)
+                status = vf2_stage_two_active_animation_prefix(machine, cpu);
+        } else if (entry == 0x27130u) {
+            status = fr_replay_reset_blend(machine, cpu);
+            if (status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before)
+                status = fr_replay_slow_blend(machine, cpu);
+        } else if (entry == 0x1abf8u)
             status = fr_active_animation_finish(machine, cpu);
         else if (entry == 0x28918u)
             status = vf2_stage_two_active_animation_curve(machine, cpu);

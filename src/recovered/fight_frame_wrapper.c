@@ -77,6 +77,13 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
         cpu->local_frames[3].registers[2] == 0x1abf8u &&
         cpu->local_frames[2].registers[2] == 0x14400u)
         return 0x14400u;
+    if (cpu->ip == 0x27130u && cpu->local_frame_depth == 4u &&
+        cpu->local_frames[3].registers[2] == 0x1abecu &&
+        cpu->local_frames[2].registers[2] == 0x14400u)
+        return 0x1abecu;
+    if (cpu->ip == 0x1abecu && cpu->local_frame_depth == 3u &&
+        cpu->local_frames[2].registers[2] == 0x14400u)
+        return 0x14400u;
     if (cpu->ip == 0x1abf8u && cpu->local_frame_depth == 3u &&
         cpu->local_frames[2].registers[2] == 0x14400u)
         return 0x14400u;

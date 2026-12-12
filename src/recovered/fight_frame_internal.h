@@ -280,6 +280,7 @@ vf2_status fr_animation_tail_step(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_animation_tail_adjust_height(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_animation_tail_adjust_joint(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_active_animation_apply(vf2_model2a *machine, vf2_i960_cpu *cpu);
+vf2_status fr_active_animation_restart(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_active_display_hud(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_display_mode(vf2_model2a *machine, vf2_i960_cpu *cpu);
