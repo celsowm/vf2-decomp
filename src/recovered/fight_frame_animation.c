@@ -786,7 +786,7 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
 static unsigned selector_field_size(uint32_t field)
 {
     switch (field) {
-    case 1u: case 12u: return 3u;
+    case 1u: case 7u: case 12u: return 3u;
     case 2u: case 17u: return 7u;
     case 3u: return 14u;
     case 4u: return 17u;
@@ -814,6 +814,13 @@ static void selector_extended_field(fr_ctx *x, uint32_t player, uint32_t action,
         for (unsigned i = 0u; i < 13u; ++i)
             fr_stob(x, player + offsets[i], fr_ldob(x, cursor + 1u + i));
         fr_n(x, 31u);
+        return;
+    }
+    if (field == 7u) {
+        /* Authored body turn, before the mirrored tail. */
+        fr_stob(x, player + 0x812u, fr_ldob(x, cursor + 1u));
+        fr_stob(x, player + 0x813u, fr_ldob(x, cursor + 2u));
+        fr_n(x, 9u);
         return;
     }
     if (field == 9u) {
