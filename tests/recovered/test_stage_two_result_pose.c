@@ -194,6 +194,9 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
             WORD(RECORD + 0x404u, 0x12000a1fu);
             WORD(RECORD + 0x408u, 0x17010001u);
             WORD(RECORD + 0x40cu, 0x00000001u);
+        } else if (c->previews == 3u) {
+            WORD(RECORD + 0x400u, 0x5f000204u);
+            WORD(RECORD + 0x404u, 0x00009e13u);
         }
         BYTE(player + 0xa00u, (uint8_t)c->condition);
         WORD(player + 0x804u, 0x8100u);
@@ -756,6 +759,7 @@ int main(int argc, char **argv)
         {0x2b260u, 10, 1, 0, 0, 0, 0, 0, 0},    /* match result */
         {0x1442cu, 0, 0, 0, 0, 0, 0, 0, 0},     /* ordinary exchange */
         {0x1442cu, 24, 0, 0x11u, 22, 0, 0x100u, 0, 0}, /* carry a pending request */
+        {0x1abf8u, 0, 0, 0, 0, 2, 0, 0, 3},        /* queue an authored sound cue */
         {0x1abf8u, 0, 0, 0, 0, 2, 0, 0, 2},        /* run interleaved offset ramps */
         {0x1abf8u, 0, 0, 0, 0, 2, 0, 0, 1},        /* retain a future animation event */
         {0x1abf8u, 0, 0, 0, 0, 3, 0, 0, 0},     /* timed secondary offsets */

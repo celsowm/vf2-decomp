@@ -340,6 +340,94 @@ static void animation_special_windows(fr_ctx *x, uint32_t player)
     }
 }
 
+static void animation_sound_dedup(fr_ctx *x)
+{
+    const uint32_t command = FR_G(x, 0);
+    const uint32_t count = fr_ldob(x, 0x50406au);
+    fr_cmpo(x, 4u, count);
+    fr_n(x, 2u);
+    if (count >= 4u) return;
+    fr_n(x, 2u);
+    for (uint32_t slot = count + 1u; slot != 0u; --slot) {
+        const uint32_t prior = fr_ld(x, 0x504074u + 4u * slot);
+        fr_cmpo(x, command, prior);
+        fr_n(x, 2u);
+        if (command == prior) return;
+        fr_cmpo(x, 1u, slot);
+        fr_n(x, 2u);
+    }
+    fr_st(x, 0x504078u + 4u * count, command);
+    fr_stob(x, 0x50406au, count + 1u);
+    fr_n(x, 5u);
+}
+
+static void animation_sound_pair(fr_ctx *x, uint32_t command,
+                                 uint32_t emit, uint32_t done)
+{
+    FR_G(x, 0) = command;
+    x->cpu->ip = emit;
+    fr_call(x, 0x439acu, animation_sound_dedup);
+    x->cpu->ip = done;
+    fr_call(x, 0x43888u, fr_sound_queue_command);
+}
+
+/* Stage-specific voice variation for the two generic cues. */
+static void animation_sound_variant(fr_ctx *x)
+{
+    const uint32_t player = FR_G(x, 7);
+    const uint32_t table = fr_ld(x, 0x0201e29cu + 4u * FR_G(x, 0));
+    const uint32_t profile = fr_ldob(x, 0x500064u);
+    uint32_t voice = fr_ldob(x, 0x6eeacu + (profile << 8));
+    const uint32_t fighter = fr_ldob(x, player + 0x1b1u);
+    fr_cmpo(x, 9u, fighter);
+    fr_n(x, 6u);
+    if (fighter == 9u) {
+        fr_n(x, 3u);
+        animation_sound_pair(x, fr_ld(x, table + 8u), 0x43994u, 0x43998u);
+    } else {
+        const uint32_t sub = fr_ldos(x, player + 0x624u);
+        fr_cmpo(x, 0u, sub);
+        fr_n(x, 2u);
+        if (sub != 0u) {
+            voice = 0u;
+            fr_n(x, 2u);
+        }
+    }
+    fr_n(x, 2u);
+    animation_sound_pair(x, fr_ld(x, table + 4u * voice), 0x439a4u, 0x439a8u);
+}
+
+static void animation_event_audio(fr_ctx *x, uint32_t record, uint32_t tick, uint32_t due)
+{
+    fr_cmpo(x, tick, due);
+    fr_n(x, 3u);
+    if (tick != due) return;
+    uint32_t command = 0u;
+    for (unsigned i = 0u; i < 4u; ++i)
+        command |= fr_ldob(x, record + 3u + i) << (8u * i);
+    fr_n(x, 10u);
+    fr_cmpo(x, command, 0x009e187fu);
+    fr_n(x, 2u);
+    if (command == 0x009e187fu) {
+        FR_G(x, 0) = 0u;
+        fr_n(x, 2u);
+        x->cpu->ip = 0x1af58u;
+        fr_call(x, 0x43950u, animation_sound_variant);
+        return;
+    }
+    fr_cmpo(x, command, 0x009e155fu);
+    fr_n(x, 2u);
+    if (command == 0x009e155fu) {
+        FR_G(x, 0) = 1u;
+        fr_n(x, 2u);
+        x->cpu->ip = 0x1af70u;
+        fr_call(x, 0x43950u, animation_sound_variant);
+        return;
+    }
+    fr_n(x, 1u);
+    animation_sound_pair(x, command, 0x1af7cu, 0x1af80u);
+}
+
 vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {m, cpu, VF2_OK};
@@ -352,7 +440,7 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
     const uint32_t tick = fr_ldos(&x, player + 0x1aau);
     const int double_time = (fr_ld(&x, 0x500068u) & (1u << 20u)) != 0u;
     uint32_t cursor = event;
-    unsigned event_test_steps = 0u, ramps = 0u;
+    unsigned event_test_steps = 0u, events = 0u;
     for (;;) {
         const uint32_t kind = fr_ldob(&x, cursor);
         if (kind == 0u) break;
@@ -360,11 +448,12 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (double_time) due <<= 1;
         event_test_steps += double_time ? 9u : 8u;
         if (tick < due) break;
-        /* Authored event 18 ramps one of the two secondary pose offsets. */
-        if (kind != 18u || ramps == 16u || fr_ldob(&x, cursor + 3u) > 1u)
+        /* Event 4 plays a cue, and event 18 adjusts a secondary offset. */
+        if (events == 16u || (kind != 4u &&
+            (kind != 18u || fr_ldob(&x, cursor + 3u) > 1u)))
             return VF2_ERROR_UNSUPPORTED;
         cursor += 7u;
-        ++ramps;
+        ++events;
         event_test_steps += 4u; /* dispatch and next event's test */
     }
     if (x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
@@ -373,10 +462,16 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
     if (fr_ldob(&x, fr_ld(&x, 0x50016cu) + 0x3351u) & 64u)
         animation_special_windows(&x, player);
 
-    FR_G(&x, 4) = cursor;
     fr_n(&x, 3u + event_test_steps);
-    for (unsigned i = 0u; i < ramps; ++i) {
+    for (unsigned i = 0u; i < events; ++i) {
         const uint32_t record = event + 7u * i;
+        FR_G(&x, 4) = record;
+        if (fr_ldob(&x, record) == 4u) {
+            uint32_t due = fr_ldob(&x, record + 1u) | (fr_ldob(&x, record + 2u) << 8);
+            if (double_time) due <<= 1;
+            animation_event_audio(&x, record, tick, due);
+            continue;
+        }
         const uint32_t slot = player + 0x6c4u + 6u * fr_ldob(&x, record + 3u);
         const uint32_t target = fr_ldob(&x, record + 4u);
         const uint32_t limit = fr_ldob(&x, record + 5u) | (fr_ldob(&x, record + 6u) << 8);
@@ -396,6 +491,7 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
             fr_n(&x, 6u);
         }
     }
+    FR_G(&x, 4) = cursor;
     fr_st(&x, player + 0x82cu, cursor);
     uint32_t state = fr_ld(&x, player + 0x1a4u);
     fr_n(&x, 3u);
