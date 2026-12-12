@@ -107,25 +107,6 @@ vf2_status vf2_session_render_audio(
  * Without it vf2_session_render_audio returns silence. */
 vf2_status vf2_session_audio_status(const vf2_session *session);
 
-/* Explicit opt-in for the owner-ROM-verified D92->DF8->ED6 SCSP
- * upload/KEYON route inside the regular session audio pump.
- * Disabled by default. Enabling does not manufacture game events;
- * original i960/UART packets still must be genuinely present.
- * Unsupported/invalid ROM or channel states remain fail-closed. */
-vf2_status vf2_session_set_verified_d92_copy(
-    vf2_session *session,
-    int enabled
-);
-
-/* Opt-in to the owner-ROM-verified frame-342 9E0A7F allocator FAC,
- * 512-byte CB2 MOVEM and D72 KEYON C path. Default OFF and
- * strictly preflighted in the sound board. Does not fabricate any
- * i960 game/command event or imply fighter-hit causality. */
-vf2_status vf2_session_set_verified_90_allocator(
-    vf2_session *session,
-    int enabled
-);
-
 /* One pump report: bytes drained from the i960 sound queue through
  * the UART slot and filed on the board, ring entries assembled,
  * and their dispatch outcomes. `dispatched` reached the 0xcb2
@@ -159,8 +140,8 @@ typedef struct vf2_session_audio_pump_report {
     /* Native dispatcher retired the guarded D92->ED6 sample-upload
      * and KEYON path in this pump call. This is model-level evidence. */
     uint32_t d92_keyons_retired;
-    /* Original i960 frame-342 9E0A7F native C branch completed
-     * through the legal MOVEM copy and D72 KEYON. */
+    /* 90-class key-ons completed through the 0xCB2 page copy and the
+     * 0xD72 KEYON tail (RTS at 0xD90), any command and payload. */
     uint32_t keyon_90_retired;
     uint32_t entries_filed;
     uint32_t entries_dispatched;

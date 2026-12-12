@@ -61,6 +61,49 @@ static void reset_regs(vf2_m68k_regs *regs)
  * MOVE.W #$2000,SR; the stepper logs each SR immediate as a bus
  * event. Those are the only events a sound-RAM/SCSP path may log:
  * any $400000 system-port access still fails the parity check. */
+/* Run the reference 68000 on from wherever a leg stopped it (a
+ * former C door) to the drain's own jump at 0x265C, so the C's
+ * whole-packet result is compared with the whole original packet. */
+static int finish_to(vf2_m68k_bus *bus, vf2_m68k_regs *regs,
+                     uint32_t stop)
+{
+    uint32_t steps = 0u;
+    vf2_status status = vf2_m68k_run(bus, regs, stop, 0, 200000u,
+                                     &steps);
+    if (status != VF2_OK || regs->pc != stop) {
+        fprintf(stderr, "finish_packet: status=%d pc=0x%05x steps=%u\n",
+                (int)status, (unsigned)regs->pc, (unsigned)steps);
+        return 0;
+    }
+    return 1;
+}
+
+static int finish_packet(vf2_m68k_bus *bus, vf2_m68k_regs *regs)
+{
+    return finish_to(bus, regs, UINT32_C(0x265c));
+}
+
+/* Whole sound RAM C == 68000 after a full packet, outside the
+ * drain's own count/cursor words and the harness stack. */
+static int whole_ram_equal(const char *tag, const uint8_t *cram,
+                           const uint8_t *sram)
+{
+    uint32_t addr;
+    for (addr = 0u; addr < VF2_SOUND_RAM_BYTES; ++addr) {
+        if (addr == 0x2506u || (addr >= 0x2508u && addr < 0x250au) ||
+            (addr >= 0x7e00u && addr < 0x8000u)) {
+            continue;
+        }
+        if (cram[addr] != sram[addr]) {
+            fprintf(stderr, "%s: whole-packet RAM mismatch @0x%05x: "
+                    "C=%02x S=%02x\n", tag, (unsigned)addr,
+                    (unsigned)cram[addr], (unsigned)sram[addr]);
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int sr_only_events(const vf2_m68k_bus *bus)
 {
     size_t i;
@@ -2067,19 +2110,19 @@ static void test_drain_90_head(
             (unsigned)cram[VF2_SOUND_LOOKUP_MODE],
             (unsigned)cram[0x2515u],
             (unsigned)cram[VF2_SOUND_COMMAND_COUNT]);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
+    EXPECT_TRUE(cstatus == VF2_OK);
     EXPECT_TRUE(creport.channel == 3u);
-    /* Handler by arm: both reach the E1o allocator now (HIGH
-     * via Loop-B's 0x926 early door, LOW via the walk), so both
-     * refuse at 0xfac with voice0 allocated (cursor 0x2810). */
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0xfac));
+    /* Both arms reach the allocator (HIGH via Loop-B's 0x926
+     * early door, LOW via the walk), allocate voice0 (cursor
+     * 0x2810) and run on through the 0xcb2 copy to 0xd90. */
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
     EXPECT_TRUE(cram[0x251au] == 0x00u);
     EXPECT_TRUE(cram[0x251au + 1u] == 0x00u);
     EXPECT_TRUE(cram[0x251au + 2u] == 0x28u);
     EXPECT_TRUE(cram[0x251au + 3u] == 0x10u);
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_CURRENT] == 0x15u);
-    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
-    EXPECT_TRUE(creport.cursor_after == creport.cursor_before);
+    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
+    EXPECT_TRUE(creport.handled == 1);
 
     bus.ram = step_ram;
     bus.ram_size = sizeof(step_ram);
@@ -2111,6 +2154,8 @@ static void test_drain_90_head(
     if (desc2 < 0xf0u) {
         EXPECT_TRUE(step_ram[0x2511u] == 0u);
     }
+    EXPECT_TRUE(finish_packet(&bus, &regs));
+    EXPECT_TRUE(whole_ram_equal(tag, cram, step_ram));
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_CURRENT] ==
                 step_ram[VF2_SOUND_LOOKUP_CURRENT]);
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_MODE] ==
@@ -2122,10 +2167,12 @@ static void test_drain_90_head(
     EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
 }
 
-/* S2b: 90 zero-second trap. Ring {0x93, 0x05, 0x00}: the head
+/* S2b: 90 zero-second join. Ring {0x93, 0x05, 0x00}: the head
  * files base 0x15, then 0x866/0x868 beq-takes into the 80 body
- * mid-instruction (0x10e2) -- trap on HW. C refuses with mode
- * untouched, packet held. Stepper stop: 0x10e2. */
+ * at 0x10e2 (an instruction boundary of the 80 handler). The C
+ * runs the 80 body from there; the stepper stops at 0x10e2 for
+ * the head pins, then runs on to 0x265c for whole-packet RAM and
+ * SCSP equality. */
 static void test_drain_90_trap(
     const uint8_t *audio_rom,
     size_t audio_rom_size
@@ -2172,11 +2219,10 @@ static void test_drain_90_trap(
             (unsigned)cram[VF2_SOUND_LOOKUP_CURRENT],
             (unsigned)cram[VF2_SOUND_LOOKUP_MODE],
             (unsigned)cram[VF2_SOUND_COMMAND_COUNT]);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0x858));
+    EXPECT_TRUE(cstatus == VF2_OK);
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0x10e2));
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_CURRENT] == 0x15u);
-    EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_MODE] == 0u);
-    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
+    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
 
     bus.ram = step_ram;
     bus.ram_size = sizeof(step_ram);
@@ -2206,6 +2252,8 @@ static void test_drain_90_trap(
     EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(step_ram[VF2_SOUND_LOOKUP_CURRENT] == 0x15u);
     EXPECT_TRUE(step_ram[VF2_SOUND_LOOKUP_MODE] == 0u);
+    EXPECT_TRUE(finish_packet(&bus, &regs));
+    EXPECT_TRUE(whole_ram_equal("drain-90-trap", cram, step_ram));
     EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
 }
 
@@ -2413,12 +2461,12 @@ static void test_drain_90_high(
             (unsigned)cram[0x251au + 2u],
             (unsigned)cram[0x251au + 3u],
             (unsigned)cram[VF2_SOUND_COMMAND_COUNT]);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0xfac));
+    EXPECT_TRUE(cstatus == VF2_OK);
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
     EXPECT_TRUE(creport.channel == 3u);
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_CURRENT] == 0x00u);
-    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
-    EXPECT_TRUE(creport.cursor_after == creport.cursor_before);
+    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
+    EXPECT_TRUE(creport.handled == 1);
     EXPECT_TRUE(cram[0x251au] == 0x00u);
     EXPECT_TRUE(cram[0x251au + 1u] == 0x00u);
     EXPECT_TRUE(cram[0x251au + 2u] == 0x28u);
@@ -2465,6 +2513,8 @@ static void test_drain_90_high(
     EXPECT_TRUE(done == (desc13 != 0u ? 79u :
                          ((desc12 & 0x07u) != 0u ? 81u : 82u)));
     EXPECT_TRUE(sr_only_events(&bus));
+    EXPECT_TRUE(finish_packet(&bus, &regs));
+    EXPECT_TRUE(whole_ram_equal(tag, cram, step_ram));
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_CURRENT] ==
                 step_ram[VF2_SOUND_LOOKUP_CURRENT]);
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_MODE] ==
@@ -2694,10 +2744,10 @@ static void test_drain_loopb(
             (unsigned)cram[0x251au + 2u],
             (unsigned)cram[0x251au + 3u],
             (unsigned)cram[VF2_SOUND_COMMAND_COUNT]);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(creport.handler_address == door);
-    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
-    EXPECT_TRUE(creport.cursor_after == creport.cursor_before);
+    EXPECT_TRUE(cstatus == VF2_OK);
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
+    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
+    EXPECT_TRUE(creport.handled == 1);
     /* Allocator-found cursor (E1o): the three 0xfac legs land
      * on free voice0. The arm leg (0xcb2 door) never runs it. */
     if (door == UINT32_C(0xfac)) {
@@ -2737,6 +2787,8 @@ static void test_drain_loopb(
     EXPECT_TRUE(regs.pc == stop_pc);
     EXPECT_TRUE(done == steps);
     EXPECT_TRUE(sr_only_events(&bus));
+    EXPECT_TRUE(finish_packet(&bus, &regs));
+    EXPECT_TRUE(whole_ram_equal(tag, cram, step_ram));
     EXPECT_TRUE(cram[0x2515u] == step_ram[0x2515u]);
     EXPECT_TRUE(cram[0x251au] == step_ram[0x251au]);
     EXPECT_TRUE(cram[0x251au + 1u] == step_ram[0x251au + 1u]);
@@ -2857,10 +2909,10 @@ static void test_9ba_scan(
             (unsigned)cram[0x251au + 2u],
             (unsigned)cram[0x251au + 3u],
             (unsigned)cram[VF2_SOUND_COMMAND_COUNT]);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0xfac));
-    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
-    EXPECT_TRUE(creport.cursor_after == creport.cursor_before);
+    EXPECT_TRUE(cstatus == VF2_OK);
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
+    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
+    EXPECT_TRUE(creport.handled == 1);
     EXPECT_TRUE(((uint32_t)cram[0x251au] << 24u |
                  ((uint32_t)cram[0x251au + 1u] << 16u) |
                  ((uint32_t)cram[0x251au + 2u] << 8u) |
@@ -2897,6 +2949,8 @@ static void test_9ba_scan(
     EXPECT_TRUE(regs.pc == UINT32_C(0xfac));
     EXPECT_TRUE(done == steps);
     EXPECT_TRUE(sr_only_events(&bus));
+    EXPECT_TRUE(finish_packet(&bus, &regs));
+    EXPECT_TRUE(whole_ram_equal(tag, cram, step_ram));
     for (i = 0u; i < VF2_SOUND_VOICE_COUNT; ++i) {
         uint8_t *cv = cram + VF2_SOUND_VOICE_TABLE_BASE +
             i * VF2_SOUND_VOICE_BYTES;
@@ -2953,6 +3007,7 @@ static void test_a8c_high(
     uint8_t *desc = NULL;
     uint8_t *voice0 = NULL;
     uint32_t done = 0u;
+    uint32_t door_d2 = 0u;
     vf2_status status = VF2_OK;
     vf2_status cstatus = VF2_OK;
     size_t i = 0u;
@@ -3003,10 +3058,10 @@ static void test_a8c_high(
             (unsigned)cram[0x2806u], (unsigned)cram[0x2808u],
             (unsigned)cram[VF2_SOUND_SHARED_COUNTER_152E],
             (unsigned)cram[VF2_SOUND_COMMAND_COUNT]);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0xcb2));
-    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
-    EXPECT_TRUE(creport.cursor_after == creport.cursor_before);
+    EXPECT_TRUE(cstatus == VF2_OK);
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
+    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
+    EXPECT_TRUE(creport.handled == 1);
 
     bus.ram = step_ram;
     bus.ram_size = sizeof(step_ram);
@@ -3036,6 +3091,9 @@ static void test_a8c_high(
     EXPECT_TRUE(regs.pc == UINT32_C(0xcb2));
     EXPECT_TRUE(done == 322u);
     EXPECT_TRUE(sr_only_events(&bus));
+    door_d2 = regs.d[2];
+    EXPECT_TRUE(finish_packet(&bus, &regs));
+    EXPECT_TRUE(whole_ram_equal("a8c-hi", cram, step_ram));
     for (i = 0u; i < VF2_SOUND_VOICE_BYTES; ++i) {
         if (cram[VF2_SOUND_VOICE_TABLE_BASE + i] !=
             step_ram[VF2_SOUND_VOICE_TABLE_BASE + i]) {
@@ -3073,9 +3131,9 @@ static void test_a8c_high(
      * engine program's addi.w #$eba (S d2 at 0xcb2 is rate+0xeba
      * by construction; 16-bit wrap exact). */
     fprintf(stderr, "dispatch a8c-hi: d2 C=%04x S=%04x\n",
-            (unsigned)creport.lookup_word, (unsigned)regs.d[2]);
+            (unsigned)creport.lookup_word, (unsigned)door_d2);
     EXPECT_TRUE(creport.lookup_word ==
-                (uint16_t)(regs.d[2] - UINT32_C(0xeba)));
+                (uint16_t)(door_d2 - UINT32_C(0xeba)));
     EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
 }
 
@@ -3163,10 +3221,10 @@ static void test_engine_d92(
             (unsigned)cram[0x202au], (unsigned)cram[0x202bu],
             (unsigned)cram[0x202cu], (unsigned)cram[0x202du],
             (unsigned)cram[VF2_SOUND_COMMAND_COUNT]);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0xdf8));
-    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
-    EXPECT_TRUE(creport.cursor_after == creport.cursor_before);
+    EXPECT_TRUE(cstatus == VF2_OK);
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0xed6));
+    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
+    EXPECT_TRUE(creport.handled == 1);
 
     bus.ram = step_ram;
     bus.ram_size = sizeof(step_ram);
@@ -3196,6 +3254,8 @@ static void test_engine_d92(
     EXPECT_TRUE(sr_only_events(&bus));
     EXPECT_TRUE(regs.d[0] == UINT32_C(0x00112233));
     EXPECT_TRUE(regs.d[1] == UINT32_C(0));
+    EXPECT_TRUE(finish_packet(&bus, &regs));
+    EXPECT_TRUE(whole_ram_equal("d92", cram, step_ram));
     /* Arm effects, both sides (measured above): bclr bit4,
      * stream sample long (d5 = 0 - 0x200), the RMW pair. */
     EXPECT_TRUE(step_ram[VF2_SOUND_VOICE_TABLE_BASE + 2u] ==
@@ -3210,7 +3270,7 @@ static void test_engine_d92(
     EXPECT_TRUE(cram[0x202au] == 0xffu);
     EXPECT_TRUE(cram[0x202du] == 0x00u);
     EXPECT_TRUE(cram[0x2021u] == 0x10u);
-    EXPECT_TRUE(board.scsp.registers[0x20u] == 0x10u);
+    EXPECT_TRUE(board.scsp.registers[0x20u] == 0x18u);
     EXPECT_TRUE(board.scsp.registers[0x21u] == 0x30u);
     for (i = 0u; i < VF2_SOUND_VOICE_BYTES; ++i) {
         if (cram[VF2_SOUND_VOICE_TABLE_BASE + i] !=
@@ -3308,10 +3368,10 @@ static void test_dispatch_90_low(
             (unsigned)cram[UINT32_C(0x2515)],
             (unsigned)cram[VF2_SOUND_LOOKUP_CONTROL],
             (unsigned)cram[VF2_SOUND_COMMAND_COUNT]);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0xfac));
-    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
-    EXPECT_TRUE(creport.cursor_after == creport.cursor_before);
+    EXPECT_TRUE(cstatus == VF2_OK);
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
+    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
+    EXPECT_TRUE(creport.handled == 1);
     /* Walk effects (sel-5 e0 stop, wrapping addend): $1516 =
      * 0x0090, $1518 = 0x00, $1515 = 0x27 (index 0x7f),
      * $1511 = desc[6] = 0x07. S prints identical cells. */
@@ -3360,6 +3420,8 @@ static void test_dispatch_90_low(
     EXPECT_TRUE(regs.pc == UINT32_C(0xfac));
     EXPECT_TRUE(done == 67u);
     EXPECT_TRUE(sr_only_events(&bus));
+    EXPECT_TRUE(finish_packet(&bus, &regs));
+    EXPECT_TRUE(whole_ram_equal("90-low", cram, step_ram));
     {
         uint32_t addr = 0u;
         for (addr = 0u; addr < VF2_SOUND_RAM_BYTES; ++addr) {
@@ -3645,10 +3707,10 @@ static void test_reaper_found(
             (unsigned)cram[0x251au + 2u],
             (unsigned)cram[0x251au + 3u],
             (unsigned)cram[VF2_SOUND_COMMAND_COUNT]);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0xcb2));
-    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
-    EXPECT_TRUE(creport.cursor_after == creport.cursor_before);
+    EXPECT_TRUE(cstatus == VF2_OK);
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
+    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
+    EXPECT_TRUE(creport.handled == 1);
 
     bus.ram = step_ram;
     bus.ram_size = sizeof(step_ram);
@@ -3678,6 +3740,8 @@ static void test_reaper_found(
     EXPECT_TRUE(regs.pc == UINT32_C(0xcb2));
     EXPECT_TRUE(done == 678u);
     EXPECT_TRUE(sr_only_events(&bus));
+    EXPECT_TRUE(finish_packet(&bus, &regs));
+    EXPECT_TRUE(whole_ram_equal("reaper", cram, step_ram));
     {
         uint32_t addr = 0u;
         for (addr = 0u; addr < VF2_SOUND_RAM_BYTES; ++addr) {
@@ -3796,16 +3860,16 @@ static void test_low_author_drain(
             (unsigned)cram[0x251au + 2u],
             (unsigned)cram[0x251au + 3u],
             (unsigned)cram[VF2_SOUND_COMMAND_COUNT]);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0xcb2));
-    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
-    EXPECT_TRUE(creport.cursor_after == creport.cursor_before);
+    EXPECT_TRUE(cstatus == VF2_OK);
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
+    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
+    EXPECT_TRUE(creport.handled == 1);
     /* Walk files (90-low pins, unchanged by the reaper): */
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_WORD] == 0x00u);
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_WORD + 1u] == 0x90u);
     EXPECT_TRUE(cram[VF2_SOUND_LOOKUP_META] == 0x00u);
     EXPECT_TRUE(cram[UINT32_C(0x2515)] == 0x27u);
-    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 1u);
+    EXPECT_TRUE(cram[VF2_SOUND_COMMAND_COUNT] == 0u);
 
     bus.ram = step_ram;
     bus.ram_size = sizeof(step_ram);
@@ -3838,6 +3902,8 @@ static void test_low_author_drain(
     EXPECT_TRUE(regs.pc == UINT32_C(0xcb2));
     EXPECT_TRUE(done == 532u);
     EXPECT_TRUE(sr_only_events(&bus));
+    EXPECT_TRUE(finish_packet(&bus, &regs));
+    EXPECT_TRUE(whole_ram_equal("lowdrain", cram, step_ram));
     {
         uint32_t addr = 0u;
         for (addr = 0u; addr < VF2_SOUND_RAM_BYTES; ++addr) {
@@ -3858,28 +3924,13 @@ static void test_low_author_drain(
     EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
 }
 
-/* E1n: 0xfac d4-as-slot verdict (9/10 arc). The allocator
- * path (E1m) arrives at 0xfac with d4 = the walk's $1515
- * index (low word exact, upper drain residue; all d4 uses
- * are .w-indexed so the upper never matters) -- d4 is NEVER
- * reloaded between the walk and the slot stores (0xafa-0x103e
- * verified: no d4 writer). Core-fill arrivals (S3 future)
- * carry d4 = voice slot (0xa92) and are sane; allocator
- * arrivals carry the walk index: odd (here 0x7f) faults on
- * the first SCSP word store, even would program slot-by-index
- * garbage. Either way unenterable: the 0xfac refusal STANDS
- * for allocator arrivals. No src change (verdict slice).
- * Two-phase S: drain -> 0xfac arrival (67 steps, d4 printed
- * and pinned -- the verdict fact), then continue: the stepper
- * has NO address-error model, so it sails past the odd word
- * store at 0x103e. We now stop BEFORE the LEGAL MOVEM at
- * 0xcb6 (114 steps, pinned), not at a nonexistent illegal-MOVEM
- * fault. Real silicon takes vector 2 -> 0x6004d8 (moveq #7,
- * bra 0x4fe blink): the odd-index path blinks, dead. Even
- * indices would program slot-by-index garbage -- modeled by
- * neither side, refused by design. C-side is the 90-low proof
- * (its leg owns the equality); here C only establishes the
- * pre-state. */
+/* E1n: 0xfac arrival with d4 = the walk's $1515 index (0x7f,
+ * odd). The old verdict read this as a fault on the first SCSP
+ * word store; it is not one: 0xfac branches to the 0xa8c author,
+ * which reloads d4 from the voice's own slot byte at 0xa92 before
+ * any SCSP store. The arrival d4 stays pinned as an observation;
+ * the C then runs the whole packet and must equal the 68000 run
+ * on to the drain's 0x265c (RAM and SCSP). */
 static void test_fac_d4_crash(
     const uint8_t *audio_rom,
     size_t audio_rom_size
@@ -3941,8 +3992,8 @@ static void test_fac_d4_crash(
 
     memset(&creport, 0, sizeof(creport));
     cstatus = vf2_sound_board_dispatch_next(&board, &creport);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0xfac));
+    EXPECT_TRUE(cstatus == VF2_OK);
+    EXPECT_TRUE(creport.handled == 1);
 
     bus.ram = step_ram;
     bus.ram_size = sizeof(step_ram);
@@ -3972,17 +4023,9 @@ static void test_fac_d4_crash(
             (unsigned)regs.d[5], (unsigned)regs.d[6],
             (unsigned)regs.a[0], (unsigned)regs.a[1],
             (unsigned)regs.a[2]);
-    /* Phase 2: observe the original copy-engine entry with arrival
-     * registers intact. MOVEM.L D0-D7,(A2) at 0xcb6 is LEGAL on 68000
-     * (v0880); never invoke the old imagined vector-4 fault. */
-    status = vf2_m68k_run(&bus, &regs, UINT32_C(0xcb6), 0,
-                          20000u, &done);
-    fprintf(stderr, "dispatch fac-crash: s-status=%d pc=0x%05x steps=%u events=%u\n",
-            (int)status, (unsigned)regs.pc, (unsigned)done,
-            (unsigned)bus.event_count);
-    EXPECT_TRUE(status == VF2_OK);
-    EXPECT_TRUE(regs.pc == UINT32_C(0xcb6));
-    EXPECT_TRUE(done == 114u);
+    EXPECT_TRUE(finish_packet(&bus, &regs));
+    EXPECT_TRUE(whole_ram_equal("fac-d4", cram, step_ram));
+    EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
 }
 
 /* E1j: a0 max-gate two-round differential (9/10 arc). Zeroed
@@ -4147,6 +4190,7 @@ static void test_a8c_synth(
     uint8_t *desc = NULL;
     uint8_t *voice0 = NULL;
     uint32_t done = 0u;
+    uint32_t door_d2 = 0u;
     vf2_status status = VF2_OK;
     vf2_status cstatus = VF2_OK;
     size_t i = 0u;
@@ -4205,8 +4249,8 @@ static void test_a8c_synth(
             (unsigned)cram[0x2809u], (unsigned)cram[0x280au],
             (unsigned)cram[VF2_SOUND_SHARED_COUNTER_151E],
             (unsigned)cram[VF2_SOUND_SHARED_COUNTER_152E]);
-    EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0xcb2));
+    EXPECT_TRUE(cstatus == VF2_OK);
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
 
     bus.ram = step_ram;
     bus.ram_size = sizeof(step_ram);
@@ -4244,6 +4288,11 @@ static void test_a8c_synth(
     EXPECT_TRUE(regs.pc == UINT32_C(0xcb2));
     EXPECT_TRUE(done == (low ? 112u : 103u));
     EXPECT_TRUE(sr_only_events(&bus));
+    door_d2 = regs.d[2];
+    /* Entered at 0xa8c with no caller frame: run the copy and the
+     * 0xd72 tail up to its rts at 0xd90. */
+    EXPECT_TRUE(finish_to(&bus, &regs, UINT32_C(0xd90)));
+    EXPECT_TRUE(whole_ram_equal(tag, cram, step_ram));
     for (i = 0u; i < VF2_SOUND_VOICE_BYTES; ++i) {
         if (cram[VF2_SOUND_VOICE_TABLE_BASE + i] !=
             step_ram[VF2_SOUND_VOICE_TABLE_BASE + i]) {
@@ -4261,7 +4310,7 @@ static void test_a8c_synth(
     /* S d2 at 0xcb2 is the rate word plus the engine's addi.w
      * #$eba (wrap exact); the report holds the pre-add rate. */
     EXPECT_TRUE(creport.lookup_word ==
-                (uint16_t)(regs.d[2] - UINT32_C(0xeba)));
+                (uint16_t)(door_d2 - UINT32_C(0xeba)));
     if (low) {
         /* Volume corner (absolute): 0xff*0xff = 0xfe01 >> 8 =
            0xfe ~ 0x01 >> 1 = 0x00. */
@@ -4564,8 +4613,8 @@ static void test_chain_audible(
     ram[VF2_SOUND_COMMAND_CURSOR + 1u] = 0u;
     memset(&report, 0, sizeof(report));
     EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &report) ==
-                VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(report.handler_address == UINT32_C(0xcb2));
+                VF2_OK);
+    EXPECT_TRUE(report.handler_address == UINT32_C(0xd90));
     slot = (uint16_t)(((uint16_t)voice0[0] << 8u) | voice0[1]);
     EXPECT_TRUE(vf2_scsp_read_u16(&board.scsp, slot, &control) ==
                 VF2_OK);
@@ -5093,8 +5142,8 @@ static void test_chain_uart_bridge(
     ram[VF2_SOUND_SHARED_COUNTER_152E] = 5u;
     memset(&report, 0, sizeof(report));
     EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &report) ==
-                VF2_ERROR_UNSUPPORTED);
-    EXPECT_TRUE(report.handler_address == UINT32_C(0xcb2));
+                VF2_OK);
+    EXPECT_TRUE(report.handler_address == UINT32_C(0xd90));
     {
         size_t voiced = 0u;
         for (i = 0u; i < VF2_SOUND_VOICE_COUNT; ++i) {
@@ -5387,33 +5436,18 @@ static void test_chain_live_queue(
             EXPECT_TRUE(done == 359u);
         }
         if (round == 1) {
-            /* S4 shape, now with the engine program: C runs the
-             * full 90 + setup-author + slot-program path and
-             * refuses at the 0xcb2 copy loop with effects
-             * applied; S runs to the same point. Full-RAM
-             * equality under the S4 exclusions. */
+            /* S4 shape with the engine program: C runs the full
+             * 90 + setup-author + slot-program + 0xcb2 page copy
+             * + 0xd72 key-on and retires at 0xd90; S, stopped at
+             * the 0xcb2 copy loop for the step pin, runs on to
+             * the drain's 0x265c. Whole-RAM and SCSP equality. */
             EXPECT_TRUE(status == VF2_OK);
             EXPECT_TRUE(regs.pc == UINT32_C(0xcb2));
-            EXPECT_TRUE(cstatus == VF2_ERROR_UNSUPPORTED);
-            EXPECT_TRUE(creport.handler_address == UINT32_C(0xcb2));
-            {
-                uint32_t addr = 0u;
-                for (addr = 0u; addr < VF2_SOUND_RAM_BYTES; ++addr) {
-                    if (addr == 0x2506u ||
-                        (addr >= 0x2508u && addr < 0x250au) ||
-                        addr >= 0x7e00u) {
-                        continue;
-                    }
-                    if (cram[addr] != step_ram[addr]) {
-                        fprintf(stderr, "chain-live: round %d RAM mismatch @0x%05x: C=%02x S=%02x\n",
-                                round, (unsigned)addr,
-                                (unsigned)cram[addr],
-                                (unsigned)step_ram[addr]);
-                        EXPECT_TRUE(0);
-                        break;
-                    }
-                }
-            }
+            EXPECT_TRUE(cstatus == VF2_OK);
+            EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
+            EXPECT_TRUE(finish_packet(&bus, &regs));
+            EXPECT_TRUE(whole_ram_equal("chain-live round 1", cram,
+                                        step_ram));
             EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
         } else {
             /* Designed a0 refusal: C runs the max-gate head and
@@ -5467,18 +5501,27 @@ static void test_chain_live_queue(
         cram[VF2_SOUND_SHARED_COUNTER_152E] = 5u;
         memset(&creport, 0, sizeof(creport));
         EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &creport) ==
-                    VF2_ERROR_UNSUPPORTED);
-        EXPECT_TRUE(creport.handler_address == UINT32_C(0xcb2));
+                    VF2_OK);
+        EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
         for (i = 0u; i < VF2_SOUND_VOICE_COUNT; ++i) {
             if (cram[VF2_SOUND_VOICE_TABLE_BASE +
                     i * VF2_SOUND_VOICE_BYTES + 2u] != 0u) {
                 ++voiced;
+                fprintf(stderr, "chain-live: voice %u +2=%02x +4=%02x\n",
+                        (unsigned)i,
+                        (unsigned)cram[VF2_SOUND_VOICE_TABLE_BASE +
+                                       i * VF2_SOUND_VOICE_BYTES + 2u],
+                        (unsigned)cram[VF2_SOUND_VOICE_TABLE_BASE +
+                                       i * VF2_SOUND_VOICE_BYTES + 4u]);
             }
         }
         fprintf(stderr, "chain-live: admitted voiced=%u v0+2=%02x handler=0x%05x\n",
                 (unsigned)voiced, (unsigned)voice0[2],
                 (unsigned)creport.handler_address);
-        EXPECT_TRUE(voiced == 1u);
+        /* The whole packet authors voice 0 and then voice 1 (the
+         * same two voices the 68000 leaves in round 1, whose
+         * whole-RAM equality covers this shape). */
+        EXPECT_TRUE(voiced == 2u);
         EXPECT_TRUE(voice0[2] == 0x58u);
     }
     memcpy(&snapshot, &board, sizeof(snapshot));
@@ -5627,13 +5670,13 @@ static void test_engine_probe(
     memcpy(&pristine_scsp, &board.scsp, sizeof(pristine_scsp));
     memset(&creport, 0, sizeof(creport));
     EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &creport) ==
-                VF2_ERROR_UNSUPPORTED);
+                VF2_OK);
     fprintf(stderr, "engine-probe: C handler=0x%05x count=%u\n",
             (unsigned)creport.handler_address,
             (unsigned)cram[VF2_SOUND_COMMAND_COUNT]);
-    /* E1b: the C now runs the engine slot program and refuses at
-     * the 0xcb2 copy loop. Handler pin moves 0xc68 -> 0xcb2. */
-    EXPECT_TRUE(creport.handler_address == UINT32_C(0xcb2));
+    /* The C runs the engine slot program, the 0xcb2 page copy and
+     * the 0xd72 key-on, and retires the packet at 0xd90. */
+    EXPECT_TRUE(creport.handler_address == UINT32_C(0xd90));
     /* S runs start from the PRE-dispatch image (S4 pattern). */
     for (stop = 0u; stop < 5u; ++stop) {
         uint32_t stop_ip = stop == 0u ? UINT32_C(0x9ba)
@@ -5716,23 +5759,8 @@ static void test_engine_probe(
             EXPECT_TRUE(regs.d[6] == UINT32_C(0x10310000));
             EXPECT_TRUE(regs.a[2] == UINT32_C(0x10000));
             EXPECT_TRUE(regs.a[3] == UINT32_C(0x2000));
-            {
-                uint32_t addr = 0u;
-                for (addr = 0u; addr < VF2_SOUND_RAM_BYTES; ++addr) {
-                    if (addr == 0x2506u ||
-                        (addr >= 0x2508u && addr < 0x250au) ||
-                        addr >= 0x7e00u) {
-                        continue;
-                    }
-                    if (cram[addr] != step_ram[addr]) {
-                        fprintf(stderr, "engine-probe: RAM mismatch @0x%05x: C=%02x S=%02x\n",
-                                (unsigned)addr, (unsigned)cram[addr],
-                                (unsigned)step_ram[addr]);
-                        EXPECT_TRUE(0);
-                        break;
-                    }
-                }
-            }
+            EXPECT_TRUE(finish_packet(&bus, &regs));
+            EXPECT_TRUE(whole_ram_equal("engine-probe", cram, step_ram));
             EXPECT_TRUE(scsp_equal(&board.scsp, &step_scsp));
             if (!scsp_equal(&board.scsp, &step_scsp)) {
                 size_t q = 0u;
