@@ -117,6 +117,9 @@ static void check_stage_two_control(vf2_i960_cpu *reference_cpu,
     uint32_t pressed_action = 0u;
     uint32_t released_action = 0u;
     uint32_t fighter = 0u;
+    uint32_t opponent = 0u;
+    uint32_t opponent_flags = 0u;
+    uint32_t fight_phase_frames = 0u;
     uint32_t frame = 0u;
 
     for (frame = 0u; frame < 240u; ++frame) {
@@ -133,6 +136,10 @@ static void check_stage_two_control(vf2_i960_cpu *reference_cpu,
                            &stage, sizeof(stage)) == VF2_OK && stage == 2u);
     CHECK(vf2_model2a_read_u32(&native_machine, UINT32_C(0x00500804), &fighter)
           == VF2_OK && fighter != 0u);
+    CHECK(vf2_model2a_read_u32(&native_machine, UINT32_C(0x00500808), &opponent)
+          == VF2_OK && opponent != 0u);
+    CHECK(vf2_model2a_read_u32(&native_machine, opponent, &opponent_flags)
+          == VF2_OK);
     if (failures != 0) return;
 
     printf("native-select-lockstep: stage 2 reached phase 9 after %u frames "
@@ -161,6 +168,9 @@ static void check_stage_two_control(vf2_i960_cpu *reference_cpu,
           == VF2_OK);
 
     for (frame = 0u; frame < 12u && failures == 0; ++frame) {
+        CHECK(vf2_model2a_read(&native_machine, UINT32_C(0x00500030),
+                               &phase, sizeof(phase)) == VF2_OK);
+        if (phase == 9u) ++fight_phase_frames;
         if (frame == 4u) {
             CHECK(vf2_model2a_set_input(&reference_machine, 0u) == VF2_OK);
             CHECK(vf2_model2a_set_input(&native_machine, 0u) == VF2_OK);
@@ -180,7 +190,10 @@ static void check_stage_two_control(vf2_i960_cpu *reference_cpu,
     CHECK((released_action & UINT32_C(0xffff)) == UINT32_C(0x02d6));
     if (failures == 0) {
         printf("native-select-lockstep: stage 2 player-one UP input changes "
-               "0505 -> 02d5 -> 02d6 in 12 matching fight frames\n");
+               "0505 -> 02d5 -> 02d6 in 12 matching frames; "
+               "%u in fight phase, opponent ring-out flag at entry: %s\n",
+               (unsigned)fight_phase_frames,
+               (opponent_flags & (UINT32_C(1) << 5u)) ? "set" : "clear");
     }
 
 cleanup:

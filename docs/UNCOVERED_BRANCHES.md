@@ -89,12 +89,24 @@ state throughout and checks that the native interpreter count does not
 increase in this corridor.
 
 The runtime also crosses the loading card, stage-strip load and stage
-effects, and reaches phase 9. The lockstep test runs 12 fight frames
-with player-one UP held then released and checks action `0x0505` (idle)
-versus `0x02d5` and `0x02d6` in the input run. Existing hybrid runtime
-blocks still interpret some instructions between phase 1 and phase 9;
-this is not a fully native fight. The command-pattern matcher remains
-unsupported and the measured punch input is still refused at `0x1b9dc`.
+effects, and reaches phase 9. The no-coprocessor lockstep fixture matches
+12 frames with player-one UP held then released, changing action
+`0x0505` (idle) to `0x02d5` and `0x02d6`. Only the first of those frames
+starts in phase 9: the opponent already has its ring-out flag set and
+the ROM and the recovered path both proceed to the result.
+
+The ROM writes the first out-of-bounds mask at `0x23b44` during the
+first scheduler sweep after the loading card. In this fixture the
+opponent is positioned at X=1.0, but its collision spheres still have
+X coordinates around 1000, outside the arena's 7.5-unit limit. The
+collision task issues the coprocessor command at `0x23578` before reading
+those spheres. The fixture restores CPU and Model 2A memory without
+attaching the reference coprocessor sidecar, so it cannot establish
+normal combat or genuine stage-2 ring-out behavior.
+
+Existing hybrid runtime blocks still interpret some instructions
+between phases 1 and 9. The command-pattern matcher remains unsupported
+and the measured punch input is refused at `0x1b9dc` on the result route.
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 
