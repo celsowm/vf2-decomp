@@ -17,8 +17,8 @@
  * the handler forces a pick and the fight starts; the run then follows
  * the first two fight frames, including both hair tasks, the round
  * setup that the next frame's dispatcher starts and the round's opening
- * frames, the round result and the close of the round (12076 blocks /
- * 10.4M instructions), up to the replay task the close starts.
+ * frames, the round result, the close of the round and the replay
+ * (13762 blocks / 12.3M instructions), up to the camera mode after it.
  */
 
 #include <stdio.h>
@@ -34,11 +34,9 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)12076u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(10357234)
-#define TASK_SCHEDULER_CALL UINT32_C(0x0000a010)
-#define TASK_SCHEDULER UINT32_C(0x00010d54)
-#define REPLAY_TASK UINT32_C(0x0003a824)
+#define EXPECTED_TIMER_BLOCKS ((size_t)13762u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(12347376)
+#define CAMERA_TASK UINT32_C(0x0001d458)
 
 static int failures = 0;
 
@@ -150,10 +148,12 @@ int main(int argc, char **argv)
      * (0x3a728), then the fight itself (9), the text clear (10) and the
      * step to phase 11, the round result (12, 0xe5a8), the wait after
      * it with the operator statistics, their CRC and the replay copy
-     * (13, 0xeb44) and the close of the round (14, 0xedf4), which
-     * restarts the 0x500860 task at 0x3a824, the replay. That task is
-     * not translated yet, so the native scheduler at 0x10d54 must
-     * refuse it. */
+     * (13, 0xeb44), the close of the round (14, 0xedf4), which
+     * restarts the 0x500860 task at 0x3a824, the replay, and the wait
+     * for the replay (15, 0xf0f4). The replay task shares the fighters'
+     * pose engine and runs on the same interpreter bridge as 0x142f4.
+     * After the replay the camera task switches to mode 4 (0x6aec4),
+     * which is not translated yet and must refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
@@ -177,27 +177,27 @@ int main(int argc, char **argv)
     CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
-    CHECK(report.final_reference_address == TASK_SCHEDULER_CALL);
-    CHECK(report.final_native_address == TASK_SCHEDULER);
+    CHECK(report.final_reference_address == CAMERA_TASK);
+    CHECK(report.final_native_address == CAMERA_TASK);
     {
         uint32_t replay = 0u;
-        uint32_t routine = 0u;
+        uint32_t flags = 0u;
         uint8_t selector = 0u;
         uint8_t phase = 0u;
 
-        /* Phase 14 leaves the 0x500860 task on the replay and selector 9
-         * in phase 15. */
+        /* Phase 15 stops the replay task when its count runs out and
+         * leaves selector 9 in phase 16. */
         CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500860),
                                    &replay) == VF2_OK);
-        CHECK(vf2_model2a_read_u32(&reference_machine, replay + 0xcu,
-                                   &routine) == VF2_OK);
-        CHECK(routine == REPLAY_TASK);
+        CHECK(vf2_model2a_read_u32(&reference_machine, replay, &flags) ==
+              VF2_OK);
+        CHECK((flags & UINT32_C(0x80000000)) == 0u);
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x0050002a),
                                &selector, sizeof(selector)) == VF2_OK);
         CHECK(selector == UINT8_C(9));
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
                                &phase, sizeof(phase)) == VF2_OK);
-        CHECK(phase == UINT8_C(15));
+        CHECK(phase == UINT8_C(16));
     }
 
     vf2_model2a_shutdown(&reference_machine);
