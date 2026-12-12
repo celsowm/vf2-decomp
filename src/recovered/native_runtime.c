@@ -6166,6 +6166,16 @@ static int stage_two_camera_scope(vf2_model2a *machine, const vf2_i960_cpu *cpu)
                mode == 3u))));
 }
 
+static int stage_two_fighter_restarts(vf2_model2a *machine, const vf2_i960_cpu *cpu)
+{
+    uint8_t phase = 0u;
+    return (cpu->ip == 0x13f08u || cpu->ip == 0x14288u ||
+            cpu->ip == 0x1428cu || cpu->ip == 0x142c0u) &&
+           fr_active_wrapper_supported(machine, cpu) &&
+           cpu->local_frames[1].registers[2] == 0x10dccu &&
+           vf2_model2a_read(machine, 0x500030u, &phase, 1u) == VF2_OK && phase == 5u;
+}
+
 static int active_display_needs_diagnostic(vf2_model2a *machine, const vf2_i960_cpu *cpu)
 {
     uint8_t stage = 0u, phase = 0u;
@@ -6953,15 +6963,16 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
             local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
         }
-    } else if (cpu->local_frame_depth >= 4u &&
+    } else if ((state->split_stage_two_wrapper && stage_two_fighter_restarts(machine, cpu)) ||
+               (cpu->local_frame_depth >= 4u &&
                cpu->local_frame_depth <= VF2_I960_MAX_LOCAL_FRAMES &&
                (cpu->local_frames[3].registers[2] == UINT32_C(0x0000d764) ||
-                cpu->local_frames[3].registers[2] == UINT32_C(0x0000d774))) {
+                cpu->local_frames[3].registers[2] == UINT32_C(0x0000d774)))) {
         const uint64_t before = cpu->executed_instructions;
         const uint64_t calls = cpu->procedure_calls;
         const uint64_t returns = cpu->procedure_returns;
 
-        /* This call chain returns to ROUND_MASK_INT, not the scheduler. */
+        /* Setup may be synchronous under ROUND_MASK_INT or a round restart. */
         if (cpu->ip == VF2_NATIVE_PLAYER_TASK_ENTRY ||
             cpu->ip == UINT32_C(0x00014288) ||
             cpu->ip == UINT32_C(0x0001428c) ||

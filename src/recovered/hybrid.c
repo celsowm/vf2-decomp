@@ -5123,11 +5123,14 @@ static vf2_status hybrid_execute_player_143e4_prefix(
     return VF2_OK;
 }
 
-/* Synchronous first-fighter bootstrap called by ROUND_MASK_INT.
+/* Shared fighter bootstrap for stage entry and a round restart.
  * Reuse only native bodies, not the scheduler-owned task completion. */
 vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
-    const int right = cpu->local_frames[3].registers[2] == UINT32_C(0x0000d774);
+    const int restart = cpu->local_frame_depth == 2u &&
+        cpu->local_frames[1].registers[2] == 0x10dccu;
+    const int right = restart ? cpu->registers[VF2_I960_G0_REGISTER + 13u] == 0x512980u :
+        cpu->local_frames[3].registers[2] == 0xd774u;
     const uint32_t fighter = right ? UINT32_C(0x00512980) : UINT32_C(0x00510980);
     const uint8_t character = right ? 2u : 0u;
     uint32_t flags = 0u;
@@ -5142,13 +5145,12 @@ vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
 
     if (cpu->local_frame_depth == 0u ||
         cpu->local_frame_depth > VF2_I960_MAX_LOCAL_FRAMES ||
-        cpu->local_frame_depth != 4u ||
-        cpu->local_frames[3].registers[2] != (right ? UINT32_C(0x0000d774)
-                                                  : UINT32_C(0x0000d764)) ||
+        (!restart && (cpu->local_frame_depth != 4u ||
+         cpu->local_frames[3].registers[2] != (right ? 0xd774u : 0xd764u))) ||
         cpu->registers[VF2_I960_G0_REGISTER + 13u] != fighter ||
         hybrid_read_u8(m, UINT32_C(0x00500054), &stage) != VF2_OK ||
         hybrid_read_u8(m, UINT32_C(0x00500030), &phase) != VF2_OK ||
-        stage != 2u || phase != 0u ||
+        stage != 2u || phase != (restart ? 5u : 0u) ||
         hybrid_read_u8(m, fighter + 0x1b0u, &index) != VF2_OK || index != character ||
         (cpu->ip != VF2_PLAYER_TASK_ENTRY &&
          cpu->registers[VF2_I960_G0_REGISTER + 7u] != fighter)) {
@@ -5166,9 +5168,6 @@ vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
         const vf2_i960_local_frame mode = cpu->local_frames[2];
         const vf2_i960_local_frame round_mask = cpu->local_frames[3];
 
-        if (cpu->local_frame_depth != 4u) {
-            return VF2_ERROR_UNSUPPORTED;
-        }
         status = hybrid_execute_player_1428c(m, cpu);
         cpu->local_frames[2] = mode;
         cpu->local_frames[3] = round_mask;
@@ -5230,7 +5229,7 @@ vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
         /* The fight setup supplied -1.0 rather than the scheduler
          * fixture's zero; the LDT at 0x14108 leaves it in r4. */
         cpu->registers[4] = facing;
-        if (right) {
+        if (restart || right) {
             cpu->registers[14] = fighter_type;
             status = vf2_model2a_read_u32(m, profile + 0x30u, &cpu->registers[15]);
             hybrid_set_compare_result(cpu, VF2_I960_COMPARE_GREATER);
