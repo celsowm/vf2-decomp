@@ -133,6 +133,14 @@ void fr_rob_kage_disp_outside_61b88(fr_ctx *x);
 void fr_rob_kage_disp_61ac4(fr_ctx *x);
 void fr_rob_kage_flags_61a14(fr_ctx *x);
 void fr_rob_kage_set_flag_61684(fr_ctx *x);
+/* fight_frame_command.c: 0x1bac8 with g7 = the fighter. */
+void fr_key_step_1bac8(fr_ctx *x);
+/* fight_frame_key.c: the input task, rolled back on a refusal. */
+vf2_status fr_key_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
+/* fight_frame_scroll.c */
+void fr_stage_scroll_24534(fr_ctx *x);
+int fr_stage_scroll_supported(vf2_model2a *m);
+vf2_status fr_stage_scroll_entered(vf2_model2a *m, vf2_i960_cpu *cpu);
 /* fight_frame_body.c */
 void fr_camera_control_1d458(fr_ctx *x);
 /* Nonzero when the in-fight frame only takes ported branches; checked
@@ -155,6 +163,11 @@ int fr_camera_script_supported(fr_ctx *x);
 int fr_objects_idle(fr_ctx *x);
 /* Nonzero when the stage profile only takes ported branches. */
 int fr_stage_supported(fr_ctx *x);
+
+/* fa_key, the fighters' input task (fight_frame_key.c): 0x1b9ac first
+ * run and the 0x1b9dc body, picked by the entry ip. */
+void fr_key_task_1b9ac(fr_ctx *x);
+int fr_key_task_supported(fr_ctx *x);
 
 /* Selector 9 phase 2, the round setup (fight_frame_round.c). */
 int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);

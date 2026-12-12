@@ -1,0 +1,1164 @@
+/* 0x1bac8: a fighter's per-frame command step (g7 = the fighter).
+ *
+ * The input task (0x1b9dc) stores each frame's input byte at +0x1200 and
+ * calls this once per fighter. It keeps a 64-entry ring of input records
+ * at +0x1280 (4 bytes each: the held bits, the bits pressed this frame,
+ * the bits released this frame, and a direction byte that keeps the last
+ * vertical and horizontal direction), with the write index at +0x1202 and
+ * read cursors at +0x1203..+0x1206, and turns the input into the move
+ * request word at +0x194: guard, crouch and dash requests, the
+ * get-up attacks (0x0dxx0000), throws and so on.
+ *
+ * The command pattern matcher that the bal targets 0x1c6cc, 0x1c6ec,
+ * 0x1c70c and 0x1c758 run (a byte-code walk over the fighter's command
+ * table) is not translated: reaching it marks the run unsupported, and
+ * fr_key_task_run rolls the frame back so the interpreter can take it. */
+#include "fight_frame_internal.h"
+
+#define CM_FLAGS 0x1208u
+#define CM_INPUT 0x1200u
+#define CM_HEAD 0x1202u
+#define CM_READ 0x1203u
+#define CM_RING 0x1280u
+#define CM_REQUEST 0x194u
+#define CM_SUB_RET_RING 0x1bd1cu
+#define CM_SUB_RET_REPLAY 0x1c274u
+#define CM_SUB_RET_CHECK 0x1bfacu
+#define CM_SUB_RET_MAIN 0x1c114u
+
+/* The routine's local registers, shared with its bal subroutines. */
+typedef struct cm_regs {
+    uint32_t r4, r5, r6, r7, r8, r9, r10;
+} cm_regs;
+
+static uint32_t cm_g7(fr_ctx *x, uint32_t offset)
+{
+    return FR_G(x, 7) + offset;
+}
+
+static uint32_t cm_ring(fr_ctx *x, uint32_t index, uint32_t field)
+{
+    return FR_G(x, 7) + CM_RING + index * 4u + field;
+}
+
+/* The command pattern matcher: not translated. */
+static void cm_matcher(fr_ctx *x)
+{
+    fr_unsupported(x);
+}
+
+/* bal 0x1c5fc (g0 = 0 for the newest record, 1 while replaying): track a
+ * direction held over consecutive frames in +0x123c/+0x123e/+0x1240. */
+static void cm_hold_1c5fc(fr_ctx *x, cm_regs *r)
+{
+    const uint32_t slot = FR_G(x, 0);
+    uint32_t count = 0u;
+    uint32_t held = 0u;
+
+    r->r4 = 7u;
+    r->r5 = r->r9 & 7u;
+    count = fr_ldob(x, cm_g7(x, 0x123cu) + slot);
+    fr_n(x, 4u);
+    fr_cmpo(x, 0u, count);
+    if (count == 0u) {
+        fr_n(x, 1u);
+        fr_cmpo(x, 0u, r->r5);
+        if (r->r5 != 0u) {
+            fr_n(x, 1u);
+            fr_cmpo(x, 7u, r->r5);
+            if (r->r5 != 7u) {
+                fr_stob(x, cm_g7(x, 0x123cu) + slot, 1u);
+                fr_stob(x, cm_g7(x, 0x123eu) + slot, r->r5);
+                r->r9 &= ~7u;
+                fr_n(x, 4u);
+            }
+        }
+        count = fr_ldob(x, cm_g7(x, CM_READ));
+        fr_stob(x, cm_g7(x, 0x1240u) + slot, count);
+        fr_stob(x, cm_g7(x, 0x1242u), count);
+        fr_n(x, 5u);
+        return;
+    }
+    held = fr_ldob(x, cm_g7(x, 0x123eu) + slot);
+    fr_n(x, 2u);
+    if (!fr_bit(x, 0u, FR_G(x, 6))) {
+        fr_n(x, 1u);
+        fr_cmpo(x, 4u, held);
+        if (held == 4u) {
+            fr_n(x, 1u);
+            if (!fr_bit(x, 2u, r->r8)) {
+                fr_n(x, 1u);
+                fr_cmpo(x, 1u, r->r5);
+                if (r->r5 == 1u) {
+                    const uint32_t read = fr_ldob(x, cm_g7(x, CM_READ));
+
+                    fr_stob(x, cm_g7(x, 0x1240u) + slot, read);
+                    fr_stob(x, cm_g7(x, 0x1242u), read);
+                    fr_n(x, 4u);
+                    goto release;
+                }
+            }
+        }
+    }
+    fr_n(x, 1u);
+    fr_cmpo(x, 6u, held);
+    if (held == 6u) {
+        fr_n(x, 2u);
+        fr_cmpo(x, 2u, r->r8 & 7u);
+        if ((r->r8 & 7u) == 2u) {
+            r->r9 |= UINT32_C(1) << 8u;
+            fr_n(x, 1u);
+        }
+    }
+    r->r5 |= held;
+    fr_n(x, 2u);
+    fr_cmpo(x, 7u, r->r5);
+    if (r->r5 == 7u) {
+        goto release;
+    }
+    count -= 1u;
+    fr_n(x, 2u);
+    fr_cmpo(x, 0u, count);
+    if (count == 0u) {
+        goto release;
+    }
+    fr_stob(x, cm_g7(x, 0x123cu) + slot, count);
+    fr_stob(x, cm_g7(x, 0x123eu) + slot, r->r5);
+    r->r9 &= ~7u;
+    fr_n(x, 5u);
+    return;
+release:
+    fr_stob(x, cm_g7(x, 0x123cu) + slot, 0u);
+    r->r9 |= r->r5;
+    fr_n(x, 4u);
+}
+
+/* The read cursor +0x1203 follows the head, at most 0x50a0bb records
+ * behind; `from` is the cursor the distance is taken from. */
+static void cm_catch_up(fr_ctx *x, uint32_t from)
+{
+    uint32_t head = fr_ldob(x, cm_g7(x, CM_HEAD));
+    uint32_t lag = head - fr_ldob(x, from);
+    uint32_t limit = 0u;
+
+    fr_n(x, 4u);
+    fr_cmpi(x, 0u, lag);
+    if ((int32_t)lag < 0) {
+        lag += 64u;
+        fr_n(x, 2u);
+    }
+    limit = fr_ldob(x, UINT32_C(0x0050a0bb));
+    fr_n(x, 2u);
+    fr_cmpi(x, lag, limit);
+    if ((int32_t)lag > (int32_t)limit) {
+        lag = limit;
+        fr_n(x, 1u);
+    }
+    fr_stob(x, cm_g7(x, CM_READ), (head - lag) & 63u);
+    fr_n(x, 4u);
+}
+
+/* Shared request tail: store `request` at +0x194. */
+static void cm_request(fr_ctx *x, uint32_t request)
+{
+    fr_st(x, cm_g7(x, CM_REQUEST), request);
+}
+
+typedef enum cm_exit {
+    CM_EXIT_RET,      /* 0x1c5f8 */
+    CM_EXIT_SYNC,     /* 0x1c5b8: read cursor = head, then the cursors */
+    CM_EXIT_CURSORS,  /* 0x1c5c8: +0x1204..+0x1206 = read cursor */
+    CM_EXIT_TWO,      /* 0x1c5d8: +0x1205/+0x1206 = read cursor */
+    CM_EXIT_MAIN,     /* 0x1c114 */
+    CM_EXIT_REPEAT    /* 0x1c184 */
+} cm_exit;
+
+/* bal 0x1bfb8 (or the fallthrough at 0x1bfb0): a direction tapped twice
+ * starts a dash. Returns where control goes when it does not bx (g14). */
+static cm_exit cm_dash_1bfb8(fr_ctx *x, cm_regs *r, int *returned)
+{
+    uint32_t head = 0u;
+    uint32_t count = 0u;
+
+    *returned = 1;
+    fr_n(x, 2u);
+    if (fr_bit(x, 25u, fr_ld(x, cm_g7(x, 0x1a4u)))) {
+        goto bx;
+    }
+    fr_n(x, 2u);
+    if (fr_bit(x, 26u, fr_ld(x, cm_g7(x, 0x1a4u)))) {
+        goto bx;
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 0u, FR_G(x, 6))) {
+        goto bx;
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 2u, r->r8)) {
+        fr_n(x, 2u);
+        fr_cmpo(x, 0u, r->r8 & 3u);
+        if ((r->r8 & 3u) == 0u) {
+            fr_st(x, cm_g7(x, CM_FLAGS), fr_ld(x, cm_g7(x, CM_FLAGS)) & ~1u);
+            fr_n(x, 3u);
+        }
+        fr_n(x, 2u);
+        if (fr_bit(x, 0u, fr_ld(x, cm_g7(x, CM_FLAGS)))) {
+            goto bx;
+        }
+        r->r4 = fr_ldob(x, cm_g7(x, CM_HEAD));
+        r->r5 = (r->r4 - 1u) & 63u;
+        fr_n(x, 6u);
+        if (fr_bit(x, 2u, fr_ldob(x, cm_ring(x, r->r5, 2u)))) {
+            fr_stob(x, cm_g7(x, CM_READ), r->r4);
+            fr_n(x, 1u);
+        }
+        fr_n(x, 1u);
+        if (fr_bit(x, 12u, r->r10)) {
+            *returned = 0;
+            return CM_EXIT_RET;
+        }
+        fr_n(x, 1u);
+        if (fr_bit(x, 4u, r->r8)) {
+            cm_request(x, UINT32_C(11) << 24u);
+        } else {
+            cm_request(x, UINT32_C(5) << 25u);
+        }
+        fr_n(x, 3u);
+        *returned = 0;
+        return CM_EXIT_REPEAT;
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 12u, r->r10)) {
+        goto bx;
+    }
+    head = fr_ldob(x, cm_g7(x, CM_HEAD));
+    r->r5 = (head - 1u) & 63u;
+    fr_n(x, 6u);
+    fr_cmpo(x, r->r5, fr_ldob(x, cm_g7(x, 0x1206u)));
+    if (r->r5 == fr_ldob(x, cm_g7(x, 0x1206u))) {
+        goto bx;
+    }
+    r->r5 = (r->r5 - 1u) & 63u;
+    fr_n(x, 4u);
+    if (!fr_bit(x, 2u, fr_ldob(x, cm_ring(x, r->r5, 0u)))) {
+        goto bx;
+    }
+    r->r4 = 9u;
+    fr_n(x, 3u);
+    for (;;) {
+        const uint32_t held = fr_ldob(x, cm_ring(x, r->r5, 0u)) & 7u;
+        uint32_t shown = 0u;
+
+        fr_n(x, 3u);
+        fr_cmpo(x, 4u, held);
+        if (held != 4u) {
+            goto bx;
+        }
+        fr_n(x, 2u);
+        if (fr_bit(x, 2u, fr_ldob(x, cm_ring(x, r->r5, 2u)))) {
+            /* 0x1c0c0: a second tap; the matcher takes it from here. */
+            cm_matcher(x);
+            *returned = 0;
+            return CM_EXIT_RET;
+        }
+        shown = fr_ldob(x, cm_g7(x, 0x1206u));
+        fr_n(x, 2u);
+        fr_cmpo(x, r->r5, shown);
+        if (r->r5 == shown) {
+            goto bx;
+        }
+        r->r5 = (r->r5 - 1u) & 63u;
+        count = r->r4;
+        r->r4 -= 1u;
+        fr_n(x, 4u);
+        fr_cmpo(x, 1u, count);
+        if (count <= 1u) {
+            fr_n(x, 1u);
+            goto bx;
+        }
+    }
+bx:
+    fr_n(x, 1u);
+    return CM_EXIT_RET;
+}
+
+/* 0x1bd38..0x1bea0: the get-up and rising requests (0x0dxx0000 + r5)
+ * when the fighter lies down (+0x19f == 13). */
+static void cm_getup(fr_ctx *x, cm_regs *r)
+{
+    uint32_t base = 0u;
+
+    r->r5 = 0u;
+    fr_n(x, 2u);
+    fr_cmpo(x, 0u, r->r9);
+    if (r->r9 != 0u) {
+        r->r5 = 1u;
+        fr_n(x, 1u);
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 2u, r->r9)) {
+        uint32_t index = 0u;
+
+        fr_n(x, 1u);
+        if (fr_bit(x, 1u, r->r9)) {
+            base = UINT32_C(0x0d0a0000);
+            goto store;
+        }
+        index = r->r8 & 0xf0u;
+        fr_n(x, 3u);
+        fr_cmpo(x, 0u, index);
+        if (index == 0u) {
+            base = UINT32_C(0x0d020000);
+            goto store;
+        }
+        {
+            const uint32_t table = fr_ldis(x, UINT32_C(0x0001d1dc) + (index >> 4u) * 2u);
+            const uint32_t other = fr_ld(x, UINT32_C(0x00500814));
+            const uint32_t gap = fr_ldis(x, cm_g7(x, 0x5b4u)) - fr_ldis(x, other + 0x26u);
+
+            fr_n(x, 8u);
+            if (fr_bit(x, 15u, table - gap)) {
+                base = UINT32_C(0x0d0c0000);
+            } else {
+                base = UINT32_C(0x0d0b0000);
+            }
+            goto store;
+        }
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 1u, r->r9)) {
+        fr_n(x, 1u);
+        if (!fr_bit(x, 4u, r->r8)) {
+            base = UINT32_C(0x0d040000);
+            goto store;
+        }
+        fr_n(x, 1u);
+        if (fr_bit(x, r->r7 & 31u, r->r8)) {
+            base = UINT32_C(0x0d080000);
+            goto store;
+        }
+        fr_n(x, 1u);
+        if (fr_bit(x, r->r6 & 31u, r->r8)) {
+            base = UINT32_C(0x0d090000);
+            goto store;
+        }
+        base = UINT32_C(0x0d030000);
+        goto store;
+    }
+    {
+        uint32_t pressed = r->r8;
+
+        fr_n(x, 3u);
+        fr_cmpo(x, 0u, fr_ldob(x, cm_g7(x, 0x19eu)));
+        if (fr_ldob(x, cm_g7(x, 0x19eu)) != 0u) {
+            pressed = r->r9;
+            fr_n(x, 1u);
+        }
+        fr_n(x, 1u);
+        if (!fr_bit(x, 4u, pressed)) {
+            fr_n(x, 1u);
+            if (fr_bit(x, 5u, pressed)) {
+                base = UINT32_C(0x0d050000);
+                goto store;
+            }
+            fr_n(x, 1u);
+            if (fr_bit(x, r->r7 & 31u, pressed)) {
+                base = UINT32_C(0x0d060000);
+                goto store;
+            }
+            fr_n(x, 1u);
+            if (fr_bit(x, r->r6 & 31u, pressed)) {
+                base = UINT32_C(0x0d070000);
+                goto store;
+            }
+        }
+        /* 0x1bea0: keep the current move's high half. */
+        cm_request(x, (fr_ld(x, cm_g7(x, 0x19cu)) & UINT32_C(0xffff0000)) + r->r5);
+        fr_n(x, 6u);
+        return;
+    }
+store:
+    cm_request(x, base + r->r5);
+    fr_n(x, 4u);
+}
+
+/* 0x1c4b8..0x1c5b0: the stance requests from the held bits. Returns the
+ * exit taken. */
+static cm_exit cm_stance(fr_ctx *x, cm_regs *r)
+{
+    uint32_t state = 0u;
+
+    fr_n(x, 1u);
+    if (fr_bit(x, 0u, FR_G(x, 6))) {
+        return CM_EXIT_RET;
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 12u, r->r10)) {
+        return CM_EXIT_RET;
+    }
+    fr_n(x, 3u);
+    fr_cmpo(x, 0u, r->r8 & 0xf0u);
+    if ((r->r8 & 0xf0u) != 0u) {
+        fr_n(x, 1u);
+        if (fr_bit(x, 26u, r->r10)) {
+            cm_request(x, fr_ld(x, UINT32_C(0x0201cb84)));
+            fr_n(x, 3u);
+            return CM_EXIT_CURSORS;
+        }
+        fr_n(x, 1u);
+        if (fr_bit(x, 25u, r->r10)) {
+            cm_request(x, fr_ld(x, UINT32_C(0x0201cb88)));
+            fr_n(x, 3u);
+            return CM_EXIT_CURSORS;
+        }
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 4u, r->r8)) {
+        fr_n(x, 1u);
+        if (fr_bit(x, r->r6 & 31u, r->r8)) {
+            state = fr_ldob(x, cm_g7(x, 0x19fu));
+            fr_n(x, 2u);
+            fr_cmpo(x, 29u, state);
+            if (state == 29u) {
+                return CM_EXIT_RET;
+            }
+            cm_request(x, UINT32_C(5) << 24u);
+            fr_n(x, 3u);
+            return CM_EXIT_RET;
+        }
+        fr_n(x, 1u);
+        if (fr_bit(x, r->r7 & 31u, r->r8)) {
+            fr_n(x, 2u);
+            if (fr_bit(x, 0u, fr_ld(x, cm_g7(x, 0x5b8u)))) {
+                cm_request(x, UINT32_C(1) << 27u);
+                fr_n(x, 3u);
+                return CM_EXIT_TWO;
+            }
+            state = fr_ldob(x, cm_g7(x, 0x19fu));
+            fr_n(x, 2u);
+            fr_cmpo(x, 30u, state);
+            if (state == 30u) {
+                return CM_EXIT_RET;
+            }
+            cm_request(x, UINT32_C(3) << 25u);
+            fr_n(x, 3u);
+            return CM_EXIT_RET;
+        }
+        state = fr_ldob(x, cm_g7(x, 0x19fu));
+        fr_n(x, 2u);
+        fr_cmpo(x, 29u, state);
+        if (state == 29u) {
+            return CM_EXIT_RET;
+        }
+        fr_n(x, 1u);
+        fr_cmpo(x, 30u, state);
+        if (state == 30u) {
+            return CM_EXIT_RET;
+        }
+        cm_request(x, UINT32_C(1) << 25u);
+        fr_n(x, 3u);
+        return CM_EXIT_RET;
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, r->r6 & 31u, r->r8)) {
+        state = fr_ldob(x, cm_g7(x, 0x19fu));
+        fr_n(x, 2u);
+        fr_cmpo(x, 26u, state);
+        if (state == 26u) {
+            return CM_EXIT_RET;
+        }
+        fr_n(x, 1u);
+        fr_cmpo(x, 18u, state);
+        if (state == 18u) {
+            return CM_EXIT_RET;
+        }
+        cm_request(x, UINT32_C(3) << 24u);
+        fr_n(x, 3u);
+        return CM_EXIT_RET;
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, r->r7 & 31u, r->r8)) {
+        fr_n(x, 2u);
+        if (fr_bit(x, 0u, fr_ld(x, cm_g7(x, 0x5b8u)))) {
+            cm_request(x, UINT32_C(7) << 24u);
+            fr_n(x, 3u);
+            return CM_EXIT_TWO;
+        }
+        state = fr_ldob(x, cm_g7(x, 0x19fu));
+        fr_n(x, 2u);
+        fr_cmpo(x, 19u, state);
+        if (state == 19u) {
+            return CM_EXIT_RET;
+        }
+        cm_request(x, UINT32_C(1) << 26u);
+        fr_n(x, 3u);
+        return CM_EXIT_RET;
+    }
+    state = fr_ldob(x, cm_g7(x, 0x19fu));
+    fr_n(x, 2u);
+    fr_cmpo(x, 18u, state);
+    if (state == 18u) {
+        return CM_EXIT_RET;
+    }
+    fr_n(x, 1u);
+    fr_cmpo(x, 19u, state);
+    if (state == 19u) {
+        return CM_EXIT_RET;
+    }
+    cm_request(x, UINT32_C(1) << 24u);
+    fr_n(x, 3u);
+    return CM_EXIT_RET;
+}
+
+/* 0x1c2d4..0x1c488 for one replayed record. Returns 1 when the walk goes
+ * on to 0x1c488, 0 when it left through `*exit`. */
+static int cm_record(fr_ctx *x, cm_regs *r, cm_exit *exit)
+{
+    uint32_t g0 = 0u;
+    uint32_t r4 = 0u;
+
+    g0 = r->r9 & 3u;
+    fr_n(x, 7u);
+    fr_bit(x, 0u, r->r9);
+    fr_bit(x, 1u, r->r9);
+    if (fr_bit(x, 25u, fr_ld(x, cm_g7(x, 0x1a4u)))) {
+        goto extra;
+    }
+    fr_n(x, 2u);
+    if (fr_bit(x, 26u, fr_ld(x, cm_g7(x, 0x1a4u)))) {
+        goto extra;
+    }
+    fr_n(x, 1u);
+    fr_cmpo(x, 0u, g0);
+    if (g0 == 0u) {
+        goto decide;
+    }
+extra:
+    fr_bit(x, 2u, r->r9);
+    g0 = (g0 & ~4u) | (r->r9 & 4u);
+    g0 = (g0 & ~0x20u) | (((r->r9 >> 8u) & 1u) << 5u);
+    fr_bit(x, 8u, r->r9);
+    fr_n(x, 4u);
+decide:
+    FR_G(x, 0) = g0;
+    fr_n(x, 1u);
+    if (fr_bit(x, 12u, r->r10)) {
+        /* 0x1c3cc: a fighter in a move takes its follow-up input. */
+        uint32_t step = 0u;
+
+        (void)fr_ld(x, cm_g7(x, 0x19cu));
+        r4 = fr_ldob(x, cm_g7(x, 0x120cu));
+        step = fr_ldob(x, cm_g7(x, 0x1b2u));
+        fr_n(x, 6u);
+        fr_cmpo(x, 2u, step);
+        if (step == 2u) {
+            fr_n(x, 1u);
+            fr_cmpo(x, 0u, g0);
+            if (g0 == 0u) {
+                goto keep;
+            }
+            cm_matcher(x);
+            *exit = CM_EXIT_RET;
+            return 0;
+        }
+        fr_n(x, 1u);
+        if (fr_bit(x, 6u, r4)) {
+            goto keep;
+        }
+        {
+            const uint32_t frame = fr_ldos(x, cm_g7(x, 0x1aau)) + 1u;
+            const uint32_t end = fr_ldos(x, cm_g7(x, 0x80eu));
+
+            fr_n(x, 4u);
+            fr_cmpo(x, frame, end);
+            if (!(frame < end)) {
+                r4 |= 0x80u;
+                fr_n(x, 1u);
+            }
+        }
+        fr_n(x, 1u);
+        if (!fr_bit(x, 5u, r->r8)) {
+            fr_n(x, 2u);
+            if (!fr_bit(x, 18u, fr_ld(x, cm_g7(x, 0x19cu)))) {
+                cm_request(x, UINT32_C(0x09040000));
+                r4 |= 0x80u;
+                fr_n(x, 3u);
+            }
+        }
+        goto follow;
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 26u, r->r10)) {
+        goto other;
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 25u, r->r10)) {
+        goto other;
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 0u, FR_G(x, 6))) {
+        goto other;
+    }
+    fr_n(x, 2u);
+    if (fr_bit(x, 4u, fr_ld(x, cm_g7(x, CM_FLAGS)))) {
+        goto other;
+    }
+    fr_n(x, 3u);
+    if (fr_bit(x, 6u, fr_ldob(x, fr_ld(x, UINT32_C(0x0050016c)) + 0x3351u))) {
+        fr_n(x, 1u);
+        fr_cmpo(x, 0u, g0);
+        if (g0 != 0u) {
+            fr_n(x, 1u);
+            fr_cmpo(x, 7u, g0);
+            if (g0 != 7u) {
+                goto other;
+            }
+        }
+    }
+    fr_n(x, 1u);
+    if (!fr_bit(x, 5u, r->r9)) {
+        fr_n(x, 1u);
+        if (!fr_bit(x, 5u, r->r8)) {
+            goto other;
+        }
+    }
+    /* 0x1c34c: a throw request. */
+    fr_n(x, 1u);
+    if (fr_bit(x, r->r6 & 31u, r->r8)) {
+        cm_request(x, UINT32_C(0x09010000));
+        fr_n(x, 3u);
+    } else {
+        fr_n(x, 1u);
+        if (fr_bit(x, r->r7 & 31u, r->r8)) {
+            cm_request(x, UINT32_C(0x09020000));
+            fr_n(x, 3u);
+        } else {
+            cm_request(x, UINT32_C(9) << 24u);
+            fr_n(x, 2u);
+        }
+    }
+    r4 = 0u;
+    fr_n(x, 3u);
+follow:
+    /* 0x1c420 */
+    fr_n(x, 2u);
+    fr_cmpo(x, 0u, r4 & 7u);
+    if ((r4 & 7u) == 0u) {
+        r4 |= g0;
+        fr_n(x, 1u);
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 7u, r4)) {
+        fr_n(x, 2u);
+        fr_cmpo(x, 0u, r4 & 7u);
+        if ((r4 & 7u) != 0u) {
+            cm_matcher(x);
+            *exit = CM_EXIT_RET;
+            return 0;
+        }
+    }
+keep:
+    fr_stob(x, cm_g7(x, 0x120cu), r4);
+    fr_n(x, 3u);
+    fr_cmpo(x, 0u, fr_ld(x, cm_g7(x, CM_REQUEST)));
+    if (fr_ld(x, cm_g7(x, CM_REQUEST)) != 0u) {
+        *exit = CM_EXIT_CURSORS;
+        return 0;
+    }
+    return 1;
+other:
+    /* 0x1c388 */
+    fr_n(x, 1u);
+    fr_cmpo(x, 0u, g0);
+    if (g0 != 0u) {
+        cm_matcher(x);
+        *exit = CM_EXIT_RET;
+        return 0;
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 0u, FR_G(x, 6))) {
+        return 1;
+    }
+    fr_n(x, 2u);
+    if (fr_bit(x, 4u, fr_ld(x, cm_g7(x, CM_FLAGS)))) {
+        return 1;
+    }
+    {
+        const uint32_t released = fr_ldob(x, FR_G(x, 13) + 0x41u) | r->r9;
+
+        fr_n(x, 3u);
+        fr_cmpo(x, 0u, released);
+        if (released == 0u) {
+            return 1;
+        }
+    }
+    cm_matcher(x);
+    *exit = CM_EXIT_RET;
+    return 0;
+}
+
+/* 0x1c114 onwards: replay the records the read cursor has not reached. */
+static cm_exit cm_replay(fr_ctx *x, cm_regs *r, int repeat)
+{
+    uint32_t head = 0u;
+    uint32_t next = 0u;
+    cm_exit exit = CM_EXIT_RET;
+
+    if (repeat) {
+        /* 0x1c184, then b 0x1c5f8. */
+        cm_catch_up(x, cm_g7(x, CM_READ));
+        fr_n(x, 1u);
+        return CM_EXIT_RET;
+    }
+    fr_n(x, 2u);
+    fr_cmpo(x, 0u, fr_ld(x, cm_g7(x, 0x1218u)));
+    if (fr_ld(x, cm_g7(x, 0x1218u)) != 0u) {
+        const uint32_t timer = fr_ldos(x, cm_g7(x, 0x120eu));
+
+        fr_n(x, 2u);
+        fr_cmpo(x, 0u, timer);
+        if (timer != 0u) {
+            fr_n(x, 2u);
+            fr_cmpo(x, 0x7fffu, timer);
+            if (timer != 0x7fffu) {
+                const uint32_t frame = fr_ldos(x, cm_g7(x, 0x1aau)) + 1u;
+
+                fr_n(x, 3u);
+                fr_cmpo(x, frame, timer);
+                if (frame < timer) {
+                    return CM_EXIT_RET;
+                }
+                fr_stos(x, cm_g7(x, 0x120eu), 0u);
+                fr_n(x, 2u);
+            }
+            cm_matcher(x);
+            return CM_EXIT_RET;
+        }
+    }
+    fr_stob(x, cm_g7(x, 0x123du), 0u);
+    fr_n(x, 3u);
+    if (fr_bit(x, 0u, FR_G(x, 6))) {
+        fr_n(x, 2u);
+        fr_cmpo(x, 0u, fr_ld(x, cm_g7(x, 0x121cu)));
+        if (fr_ld(x, cm_g7(x, 0x121cu)) == 0u) {
+            fr_n(x, 1u);
+            fr_cmpo(x, 0u, FR_G(x, 4));
+            if (FR_G(x, 4) == 0u) {
+                fr_n(x, 2u);
+                if (fr_bit(x, 4u, fr_ld(x, cm_g7(x, CM_FLAGS)))) {
+                    return CM_EXIT_RET;
+                }
+                cm_catch_up(x, cm_g7(x, CM_READ));
+                fr_n(x, 1u);
+                return CM_EXIT_RET;
+            }
+        }
+    } else {
+        fr_n(x, 2u);
+        if (!fr_bit(x, 4u, fr_ld(x, cm_g7(x, CM_FLAGS)))) {
+            fr_n(x, 2u);
+            if (fr_bit(x, 2u, fr_ld(x, cm_g7(x, CM_FLAGS)))) {
+                cm_catch_up(x, cm_g7(x, 0x1204u));
+            }
+        }
+    }
+    /* 0x1c228 */
+    head = fr_ldob(x, cm_g7(x, CM_HEAD));
+    next = (fr_ldob(x, cm_g7(x, CM_READ)) + 1u) & 63u;
+    fr_n(x, 6u);
+    fr_cmpo(x, next, head);
+    if (next == head) {
+        r->r5 = head;
+        goto store_read;
+    }
+    for (;;) {
+        /* 0x1c248 */
+        r->r5 = fr_ldob(x, cm_g7(x, CM_READ));
+        r->r8 = fr_ldob(x, cm_ring(x, r->r5, 0u));
+        r->r9 = fr_ldob(x, cm_ring(x, r->r5, 2u));
+        fr_stob(x, FR_G(x, 13) + 0x41u, fr_ldob(x, cm_ring(x, r->r5, 3u)));
+        FR_G(x, 0) = 1u;
+        FR_G(x, 14) = CM_SUB_RET_REPLAY;
+        fr_n(x, 7u);
+        cm_hold_1c5fc(x, r);
+        r->r5 = (fr_ldob(x, cm_g7(x, CM_READ)) + 1u) & 63u;
+        fr_n(x, 4u);
+store_read:
+        {
+            uint32_t distance = 0u;
+            uint32_t limit = 0u;
+
+            fr_stob(x, cm_g7(x, CM_READ), r->r5);
+            distance = fr_ldob(x, cm_g7(x, CM_HEAD)) - r->r5;
+            fr_n(x, 4u);
+            fr_cmpi(x, 0u, distance);
+            if ((int32_t)distance < 0) {
+                distance = 0u - distance;
+                fr_n(x, 1u);
+            }
+            fr_n(x, 1u);
+            fr_cmpi(x, 0u, distance);
+            if ((int32_t)distance < 0) {
+                distance += 64u;
+                fr_n(x, 2u);
+            }
+            limit = fr_ldob(x, UINT32_C(0x0050a0bb)) - 1u;
+            fr_n(x, 3u);
+            fr_cmpi(x, distance, limit);
+            if (!((int32_t)distance > (int32_t)limit)) {
+                fr_st(x, cm_g7(x, CM_FLAGS),
+                      fr_ld(x, cm_g7(x, CM_FLAGS)) & ~0x10u);
+                fr_n(x, 3u);
+            }
+        }
+        if (!cm_record(x, r, &exit)) {
+            return exit;
+        }
+        /* 0x1c488 */
+        fr_n(x, 3u);
+        fr_cmpo(x, fr_ldob(x, cm_g7(x, CM_READ)), fr_ldob(x, cm_g7(x, CM_HEAD)));
+        if (fr_ldob(x, cm_g7(x, CM_READ)) == fr_ldob(x, cm_g7(x, CM_HEAD))) {
+            break;
+        }
+        if (x->status != VF2_OK) {
+            return CM_EXIT_RET;
+        }
+    }
+    fr_n(x, 2u);
+    fr_cmpo(x, 0u, fr_ldob(x, cm_g7(x, 0x123du)));
+    if (fr_ldob(x, cm_g7(x, 0x123du)) != 0u) {
+        fr_stob(x, cm_g7(x, CM_READ), fr_ldib(x, cm_g7(x, 0x1241u)));
+        fr_n(x, 2u);
+    }
+    return cm_stance(x, r);
+}
+
+static void cm_exit_run(fr_ctx *x, cm_exit exit)
+{
+    const uint32_t read = cm_g7(x, CM_READ);
+
+    switch (exit) {
+    case CM_EXIT_SYNC:
+        fr_stob(x, read, fr_ldob(x, cm_g7(x, CM_HEAD)));
+        fr_n(x, 2u);
+        /* fall through */
+    case CM_EXIT_CURSORS:
+        fr_stob(x, cm_g7(x, 0x1204u), fr_ldib(x, read));
+        fr_n(x, 2u);
+        /* fall through */
+    case CM_EXIT_TWO:
+        fr_stob(x, cm_g7(x, 0x1205u), fr_ldib(x, read));
+        fr_stob(x, cm_g7(x, 0x1206u), fr_ldib(x, read));
+        fr_n(x, 4u);
+        break;
+    default:
+        break;
+    }
+}
+
+void fr_key_step_1bac8(fr_ctx *x)
+{
+    cm_regs r = {0};
+    uint32_t flags = 0u;
+    uint32_t head = 0u;
+    uint32_t previous = 0u;
+    uint32_t direction = 0u;
+    uint32_t next = 0u;
+    cm_exit exit = CM_EXIT_RET;
+    int returned = 0;
+
+    fr_n(x, 2u);
+    if (fr_bit(x, 3u, fr_ld(x, cm_g7(x, CM_FLAGS)))) {
+        /* 0x1bad4: reset the command state to the current input. */
+        const uint32_t input = fr_ldob(x, cm_g7(x, CM_INPUT));
+
+        fr_st(x, cm_g7(x, CM_FLAGS), 0u);
+        fr_st(x, cm_g7(x, 0x1218u), 0u);
+        fr_stos(x, cm_g7(x, 0x120eu), 0u);
+        fr_st(x, cm_g7(x, 0x121cu), 0u);
+        fr_st(x, cm_g7(x, 0x123cu), 0u);
+        fr_stob(x, cm_g7(x, 0x1280u), input);
+        fr_stob(x, cm_g7(x, 0x1281u), input);
+        fr_stob(x, cm_g7(x, CM_HEAD), 1u);
+        fr_stob(x, cm_g7(x, CM_READ), 1u);
+        fr_n(x, 13u);
+        cm_exit_run(x, CM_EXIT_CURSORS);
+        return;
+    }
+
+    /* 0x1bb30: count down the hold timer at +0x1220. */
+    r.r10 = fr_ld(x, cm_g7(x, 0x1a4u));
+    FR_G(x, 6) = 0u;
+    fr_n(x, 4u);
+    fr_cmpo(x, 0u, fr_ld(x, cm_g7(x, 0x121cu)));
+    if (fr_ld(x, cm_g7(x, 0x121cu)) != 0u) {
+        const uint32_t hold = fr_ldos(x, cm_g7(x, 0x1220u));
+
+        fr_n(x, 2u);
+        fr_cmpo(x, 0u, hold);
+        if (hold != 0u) {
+            fr_stos(x, cm_g7(x, 0x1220u), hold - 1u);
+            fr_n(x, 3u);
+        } else {
+            fr_st(x, cm_g7(x, 0x121cu), 0u);
+            fr_n(x, 2u);
+        }
+    }
+
+    /* 0x1bb6c: pick the command table into g4. */
+    fr_n(x, 2u);
+    if (fr_bit(x, 4u, fr_ld(x, FR_G(x, 7)))) {
+        fr_st(x, cm_g7(x, 0x1218u), 0u);
+        fr_stos(x, cm_g7(x, 0x120eu), 0u);
+        FR_G(x, 6) |= 1u;
+        fr_n(x, 6u);
+        goto table;
+    }
+    FR_G(x, 4) = fr_ld(x, cm_g7(x, 0x1218u));
+    fr_n(x, 2u);
+    if (fr_bit(x, 0u, r.r10)) {
+        FR_G(x, 6) |= 1u;
+        fr_n(x, 2u);
+        goto flags;
+    }
+    fr_n(x, 1u);
+    fr_cmpo(x, 0u, FR_G(x, 4));
+    if (FR_G(x, 4) != 0u) {
+        fr_n(x, 2u);
+        fr_cmpo(x, 0u, fr_ldos(x, cm_g7(x, 0x120eu)));
+        if (fr_ldos(x, cm_g7(x, 0x120eu)) != 0u) {
+            goto flags;
+        }
+    }
+table:
+    FR_G(x, 4) = UINT32_C(0x0003927d);
+    fr_n(x, 2u);
+    if (!fr_bit(x, 25u, r.r10)) {
+        FR_G(x, 4) = UINT32_C(0x000392b9);
+        fr_n(x, 2u);
+        if (!fr_bit(x, 26u, r.r10)) {
+            FR_G(x, 4) = fr_ld(x, UINT32_C(0x0001d1fc) +
+                                  fr_ldob(x, cm_g7(x, 0x1b1u)) * 4u);
+            fr_n(x, 2u);
+        }
+    }
+    fr_st(x, cm_g7(x, 0x1218u), 0u);
+    fr_n(x, 2u);
+flags:
+    /* 0x1bbe8: +0x1208 bit 2 = old bit 1, bit 1 = g6 bit 0. */
+    flags = fr_ld(x, cm_g7(x, CM_FLAGS));
+    flags = (flags & ~4u) | (fr_bit(x, 1u, flags) ? 4u : 0u);
+    flags = (flags & ~2u) | (fr_bit(x, 0u, FR_G(x, 6)) ? 2u : 0u);
+    fr_st(x, cm_g7(x, CM_FLAGS), flags);
+    fr_n(x, 6u);
+
+    /* 0x1bc08: append this frame's input record to the ring. */
+    head = fr_ldob(x, cm_g7(x, CM_HEAD));
+    previous = (head - 1u) & 63u;
+    r.r6 = fr_ldob(x, cm_ring(x, previous, 0u));
+    r.r7 = fr_ldob(x, cm_ring(x, previous, 1u));
+    r.r8 = fr_ldob(x, cm_g7(x, CM_INPUT));
+    r.r9 = r.r8 & ~r.r6;
+    fr_stob(x, cm_ring(x, head, 0u), r.r8);
+    fr_stob(x, cm_ring(x, head, 2u), r.r9);
+    r.r4 = r.r6 & ~r.r8;
+    fr_stob(x, cm_ring(x, head, 3u), r.r4);
+    fr_stob(x, FR_G(x, 13) + 0x41u, r.r4);
+    direction = r.r8;
+    fr_n(x, 17u);
+    fr_cmpo(x, 0u, direction & 0xc0u);
+    if ((direction & 0xc0u) == 0u) {
+        direction |= r.r7 & 0xc0u;
+        fr_n(x, 2u);
+    }
+    fr_n(x, 3u);
+    fr_cmpo(x, 0u, direction & 0x30u);
+    if ((direction & 0x30u) == 0u) {
+        direction |= r.r7 & 0x30u;
+        fr_n(x, 2u);
+    }
+    fr_stob(x, cm_ring(x, head, 1u), direction);
+    head = (head + 1u) & 63u;
+    fr_stob(x, cm_g7(x, CM_HEAD), head);
+    next = (head + 1u) & 63u;
+    fr_n(x, 8u);
+    {
+        uint32_t cursor = 0u;
+
+        for (cursor = 0x1204u; cursor <= 0x1206u; ++cursor) {
+            const uint32_t at = fr_ldob(x, cm_g7(x, cursor));
+
+            if (cursor != 0x1204u) {
+                fr_n(x, 2u);
+            }
+            fr_cmpo(x, head, at);
+            if (at == head) {
+                fr_stob(x, cm_g7(x, cursor), next);
+                fr_n(x, 1u);
+            }
+        }
+    }
+
+    /* 0x1bce0: r6/r7 are the forward and back bits for this side. */
+    fr_n(x, 2u);
+    if (fr_bit(x, 1u, fr_ld(x, FR_G(x, 7)))) {
+        r.r6 = 7u;
+        r.r7 = 6u;
+        fr_n(x, 2u);
+    } else {
+        r.r6 = 6u;
+        r.r7 = 7u;
+        fr_n(x, 3u);
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 0u, r.r10)) {
+        fr_n(x, 1u);
+        if (fr_bit(x, 24u, r.r10)) {
+            fr_n(x, 1u);
+            fr_cmpo(x, 0u, r.r9);
+            if (r.r9 != 0u) {
+                cm_request(x, UINT32_C(7) << 26u);
+                fr_n(x, 3u);
+                cm_exit_run(x, CM_EXIT_SYNC);
+                return;
+            }
+        }
+    }
+    FR_G(x, 0) = 0u;
+    FR_G(x, 14) = CM_SUB_RET_RING;
+    fr_n(x, 2u);
+    cm_hold_1c5fc(x, &r);
+
+    /* 0x1bd1c */
+    {
+        const uint32_t state = fr_ld(x, FR_G(x, 7));
+
+        fr_n(x, 2u);
+        if (fr_bit(x, 5u, state)) {
+            fr_n(x, 1u);
+            if (fr_bit(x, 4u, state)) {
+                return;
+            }
+            fr_n(x, 1u);
+            if (fr_bit(x, 0u, r.r10)) {
+                return;
+            }
+            cm_request(x, UINT32_C(1) << 24u);
+            fr_n(x, 2u);
+            return;
+        }
+    }
+    {
+        const uint32_t pose = fr_ldob(x, cm_g7(x, 0x19fu));
+
+        fr_n(x, 2u);
+        fr_cmpo(x, 13u, pose);
+        if (pose == 13u) {
+            fr_n(x, 2u);
+            fr_cmpo(x, 0u, fr_ld(x, cm_g7(x, 0x1218u)));
+            if (fr_ld(x, cm_g7(x, 0x1218u)) == 0u) {
+                cm_getup(x, &r);
+                cm_exit_run(x, CM_EXIT_SYNC);
+                return;
+            }
+        }
+    }
+
+    /* 0x1bebc */
+    fr_n(x, 1u);
+    if (fr_bit(x, 2u, r.r9)) {
+        fr_n(x, 2u);
+        fr_cmpo(x, 0u, r.r9 & 3u);
+        if ((r.r9 & 3u) != 0u) {
+            fr_st(x, cm_g7(x, CM_FLAGS), fr_ld(x, cm_g7(x, CM_FLAGS)) | 1u);
+            fr_n(x, 4u);
+            exit = cm_replay(x, &r, 0);
+            cm_exit_run(x, exit);
+            return;
+        }
+        fr_st(x, cm_g7(x, CM_FLAGS), fr_ld(x, cm_g7(x, CM_FLAGS)) & ~1u);
+        fr_stob(x, cm_g7(x, CM_READ), fr_ldob(x, cm_g7(x, CM_HEAD)));
+        fr_n(x, 7u);
+        fr_cmpo(x, 0u, fr_ld(x, cm_g7(x, 0x1218u)));
+        if (fr_ld(x, cm_g7(x, 0x1218u)) != 0u) {
+            fr_n(x, 2u);
+            fr_cmpo(x, 0u, fr_ldos(x, cm_g7(x, 0x120eu)));
+            if (fr_ldos(x, cm_g7(x, 0x120eu)) == 0u) {
+                fr_n(x, 1u);
+                goto matcher;
+            }
+        } else {
+            fr_n(x, 1u);
+            if (!fr_bit(x, 0u, FR_G(x, 6))) {
+                fr_n(x, 2u);
+                if (!fr_bit(x, 4u, fr_ld(x, cm_g7(x, 0x1a4u)))) {
+                    goto matcher;
+                }
+            }
+        }
+        /* 0x1bf34 */
+        {
+            const uint32_t start = fr_ldob(x, cm_g7(x, 0x1240u));
+
+            fr_stob(x, cm_g7(x, 0x1204u), start);
+            fr_stob(x, cm_g7(x, 0x1205u), start);
+            fr_st(x, cm_g7(x, 0x1218u), 0u);
+            fr_stos(x, cm_g7(x, 0x120eu), 0u);
+            fr_n(x, 9u);
+        }
+        fr_cmpo(x, 0u, fr_ldos(x, cm_g7(x, 0x1a8u)));
+        if (fr_ldos(x, cm_g7(x, 0x1a8u)) != 0u) {
+            int guard = 1;
+
+            fr_n(x, 3u);
+            if (fr_bit(x, 6u, fr_ldob(x, fr_ld(x, UINT32_C(0x0050016c)) + 0x3351u))) {
+                fr_n(x, 3u);
+                fr_cmpo(x, fr_ldos(x, cm_g7(x, 0x1a8u)), 0x207u);
+                if (fr_ldos(x, cm_g7(x, 0x1a8u)) == 0x207u) {
+                    guard = 0;
+                }
+            }
+            if (guard) {
+                const uint32_t limit = fr_ldib(x, cm_g7(x, 0x841u));
+                const uint32_t frame = fr_ldis(x, cm_g7(x, 0x1aau));
+
+                fr_n(x, 3u);
+                fr_cmpi(x, limit, frame);
+                if (!((int32_t)limit < (int32_t)frame)) {
+                    cm_request(x, UINT32_C(3) << 27u);
+                    fr_n(x, 3u);
+                    return;
+                }
+            }
+        }
+        fr_n(x, 1u);
+        if (fr_bit(x, 0u, FR_G(x, 6))) {
+            return;
+        }
+        FR_G(x, 14) = CM_SUB_RET_CHECK;
+        fr_n(x, 1u);
+        exit = cm_dash_1bfb8(x, &r, &returned);
+        if (returned) {
+            fr_n(x, 1u);
+            return;
+        }
+        if (exit == CM_EXIT_REPEAT) {
+            exit = cm_replay(x, &r, 1);
+        }
+        cm_exit_run(x, exit);
+        return;
+    }
+    /* 0x1bfb0 */
+    FR_G(x, 14) = CM_SUB_RET_MAIN;
+    fr_n(x, 1u);
+    exit = cm_dash_1bfb8(x, &r, &returned);
+    if (exit == CM_EXIT_REPEAT) {
+        exit = cm_replay(x, &r, 1);
+    } else if (returned || exit == CM_EXIT_MAIN) {
+        exit = cm_replay(x, &r, 0);
+    }
+    cm_exit_run(x, exit);
+    return;
+matcher:
+    cm_matcher(x);
+}

@@ -18,6 +18,12 @@
 #define RD_STAGE_TABLE UINT32_C(0x0002502c)
 #define RD_STAGE_HOOK_NONE UINT32_C(0x000244d0)
 #define RD_ROUND_SETUP UINT32_C(0x0000d94c)
+#define RD_PHASE_STEP UINT32_C(0x0000db80)
+#define RD_ROUND_START UINT32_C(0x0000db98)
+#define RD_WAIT_RELOAD UINT32_C(0x0000de64)
+#define RD_WAIT UINT32_C(0x0000df38)
+#define RD_FIGHT_START UINT32_C(0x0000df60)
+#define RD_FIGHT_READY UINT32_C(0x0000deb0)
 #define RD_STRIP UINT32_C(0x00579000)
 #define RD_STRIP_STRIDE UINT32_C(1152)
 /* A copy list longer than this is not a stage list. */
@@ -398,6 +404,425 @@ static void round_setup_d94c(fr_ctx *x)
     fr_n(x, 3u);
 }
 
+/* 0xdb80 (phase 3): step the phase and take the 0xf0d8 counter step. */
+static void phase_step_db80(fr_ctx *x)
+{
+    fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+    fr_n(x, 4u);
+    fr_st(x, UINT32_C(0x00500024), fr_ld(x, UINT32_C(0x00500024)) - 1u);
+    fr_n(x, 3u);
+}
+
+/* 0x43a40: queue the voice sample g0 (with level g1). 0x500864 points at
+ * the voice task; its +0x78 cursor walks the 14 slots +0x40..+0x74 and
+ * steps back when it would meet the +0x7c read cursor. The old slot gets
+ * the sample word from the table at 0x201e2cc, also kept at 0x504074. */
+static void voice_queue_43a40(fr_ctx *x)
+{
+    const uint32_t task = fr_ld(x, UINT32_C(0x00500864));
+    const uint32_t slot = fr_ld(x, task + 0x78u);
+    const uint32_t first = task + 0x40u;
+    const uint32_t last = task + 0x74u;
+    uint32_t cursor = fr_ld(x, task + 0x78u);
+    uint32_t reader = 0u;
+    uint32_t word = 0u;
+    int check = 1;
+
+    fr_n(x, 6u);
+    fr_cmpo(x, last, cursor);
+    if (cursor != last) {
+        fr_st(x, task + 0x78u, cursor + 4u);
+        fr_n(x, 4u);
+    } else {
+        fr_st(x, task + 0x78u, first);
+        cursor = fr_ld(x, task + 0x78u);
+        reader = fr_ld(x, task + 0x7cu);
+        fr_n(x, 4u);
+        fr_cmpo(x, cursor, reader);
+        if (cursor != reader) {
+            check = 0;
+        } else {
+            fr_st(x, task + 0x78u, last);
+            fr_n(x, 1u);
+        }
+    }
+    if (check) {
+        cursor = fr_ld(x, task + 0x78u);
+        reader = fr_ld(x, task + 0x7cu);
+        fr_n(x, 3u);
+        fr_cmpo(x, cursor, reader);
+        if (cursor == reader) {
+            fr_st(x, task + 0x78u, fr_ld(x, task + 0x78u) - 4u);
+            fr_n(x, 3u);
+        }
+    }
+    fr_stob(x, UINT32_C(0x0050406b), FR_G(x, 1));
+    word = fr_ld(x, UINT32_C(0x0201e2cc) + FR_G(x, 0));
+    fr_st(x, slot, word);
+    fr_st(x, UINT32_C(0x00504074), fr_ld(x, slot));
+    fr_n(x, 5u);
+}
+
+/* 0xa124: clear the 16 KB block at 0x535000 with 1024 zero quads. */
+static void clear_block_a124(fr_ctx *x)
+{
+    uint32_t i = 0u;
+
+    for (i = 0u; i < 4096u && x->status == VF2_OK; ++i) {
+        fr_st(x, UINT32_C(0x00535000) + 4u * i, 0u);
+    }
+    fr_n(x, 6u + 4u * 1024u);
+    fr_cc(x, VF2_I960_COMPARE_EQUAL);
+}
+
+/* 0xdb98 (phase 4): with the round counter 0x500055 at 1 (the first
+ * round, so the fighter re-placement before 0xdd0c is skipped) start the
+ * fight: release the 0x500860 task, clear the stage scroll state, step the
+ * phase, set the 64-frame counter, refresh the 0x500834 task, clear the
+ * 0x535000 block, queue the round-start sounds and voices, then take the
+ * 0xf0d8 counter step. fr_round_dispatch_supported checks the branches
+ * this translation leaves out (0x500055 != 1, the 0x219d8 call). */
+static void round_start_db98(fr_ctx *x)
+{
+    uint32_t p = 0u;
+    uint32_t word = 0u;
+    uint32_t profile = 0u;
+    uint32_t mode = 0u;
+
+    mode = fr_ldob(x, UINT32_C(0x00500055));
+    fr_n(x, 2u);
+    fr_cmpo(x, 1u, mode);
+    if (mode != 1u) {
+        fr_unsupported(x);
+        return;
+    }
+    p = fr_ld(x, UINT32_C(0x00500860));
+    fr_st(x, p, fr_ld(x, p) & ~(UINT32_C(1) << 31u));
+    p = fr_ld(x, UINT32_C(0x00500814));
+    fr_stos(x, p + 0x28u, 0u);
+    fr_st(x, UINT32_C(0x0050a014), 0u);
+    mode = fr_ldob(x, p + 0x40u);
+    fr_n(x, 12u);
+    fr_cmpo(x, 16u, mode);
+    if (mode != 16u) {
+        fr_unsupported(x);
+        return;
+    }
+    fr_stob(x, UINT32_C(0x00500048), 1u);
+    fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+    fr_st(x, RD_FLAGS, fr_ld(x, RD_FLAGS) & ~UINT32_C(1));
+    fr_st(x, UINT32_C(0x00500024), 64u);
+    p = fr_ld(x, UINT32_C(0x00500834));
+    word = fr_ld(x, p);
+    profile = fr_ldos(x, UINT32_C(0x005000a0));
+    fr_stos(x, p + 0x40u, profile);
+    fr_stos(x, p + 0x42u, profile);
+    fr_st(x, p, word | UINT32_C(0x1a012000));
+    fr_n(x, 18u);
+    fr_call(x, UINT32_C(0x0000a124), clear_block_a124);
+    fr_st(x, RD_FLAGS, fr_ld(x, RD_FLAGS) & ~(UINT32_C(1) << 24u));
+    fr_stob(x, fr_ld(x, UINT32_C(0x00500814)) + 0x2d4u, 0u);
+    p = fr_ld(x, UINT32_C(0x00500804));
+    fr_stos(x, p + 0x1e20u, 0u);
+    fr_stos(x, p + 0x3e20u, 0u);
+    FR_G(x, 0) = UINT32_C(0x00ba7b00);
+    fr_n(x, 11u);
+    fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+    FR_G(x, 0) = UINT32_C(0x00bb7b00);
+    fr_n(x, 1u);
+    fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+    fr_n(x, 2u);
+    if (fr_bit(x, 4u, fr_ld(x, RD_FLAGS))) {
+        FR_G(x, 0) = UINT32_C(0x00ad220c);
+        fr_n(x, 1u);
+        fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+        fr_n(x, 1u);
+    } else {
+        FR_G(x, 0) = UINT32_C(0x50);
+        FR_G(x, 1) = 1u;
+        fr_n(x, 2u);
+        fr_call(x, UINT32_C(0x00043a40), voice_queue_43a40);
+        FR_G(x, 0) = (fr_ldob(x, UINT32_C(0x00500055)) - 1u) << 2u;
+        FR_G(x, 1) = 0u;
+        fr_n(x, 6u);
+        fr_call(x, UINT32_C(0x00043a40), voice_queue_43a40);
+        fr_n(x, 2u);
+    }
+    /* 0xde60 b 0xf0d8 */
+    fr_st(x, UINT32_C(0x00500024), fr_ld(x, UINT32_C(0x00500024)) - 1u);
+    fr_n(x, 3u);
+}
+
+/* 0xf0d8: the shared tail of the phase routines, the 0x500024 countdown. */
+static void counter_step_f0d8(fr_ctx *x)
+{
+    fr_st(x, UINT32_C(0x00500024), fr_ld(x, UINT32_C(0x00500024)) - 1u);
+    fr_n(x, 3u);
+}
+
+/* Phases 5 and 7 wait for the 0x500024 countdown to run out, then step the
+ * phase. 0xde64 (phase 5) first clears 0x500028, sets the 0x500048 state to
+ * 2 and, when it steps, reloads the countdown with 32. 0xdf38 (phase 7)
+ * only waits. */
+static void countdown_phase(fr_ctx *x, int reload)
+{
+    int32_t counter = 0;
+
+    if (reload) {
+        fr_stos(x, UINT32_C(0x00500028), 0u);
+        fr_stob(x, UINT32_C(0x00500048), 2u);
+        fr_n(x, 4u);
+    }
+    counter = (int32_t)fr_ld(x, UINT32_C(0x00500024));
+    fr_n(x, 3u);
+    fr_cmpi(x, 0u, (uint32_t)counter);
+    if (counter <= 0) {
+        if (reload) {
+            fr_st(x, UINT32_C(0x00500024), 32u);
+            fr_n(x, 2u);
+        }
+        fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+        fr_n(x, 4u);
+    }
+    counter_step_f0d8(x);
+}
+
+static void wait_reload_de64(fr_ctx *x)
+{
+    countdown_phase(x, 1);
+}
+
+static void wait_df38(fr_ctx *x)
+{
+    countdown_phase(x, 0);
+}
+
+/* 0x1f24c: reset the fighter g7's camera point block at g5 (g4 = -1 picks
+ * the reset; the 0x1f254 entry with g4 = 0 eases toward the point and is
+ * not translated). The point is the fighter's +0x18/+0x1c/+0x20 position,
+ * or +0x1f4/+0x1f8/+0x1fc when 0x1a4 bit 5 is set; with 0x1a4 bit 4 clear
+ * the height is +0x1c plus 0.9. */
+static void camera_point_reset_1f24c(fr_ctx *x)
+{
+    const uint32_t fighter = FR_G(x, 7);
+    const uint32_t block = FR_G(x, 5);
+    const uint32_t flags = fr_ld(x, fighter + 0x1a4u);
+    uint32_t px = 0u;
+    uint32_t py = 0u;
+    uint32_t pz = 0u;
+
+    FR_G(x, 4) = UINT32_C(0xffffffff);
+    fr_n(x, 2u + 4u);
+    fr_cmpo(x, 0u, flags & 32u);
+    if ((flags & 32u) != 0u) {
+        px = fr_ld(x, fighter + 0x1f4u);
+        pz = fr_ld(x, fighter + 0x1fcu);
+        fr_n(x, 3u);
+    } else {
+        px = fr_ld(x, fighter + 0x18u);
+        pz = fr_ld(x, fighter + 0x20u);
+        fr_n(x, 2u);
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 4u, flags)) {
+        py = fr_ld(x, fighter + 0x1f8u);
+        fr_n(x, 2u);
+    } else {
+        py = fr_addr(fr_ld(x, fighter + 0x1cu), UINT32_C(0x3f666666));
+        fr_n(x, 3u);
+    }
+    fr_n(x, 1u);
+    fr_cmpo(x, 0u, FR_G(x, 4));
+    fr_st(x, block, 0u);
+    fr_st(x, block + 0x04u, px);
+    fr_st(x, block + 0x1cu, px);
+    fr_st(x, block + 0x10u, 0u);
+    fr_st(x, block + 0x08u, py);
+    fr_st(x, block + 0x20u, py);
+    fr_st(x, block + 0x14u, 0u);
+    fr_st(x, block + 0x0cu, pz);
+    fr_st(x, block + 0x24u, pz);
+    fr_st(x, block + 0x18u, 0u);
+    fr_n(x, 11u);
+}
+
+/* 0xdeb0 (phase 6): set the 0x500048 state to 3, queue voice 0x54, clear
+ * the 0x500834 task's bit 29, set a 42-frame countdown, mark the camera
+ * task (0x500814 +0x40 = 1) and, when the first fighter's flag word has
+ * bit 7 set, reset both fighters' camera points; then step the phase. */
+static void fight_ready_deb0(fr_ctx *x)
+{
+    uint32_t p = 0u;
+    uint32_t camera = 0u;
+
+    fr_stob(x, UINT32_C(0x00500048), 3u);
+    FR_G(x, 0) = UINT32_C(0x54);
+    FR_G(x, 1) = 1u;
+    fr_n(x, 4u);
+    fr_call(x, UINT32_C(0x00043a40), voice_queue_43a40);
+    p = fr_ld(x, UINT32_C(0x00500834));
+    fr_st(x, p, fr_ld(x, p) & ~(UINT32_C(1) << 29u));
+    fr_st(x, UINT32_C(0x00500024), 42u);
+    camera = fr_ld(x, UINT32_C(0x00500814));
+    fr_stob(x, camera + 0x40u, 1u);
+    FR_G(x, 7) = fr_ld(x, UINT32_C(0x00500804));
+    fr_n(x, 12u);
+    if (fr_bit(x, 7u, fr_ld(x, FR_G(x, 7)))) {
+        FR_G(x, 5) = camera + 0x1bcu;
+        fr_n(x, 1u);
+        fr_call(x, UINT32_C(0x0001f24c), camera_point_reset_1f24c);
+        FR_G(x, 7) = fr_ld(x, UINT32_C(0x00500808));
+        FR_G(x, 5) = camera + 0x1e4u;
+        fr_n(x, 2u);
+        fr_call(x, UINT32_C(0x0001f24c), camera_point_reset_1f24c);
+    }
+    fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+    fr_n(x, 4u);
+    counter_step_f0d8(x);
+}
+
+/* Set bit 31 of the task word at [slot] and point its +0x0c entry at
+ * routine: the mov/ld/ld/setbit/st/lda/st run the phase routines repeat. */
+static void task_start(fr_ctx *x, uint32_t slot, uint32_t routine)
+{
+    const uint32_t task = fr_ld(x, slot);
+
+    fr_st(x, task, fr_ld(x, task) | (UINT32_C(1) << 31u));
+    fr_st(x, task + 0x0cu, routine);
+    fr_n(x, 7u);
+}
+
+/* 0xdf60 (phase 8): the fight starts. Clear the 0x500834 task's bit 25,
+ * the 0x500860 task's +0x80 bits 0 and 1 and the 0x500068 bit 17; start
+ * the 0x50081c task at 0x1b9ac and, unless 0x500068 bit 4 is set or a
+ * fighter's +0x1b1 is 9, start the 0x500854 task at 0x39c40 and save both
+ * fighters' bytes into the 0x531000 slot picked by 0x5000ae. Then start
+ * the 0x50085c/0x500844/0x500848 tasks, set the 0x500028 timer, queue
+ * voice 0x58, set the 0x500048 state to 4, set the 0x50081c task's bits 0
+ * and 1, queue the first round's stage sound and step the phase. The
+ * restore branch at 0xe0b8 (0x508000 bit 9 clear with all of the 0x70700
+ * input bits held) is not translated; fr_round_dispatch_supported keeps
+ * it on the interpreter. */
+static void fight_start_df60(fr_ctx *x)
+{
+    uint32_t p = 0u;
+    uint32_t value = 0u;
+    uint32_t flags = 0u;
+
+    p = fr_ld(x, UINT32_C(0x00500834));
+    fr_st(x, p, fr_ld(x, p) & ~(UINT32_C(1) << 25u));
+    p = fr_ld(x, UINT32_C(0x00500860));
+    fr_st(x, p + 0x80u, fr_ld(x, p + 0x80u) & ~UINT32_C(3));
+    fr_st(x, RD_FLAGS, fr_ld(x, RD_FLAGS) & ~(UINT32_C(1) << 17u));
+    fr_n(x, 12u + 3u);
+    if (!fr_bit(x, 9u, fr_ld(x, UINT32_C(0x00508000)))) {
+        const uint32_t mask = UINT32_C(0x00070700);
+        const uint32_t held = fr_ld(x, UINT32_C(0x00500700)) & mask;
+
+        fr_n(x, 4u);
+        fr_cmpo(x, mask, held);
+        if (held == mask) {
+            fr_unsupported(x);
+            return;
+        }
+    }
+    task_start(x, UINT32_C(0x0050081c), UINT32_C(0x0001b9ac));
+    fr_n(x, 2u);
+    if (!fr_bit(x, 4u, fr_ld(x, RD_FLAGS))) {
+        uint32_t a = fr_ldob(x, fr_ld(x, UINT32_C(0x00500804)) + 0x1b1u);
+        uint32_t b = 9u;
+
+        fr_n(x, 3u);
+        fr_cmpo(x, 9u, a);
+        if (a != 9u) {
+            b = fr_ldob(x, fr_ld(x, UINT32_C(0x00500808)) + 0x1b1u);
+            fr_n(x, 3u);
+            fr_cmpo(x, 9u, b);
+        }
+        if (a == 9u || b == 9u) {
+            fr_n(x, 1u);
+        } else {
+            uint32_t slot = 0u;
+            uint32_t f = 0u;
+
+            task_start(x, UINT32_C(0x00500854), UINT32_C(0x00039c40));
+            slot = UINT32_C(0x00531000) +
+                   fr_ldob(x, UINT32_C(0x005000ae)) * UINT32_C(4096);
+            fr_st(x, UINT32_C(0x00500168), slot);
+            slot = fr_ld(x, UINT32_C(0x00500168));
+            fr_st(x, slot, fr_ld(x, slot + 8u));
+            f = fr_ld(x, UINT32_C(0x00500804));
+            fr_stob(x, slot + 0x0cu, fr_ldob(x, f + 0x1b0u));
+            fr_stob(x, slot + 0xfffu, fr_ldob(x, f + 0x69cu));
+            f = fr_ld(x, UINT32_C(0x00500808));
+            fr_stob(x, slot + 0x10u, fr_ldob(x, f + 0x1b0u));
+            fr_stob(x, slot + 0xffeu, fr_ldob(x, f + 0x69cu));
+            fr_st(x, slot + 4u, fr_ld(x, UINT32_C(0x0050a00c)));
+            fr_n(x, 30u - 7u);
+        }
+    }
+    /* 0xe32c */
+    task_start(x, UINT32_C(0x0050085c), UINT32_C(0x0003a728));
+    task_start(x, UINT32_C(0x00500844), UINT32_C(0x0003d06c));
+    task_start(x, UINT32_C(0x00500848), UINT32_C(0x0003d0e4));
+    value = fr_ldob(x, UINT32_C(0x00500090)) << 6u;
+    fr_n(x, 4u);
+    if (fr_bit(x, 4u, fr_ld(x, RD_FLAGS))) {
+        value >>= 1u;
+        fr_n(x, 1u);
+    }
+    fr_n(x, 2u);
+    if (fr_bit(x, 20u, fr_ld(x, RD_FLAGS))) {
+        value <<= 1u;
+        fr_n(x, 1u);
+    }
+    fr_stos(x, UINT32_C(0x00500028), value);
+    FR_G(x, 0) = UINT32_C(0x58);
+    fr_n(x, 2u);
+    fr_call(x, UINT32_C(0x00043a40), voice_queue_43a40);
+    fr_stob(x, UINT32_C(0x00500048), 4u);
+    p = fr_ld(x, UINT32_C(0x0050081c));
+    fr_st(x, p, fr_ld(x, p) | 1u);
+    fr_st(x, p, fr_ld(x, p) | 2u);
+    value = fr_ldob(x, UINT32_C(0x00500055));
+    fr_n(x, 11u);
+    fr_cmpo(x, 1u, value);
+    if (value == 1u) {
+        fr_n(x, 2u);
+        if (fr_bit(x, 11u, fr_ld(x, UINT32_C(0x00508000)))) {
+            int call = 1;
+
+            FR_G(x, 0) = fr_ld(x, UINT32_C(0x0201e900) +
+                                  4u * (fr_ldob(x, UINT32_C(0x00500064)) &
+                                        15u));
+            flags = fr_ld(x, UINT32_C(0x00500700));
+            fr_n(x, 5u);
+            if (!fr_bit(x, 4u, flags)) {
+                fr_n(x, 1u);
+                if (fr_bit(x, 5u, flags)) {
+                    FR_G(x, 0) = UINT32_C(0x00ad1016);
+                    fr_n(x, 2u);
+                }
+            } else {
+                fr_n(x, 1u);
+                if (!fr_bit(x, 5u, flags)) {
+                    FR_G(x, 0) = UINT32_C(0x00ad1017);
+                    fr_n(x, 1u);
+                } else {
+                    fr_n(x, 1u);
+                    call = 0;
+                }
+            }
+            if (call) {
+                fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+            }
+        }
+    }
+    fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+    fr_n(x, 4u);
+    counter_step_f0d8(x);
+}
+
 /* 0x313d8: with all of the 0x171730 input bits held, flag the 0x50084c
  * task (0x40 bit 1). */
 static void input_hold_313d8(fr_ctx *x)
@@ -483,7 +908,7 @@ static int head_reaches_1344(fr_ctx *x)
            (flags & (UINT32_C(1) << 17u)) == 0u;
 }
 
-/* 0xd380 (selector 9) with phase 2. */
+/* 0xd380 (selector 9) with phases 2 to 8. */
 static void selector9_d380(fr_ctx *x)
 {
     uint32_t previous = 0u;
@@ -556,9 +981,25 @@ check_service:
 dispatch:
     phase = fr_ldob(x, RD_PHASE);
     fr_stob(x, UINT32_C(0x00500031), phase);
-    fr_st(x, UINT32_C(0x00500034), phase << 1u);
+    fr_st(x, UINT32_C(0x00500034), UINT32_C(1) << (phase & 31u));
     fr_n(x, 6u);
-    fr_call(x, RD_ROUND_SETUP, round_setup_d94c);
+    if (phase == 2u) {
+        fr_call(x, RD_ROUND_SETUP, round_setup_d94c);
+    } else if (phase == 3u) {
+        fr_call(x, RD_PHASE_STEP, phase_step_db80);
+    } else if (phase == 4u) {
+        fr_call(x, RD_ROUND_START, round_start_db98);
+    } else if (phase == 5u) {
+        fr_call(x, RD_WAIT_RELOAD, wait_reload_de64);
+    } else if (phase == 6u) {
+        fr_call(x, RD_FIGHT_READY, fight_ready_deb0);
+    } else if (phase == 7u) {
+        fr_call(x, RD_WAIT, wait_df38);
+    } else if (phase == 8u) {
+        fr_call(x, RD_FIGHT_START, fight_start_df60);
+    } else {
+        fr_unsupported(x);
+    }
 }
 
 static int halves_list_ok(fr_ctx *x, uint32_t list)
@@ -604,16 +1045,47 @@ int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
     fr_ctx x;
     uint32_t record = 0u;
     uint32_t rows = 0u;
+    uint32_t phase = 0u;
 
     x.m = m;
     x.cpu = &scratch;
     x.status = VF2_OK;
-    if (fr_ldob(&x, RD_PHASE) != 2u ||
-        fr_ld(&x, UINT32_C(0x0000cfbc) + 8u) != RD_ROUND_SETUP) {
+    phase = fr_ldob(&x, RD_PHASE);
+    if (phase == 3u) {
+        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 12u) != RD_PHASE_STEP) {
+            return 0;
+        }
+    } else if (phase >= 5u && phase <= 7u) {
+        static const uint32_t routines[3] = {
+            RD_WAIT_RELOAD, RD_FIGHT_READY, RD_WAIT
+        };
+
+        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 4u * phase) !=
+            routines[phase - 5u]) {
+            return 0;
+        }
+    } else if (phase == 8u) {
+        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 32u) != RD_FIGHT_START ||
+            (!(fr_ld(&x, UINT32_C(0x00508000)) & (UINT32_C(1) << 9u)) &&
+             (fr_ld(&x, UINT32_C(0x00500700)) & UINT32_C(0x00070700)) ==
+                 UINT32_C(0x00070700))) {
+            return 0;
+        }
+    } else if (phase == 4u) {
+        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 16u) != RD_ROUND_START ||
+            fr_ldob(&x, UINT32_C(0x00500055)) != 1u ||
+            fr_ldob(&x, fr_ld(&x, UINT32_C(0x00500814)) + 0x40u) != 16u) {
+            return 0;
+        }
+    } else if (phase != 2u ||
+               fr_ld(&x, UINT32_C(0x0000cfbc) + 8u) != RD_ROUND_SETUP) {
         return 0;
     }
     if (head_reaches_1344(&x) && !service_short_path(&x, 0)) {
         return 0;
+    }
+    if (phase != 2u) {
+        return x.status == VF2_OK;
     }
     record = fr_ldob(&x, RD_STAGE) << 5u;
     if (fr_ld(&x, RD_STAGE_TABLE + record) != RD_STAGE_HOOK_NONE ||

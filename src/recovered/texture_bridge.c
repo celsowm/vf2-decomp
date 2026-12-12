@@ -149,6 +149,10 @@ vf2_status vf2_hybrid_post_frame_bridge_execute(
     case VF2_TEXTURE_WORD_DECODE_ENTRY:
         status = execute_texture_word_decode(machine, cpu, &local_report);
         break;
+    case VF2_TEXTURE_WORD_CONTINUE_ENTRY:
+        status = execute_texture_word_continue(machine, cpu, &local_report);
+        break;
+
     case VF2_TEXTURE_SYMBOL_TABLE_ENTRY:
         status = execute_texture_symbol_table_build(
             machine, cpu, &local_report
@@ -178,9 +182,16 @@ vf2_status vf2_hybrid_post_frame_bridge_execute(
     case VF2_ORCHESTRATOR_CHILD_GATE_A_ENTRY:
     case VF2_ORCHESTRATOR_CHILD_GATE_B_ENTRY:
     case VF2_ORCHESTRATOR_LOOP_GATE_ENTRY:
-        status = execute_texture_orchestrator_gate(
+        /* A child that yielded leaves 0x550080 set; the gates handle the
+         * zero case. */
+        status = execute_texture_child_yield_return(
             machine, cpu, &local_report
         );
+        if (status == VF2_ERROR_UNSUPPORTED) {
+            status = execute_texture_orchestrator_gate(
+                machine, cpu, &local_report
+            );
+        }
         break;
     case VF2_TEXTURE_HEADER_DECODE_ENTRY:
         status = execute_texture_header_decode(
