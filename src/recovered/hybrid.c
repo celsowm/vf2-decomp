@@ -26906,7 +26906,7 @@ static vf2_status coli_225cc_body(
  * The resolver declines any other live profile before writing. */
 static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t defender)
 {
-    uint8_t stage = 0u, phase = 0u, scan = 0u, hp_scale = 0u;
+    uint8_t stage = 0u, phase = 0u, scan = 0u, hp_scale = 0u, response = 0u;
     uint16_t move = 0u, hp = 0u;
     uint32_t state = 0u;
 
@@ -26915,15 +26915,25 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
         !((attacker == 0x00510980u && defender == 0x00512980u) ||
           (attacker == 0x00512980u && defender == 0x00510980u)) ||
         hybrid_read_u16(m, attacker + 0x1a8u, &move) != VF2_OK ||
-        hybrid_read_u8(m, attacker + 0x821u, &scan) != VF2_OK || scan != 0u ||
+        hybrid_read_u8(m, attacker + 0x821u, &scan) != VF2_OK ||
         hybrid_read_u8(m, attacker + 0x822u, &hp_scale) != VF2_OK ||
         vf2_model2a_read_u32(m, defender + 0x1a4u, &state) != VF2_OK ||
-        hybrid_read_u16(m, defender + 0x1acu, &hp) != VF2_OK || hp <= 45u || hp > 176u)
+        hybrid_read_u8(m, defender + 0x19fu, &response) != VF2_OK ||
+        hybrid_read_u16(m, defender + 0x1acu, &hp) != VF2_OK)
         return false;
+    if (scan == 0u && response != 22u && (state & 8u)) return true;
+    if (hp <= 45u || hp > 176u) return false;
+    if (scan == 1u)
+        return attacker == 0x00512980u && move == 0x01ffu && state == 0x5u && hp_scale == 19u;
+    if (scan == 2u)
+        return attacker == 0x00512980u && move == 0x003bu && state == 0x200u && hp_scale == 10u;
+    if (scan != 0u) return false;
+    if (attacker == 0x00510980u && move == 0x0012u && state == 0x103u)
+        return hp_scale == 12u;
     if (attacker == 0x00512980u && move == 0x01f9u && state == 0x5u)
         return hp_scale == 10u;
     return hp_scale == 30u &&
-           ((attacker == 0x00510980u && move == 0x02e2u && state == 0x103u) ||
+           ((attacker == 0x00510980u && move == 0x02e2u && (state == 0x103u || state == 0x121u)) ||
             (attacker == 0x00512980u && move == 0x0201u && state == 0x5u));
 }
 
@@ -27144,7 +27154,7 @@ static vf2_status coli_225cc_body(
                  flags_g8 == UINT32_C(0x00002010) ||
                  flags_g8 == UINT32_C(0x0000a000)));
 
-            if (!scan4_long &&
+            if (!scan4_long && !coli_stage_two_contact(machine, g7, g8) &&
                 (scan_byte != UINT8_C(1) ||
                  (flags_g8 & (UINT32_C(1) << 13u)) != 0u ||
                  (flags_g8 &
@@ -27205,6 +27215,8 @@ static vf2_status coli_225cc_body(
                 machine, g7 + UINT32_C(0x1234), counter) != VF2_OK) {
             return VF2_ERROR_UNSUPPORTED;
         }
+        if (cc_out != NULL && coli_stage_two_contact(machine, g7, g8))
+            *cc_out = VF2_I960_COMPARE_EQUAL; /* bbs 3 on the defender state */
         *body_out = UINT64_C(12);
         return VF2_OK;
     }
@@ -29093,7 +29105,7 @@ static vf2_status coli_225cc_long_body(
             return VF2_ERROR_UNSUPPORTED;
         }
         body += UINT64_C(4); /* cmpibne + bbs3 + bbs15 + bbc16 */
-    } else if (scan821 == UINT8_C(1) &&
+    } else if ((scan821 == UINT8_C(1) || (scan821 == UINT8_C(2) && measured_stage_two)) &&
                (flags_g8 & ((UINT32_C(1) << 15u) |
                             (UINT32_C(1) << 16u))) == 0u) {
         /* v0340: scan!=0 skips the bbs-3 early exit via cmpibne taken;

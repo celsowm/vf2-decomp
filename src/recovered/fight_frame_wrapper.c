@@ -88,6 +88,26 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
             return cpu->ip == 0x28918u ? 0x28274u : 0x27d04u;
         return 0u;
     }
+    if (cpu->local_frame_depth >= 3u && cpu->local_frames[2].registers[2] == 0x143fcu) {
+        const uint32_t ip = cpu->ip;
+        if (cpu->local_frame_depth == 3u && (ip == 0x1b5b8u || ip == 0x1b5c4u))
+            return 0x143fcu;
+        if (cpu->local_frame_depth >= 4u) {
+            const uint32_t cue_resume = cpu->local_frames[3].registers[2];
+            if (cue_resume == 0x1b5b8u || cue_resume == 0x1b5c4u) {
+                if (cpu->local_frame_depth == 4u &&
+                    (ip == 0x19ef8u || ip == 0x1a048u || ip == 0x1a0c8u || ip == 0x1a0ccu))
+                    return cue_resume;
+                if (cpu->local_frame_depth == 5u) {
+                    const uint32_t child = cpu->local_frames[4].registers[2];
+                    if ((child == 0x1a048u && ip == 0x1a1e4u) ||
+                        (child == 0x1a0c8u && ip == 0x26ef0u) ||
+                        (child == 0x1a0ccu && ip == 0x27130u))
+                        return child;
+                }
+            }
+        }
+    }
     if (cpu->ip == 0x27d04u && cpu->local_frame_depth == 4u &&
         cpu->local_frames[3].registers[2] == 0x1abf8u &&
         cpu->local_frames[2].registers[2] == 0x14400u)
@@ -403,8 +423,8 @@ static int wrapper_leaf_shape(fr_ctx *x)
     }
     case 0x14790u:
         return 1;
-    case 0x1b568u:
-        return fr_ldob(x, player + 0x60cu) == 0u;
+    case 0x1b568u: case 0x1b5b8u: case 0x1b5c4u:
+        return 1;
     case 0x1b5c8u:
         return 1;
     case 0x1499cu:
@@ -634,11 +654,47 @@ vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
         fr_st(&x, player + 0x19cu, cpu->registers[11]);
         fr_n(&x, 1u);
         break;
-    case 0x1b568u:
-        FR_G(&x, 0) = 0u;
-        fr_cmpo(&x, 0u, 0u);
-        fr_n(&x, 2u);
+    case 0x1b5b8u: case 0x1b5c4u:
         break;
+    case 0x1b568u: {
+        uint32_t *const r = cpu->registers;
+        const uint32_t cue = fr_ldob(&x, player + 0x60cu);
+        FR_G(&x, 0) = cue;
+        fr_cmpo(&x, 0u, cue);
+        fr_n(&x, 2u);
+        if (cue == 0u) break;
+        fr_cmpo(&x, 31u, cue);
+        fr_n(&x, 1u);
+        if (cue == 31u) {
+            FR_G(&x, 0) = fr_ldos(&x, player + 0x852u);
+            fr_n(&x, 2u);
+            return x.status == VF2_OK ?
+                vf2_i960_cpu_enter_procedure(cpu, 0x19ef8u, 0x1b5c4u) : x.status;
+        }
+        cpu->ip = 0x1b578u;
+        fr_call(&x, 0x1b534u, contact_effect_record);
+        const uint32_t record = FR_G(&x, 0);
+        fr_cmpo(&x, 0u, record);
+        fr_n(&x, 1u);
+        if (record == 0u) {
+            r[15] = 0u;
+            fr_stob(&x, player + 0x60cu, r[15]);
+            fr_n(&x, 2u);
+            break;
+        }
+        r[15] = fr_ldob(&x, record + 3u) << 8u;
+        r[3] = fr_ldob(&x, record + 2u) + r[15];
+        r[13] = fr_ldos(&x, player + 0x1aau);
+        fr_cmpo(&x, r[13], r[3]);
+        fr_n(&x, 6u);
+        if (r[13] < r[3]) break;
+        r[15] = fr_ldob(&x, record + 5u) << 8u;
+        r[3] = fr_ldob(&x, record + 4u) + r[15];
+        FR_G(&x, 0) = r[3];
+        fr_n(&x, 6u);
+        return x.status == VF2_OK ?
+            vf2_i960_cpu_enter_procedure(cpu, 0x19ef8u, 0x1b5b8u) : x.status;
+    }
     case 0x1b5c8u: {
         const uint32_t flags = fr_ld(&x, player);
 

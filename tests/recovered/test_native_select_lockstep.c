@@ -858,6 +858,7 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
                        route == 2u ? "advance-kick" : "synchronized opening kick";
     unsigned saw_hit_reaction = 0u;
     unsigned saw_ground_recovery = 0u;
+    unsigned saw_simultaneous_contact = 0u;
     unsigned frame = 0u;
     unsigned results = 0u;
     uint8_t phase = 0u, last_phase = 0u, stage = 0u;
@@ -895,17 +896,20 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
             CHECK(vf2_model2a_read(&native_machine, 0x500054u, &stage, 1u) == VF2_OK);
             CHECK(vf2_model2a_read(&native_machine, 0x500030u, &phase, 1u) == VF2_OK);
             if (phase == 17u && last_phase != phase) ++results;
-            if (stage != 2u || failures != 0 || (synchronized && frame >= 281u)) break;
+            if (stage != 2u || failures != 0 || (synchronized && frame >= 675u)) break;
             last_phase = phase;
             CHECK(vf2_model2a_set_input(&native_machine, buttons) == VF2_OK);
         }
         saw_hit_reaction |= native_cpu->ip == 0x15730u;
         saw_ground_recovery |= native_cpu->ip == 0x15d9cu;
+        saw_simultaneous_contact |= native_cpu->ip == 0x2223cu &&
+            native_cpu->registers[16] != 0u && native_cpu->registers[6] != 0u;
         status = vf2_native_runtime_step(&native_machine, native_cpu, &state, NULL);
         if (status != VF2_OK || fighter_device.error != VF2_OK) break;
     }
     const int completed = synchronized ?
-        frame == 281u && stage == 2u && phase == 9u && saw_hit_reaction && saw_ground_recovery :
+        frame == 675u && stage == 2u && phase == 9u &&
+        saw_hit_reaction && saw_ground_recovery && saw_simultaneous_contact :
         stage == 3u && results >= 2u;
     if (!completed || status != VF2_OK || fighter_device.error != VF2_OK) {
         fprintf(stderr, "strict Stage 2: route=%s frame=%u ip=%x phase=%u status=%d tgp=%d\n",
@@ -917,7 +921,7 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
     CHECK(native_cpu->interpreted_instructions == interpreted_before);
     if (failures == 0) {
         printf("strict Stage 2: %s %s after %u frames, zero interpreter instructions\n",
-               name, synchronized ? "covers knockdown and stand-up" : "reaches Stage 3",
+               name, synchronized ? "covers knockdown, stand-up and simultaneous contact" : "reaches Stage 3",
                synchronized ? frame - 1u : frame);
     }
 
