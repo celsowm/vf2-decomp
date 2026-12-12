@@ -7587,6 +7587,29 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
             local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
         }
+    } else if (state->split_stage_two_wrapper &&
+               (cpu->ip == 0x2eaa0u || cpu->ip == 0x2eab0u) &&
+               cpu->local_frame_depth == 2u &&
+               cpu->local_frames[1].registers[2] == 0x10dccu &&
+               cpu->registers[29] == 0x515d00u) {
+        /* Register the dormant display companion once, then yield its
+         * slot. This is the original task's RET, not a replacement. */
+        const uint64_t before = cpu->executed_instructions;
+        if (cpu->ip == 0x2eaa0u) {
+            cpu->registers[15] = 0x2eab0u;
+            status = vf2_model2a_write_u32(machine, 0x515d0cu, cpu->registers[15]);
+            if (status == VF2_OK) cpu->executed_instructions += 2u;
+        }
+        if (status == VF2_OK) {
+            ++cpu->executed_instructions;
+            status = vf2_i960_cpu_return_procedure(cpu, machine);
+        }
+        if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count = cpu->executed_instructions - before;
+            local_report.recovered_procedure_returns = 1u;
+        }
     } else if (state->split_stage_two_wrapper && fr_replay_frame_address(cpu->ip)) {
         const uint64_t before = cpu->executed_instructions;
         const uint64_t calls = cpu->procedure_calls;
