@@ -691,6 +691,109 @@ static void fighter_replace(fr_ctx *x, uint32_t slot, uint32_t side,
     }
 }
 
+/* Save ROUND_MASK_INT's caller registers on its i960 stack before the
+ * two immediate fighter calls. Scalar stores are one word; stq saves
+ * four words, but retires a single instruction. */
+static void round_mask_save(fr_ctx *x, uint32_t first, uint32_t count)
+{
+    const uint32_t sp = x->cpu->registers[1];
+    uint32_t i = 0u;
+
+    x->cpu->registers[1] = sp + count * 4u;
+    for (i = 0u; i < count; ++i) {
+        fr_st(x, sp + i * 4u, x->cpu->registers[first + i]);
+    }
+    fr_n(x, 2u);
+}
+
+vf2_status fr_stage_two_setup_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    const uint32_t left = UINT32_C(0x00510980);
+    const uint32_t right = UINT32_C(0x00512980);
+    const uint32_t display = UINT32_C(0x00515b00);
+    const uint32_t left_hair = UINT32_C(0x00515f00);
+    const uint32_t right_hair = UINT32_C(0x00516180);
+    /* One local word, six register quads and three global words. */
+    const uint32_t stack_bytes = 112u;
+    fr_ctx x = {m, cpu, VF2_OK};
+    uint32_t flags = 0u;
+    uint32_t own_fighter = 0u;
+    uint32_t opponent = 0u;
+    uint32_t reg = 0u;
+
+    if (m == NULL || cpu == NULL) {
+        return VF2_ERROR_INVALID_ARGUMENT;
+    }
+    if (cpu->ip != UINT32_C(0x0000d4ac) || cpu->local_frame_depth == 0u ||
+        cpu->local_frame_depth >= VF2_I960_MAX_LOCAL_FRAMES ||
+        m->work_ram == NULL || m->work_ram_size != VF2_WORK_RAM_SIZE ||
+        cpu->registers[1] < UINT32_C(0x00516480) ||
+        cpu->registers[1] > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE -
+                              stack_bytes - 128u ||
+        (cpu->registers[1] & 3u) != 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    flags = fr_ld(&x, RD_FLAGS);
+    if ((flags & ((UINT32_C(1) << 23u) | (UINT32_C(1) << 21u))) != 0u ||
+        fr_ldob(&x, UINT32_C(0x0050002b)) != 9u ||
+        fr_ldob(&x, RD_PHASE) != 0u ||
+        fr_ldob(&x, UINT32_C(0x00500054)) != 2u ||
+        fr_ldob(&x, UINT32_C(0x0050004c)) != 0u ||
+        fr_ld(&x, UINT32_C(0x00500804)) != left ||
+        fr_ld(&x, UINT32_C(0x00500808)) != right ||
+        fr_ld(&x, UINT32_C(0x00500834)) != display ||
+        fr_ld(&x, UINT32_C(0x00500868)) != left_hair ||
+        fr_ld(&x, UINT32_C(0x0050086c)) != right_hair) {
+        return x.status == VF2_OK ? VF2_ERROR_UNSUPPORTED : x.status;
+    }
+    opponent = fr_ldob(&x, UINT32_C(0x0001250b));
+    own_fighter = fr_ldob(&x, left + 0x1b0u);
+    if (x.status != VF2_OK) {
+        return x.status;
+    }
+
+    /* Same-character handling is outside the measured route. */
+    if (own_fighter == opponent) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+
+    /* Activate the stage-entry display and select the CPU's fighter. */
+    fr_st(&x, RD_FLAGS, flags | (UINT32_C(1) << 16u));
+    fr_st(&x, RD_FLAGS, flags | (UINT32_C(1) << 16u) | (UINT32_C(1) << 14u));
+    fr_stob(&x, UINT32_C(0x00500048), 21u);
+    fr_st(&x, display, fr_ld(&x, display) | (UINT32_C(1) << 30u));
+    fr_stob(&x, right + 0x1b0u, opponent);
+    fr_n(&x, 27u);
+
+    fighter_replace(&x, UINT32_C(0x00500804), 0u, UINT32_C(0xbf800000),
+                    UINT32_C(3) << 14u, UINT32_C(0x00500868));
+    fighter_replace(&x, UINT32_C(0x00500808), 1u, UINT32_C(0x3f800000),
+                    UINT32_C(1) << 14u, UINT32_C(0x0050086c));
+    cpu->registers[3] = right_hair;
+    cpu->registers[4] = 1u;
+    cpu->registers[5] = UINT32_C(0x000640f4);
+    cpu->registers[13] = own_fighter;
+    cpu->registers[14] = opponent;
+    cpu->registers[15] = 0u;
+
+    round_mask_save(&x, 3u, 1u);
+    for (reg = 4u; reg <= 24u; reg += 4u) {
+        round_mask_save(&x, reg, 4u);
+    }
+    for (reg = 28u; reg <= 30u; ++reg) {
+        round_mask_save(&x, reg, 1u);
+    }
+    FR_G(&x, 13) = left;
+    cpu->registers[3] = UINT32_C(0x00013f08);
+    if (x.status != VF2_OK) {
+        return x.status;
+    }
+
+    fr_n(&x, 3u);
+    return vf2_i960_cpu_enter_procedure(cpu, UINT32_C(0x00013f08),
+                                        UINT32_C(0x0000d764));
+}
+
 /* 0xdb98 (phase 4): after the first round (round counter 0x500055 not 1)
  * put both fighters back; then start the fight: release the 0x500860
  * task, clear the stage scroll state, start the camera's round-start

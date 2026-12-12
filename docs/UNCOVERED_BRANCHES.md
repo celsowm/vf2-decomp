@@ -79,7 +79,7 @@ losing route (`0xf544`) still refuses without changing CPU or RAM;
 versus and stage 11 or later are also gated. This proves the advance
 to the stage-2 setup boundary, not stage-2 loading or gameplay.
 
-### What the original runs next (oracle only)
+### Stage-2 setup: native prefix only
 
 On the same unmodified match route, the original reaches the selector-9
 phase-0 handler `ROUND_MASK_INT` (`0xd4ac`) after **286 instructions**
@@ -88,10 +88,20 @@ from the `0x9ff8` cluster entry. The handler calls fighter initialization
 **121,264 instructions** the dispatcher returns to `0xa010`, with stage 2
 in phase 1. The native path still refuses phase 0 at `0xa6c0`.
 
-The oracle-only tail of `vf2_native_select_lockstep_differential` pins
-those boundaries directly from the same fighter-select fixture. It is not
-a native differential pass for phase 0, and it does not require a saved
-stage-2 snapshot.
+From the already-entered `ROUND_MASK_INT` frame, the native runtime
+now matches **116 instructions** through the first call to `0x13f08`,
+including the opponent ID, both fighter and hair task descriptors,
+the saved register stack area, and the new local frame. No interpreter
+step is used in this block. The test verifies that the unported
+bit-21 route and the not-yet-ported synchronous fighter bootstrap
+refuse without changing state. The bootstrap returns to its caller,
+not to the scheduler, so the scheduler task port is not reused as-is.
+
+The select fixture reaches the handler entry with reference execution
+on both sides; only the 116-instruction prefix is compared natively
+inside this phase. The remainder, from the first fighter bootstrap
+until the dispatcher returns, still runs only on the reference side.
+The natural native route still stops before entering phase 0.
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 
