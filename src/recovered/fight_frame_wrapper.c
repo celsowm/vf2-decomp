@@ -20,7 +20,7 @@ static int active_fighter_context(vf2_model2a *machine, const vf2_i960_cpu *cpu)
         return 0;
     return vf2_model2a_read(machine, 0x00500054u, &stage, 1u) == VF2_OK &&
            vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK &&
-           stage == 2u && ((phase >= 9u && phase <= 14u) || phase == 17u || (phase >= 4u && phase <= 7u)) &&
+           stage == 2u && ((phase >= 4u && phase <= 14u) || phase == 17u) &&
            vf2_model2a_read_u32(machine, 0x00500804u, &player[0]) == VF2_OK &&
            vf2_model2a_read_u32(machine, 0x00500808u, &player[1]) == VF2_OK &&
            player[0] != 0u && player[1] != 0u && player[0] != player[1] &&
@@ -75,6 +75,9 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
     }
     if (cpu->ip == 0x27d04u && cpu->local_frame_depth == 4u &&
         cpu->local_frames[3].registers[2] == 0x1abf8u &&
+        cpu->local_frames[2].registers[2] == 0x14400u)
+        return 0x14400u;
+    if (cpu->ip == 0x1abf8u && cpu->local_frame_depth == 3u &&
         cpu->local_frames[2].registers[2] == 0x14400u)
         return 0x14400u;
     if (cpu->local_frame_depth != 3u)

@@ -341,6 +341,148 @@ done:
     return result;
 }
 
+static int run_transition(const uint8_t *rom, size_t rom_size, const uint8_t *tables,
+                          size_t tables_size, unsigned frame, unsigned blend,
+                          int clock_override)
+{
+    enum { table = 0x520000 };
+    vf2_model2a m[2] = {0};
+    vf2_i960_cpu cpu[2];
+    vf2_tgp tgp[2];
+    vf2_tgp_fighter_device device[2];
+    vf2_native_runtime_state state;
+    vf2_native_differential_report report = {0};
+    vf2_status status = VF2_ERROR_INVALID_ARGUMENT;
+    int result = 0;
+
+    if (vf2_native_runtime_initialize(&state, 4u) != VF2_OK) return 0;
+    state.split_stage_two_wrapper = 1;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        if (!vf2_model2a_initialize(&m[i]) ||
+            vf2_model2a_attach_main_rom(&m[i], rom, rom_size) != VF2_OK ||
+            vf2_tgp_initialize(&tgp[i], tables, tables_size, NULL, 0u) != VF2_OK ||
+            vf2_tgp_fighter_attach(&device[i], &m[i], &tgp[i]) != VF2_OK)
+            goto done;
+        vf2_i960_cpu_reset(&cpu[i], 0u, 0u, 0x1000u);
+        cpu[i].registers[1] = 0x5ff400u;
+        cpu[i].registers[23] = FIGHTER_A;
+        cpu[i].registers[24] = FIGHTER_B;
+        cpu[i].registers[27] = 0x884000u;
+        cpu[i].registers[29] = FIGHTER_A;
+        if (vf2_i960_cpu_enter_procedure(&cpu[i], 0x10d54u, 0xa014u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x142f4u, RETURN) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x1ab74u, 0x14400u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x27ce0u, 0x1abf8u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x28274u, 0x27d04u) != VF2_OK)
+            goto done;
+        cpu[i].registers[6] = table;
+#define WORD(a,v) if (vf2_model2a_write_u32(&m[i], (a), (v)) != VF2_OK) goto done
+#define BYTE(a,v) if (write_byte(&m[i], (a), (v)) != VF2_OK) goto done
+        BYTE(0x500030u, 17u);
+        BYTE(0x500054u, 2u);
+        WORD(0x500804u, FIGHTER_A);
+        WORD(0x500808u, FIGHTER_B);
+        WORD(FIGHTER_A, clock_override ? 4u : 0u);
+        WORD(FIGHTER_A + 0xbd8u, table);
+        WORD(FIGHTER_A + 0x1a8u, (frame << 16) | 0x18au);
+        WORD(FIGHTER_A + 0x804u, clock_override ? 0x10u : 0u);
+        WORD(FIGHTER_A + 0xbe0u, 4u | 2u << 16);
+        BYTE(FIGHTER_A + 0xbddu, (uint8_t)blend);
+        BYTE(FIGHTER_A + 0xbdeu, 8u);
+        BYTE(FIGHTER_A + 0xbe5u, 1u); /* the blend-out delta table is ready */
+        BYTE(FIGHTER_B + 0x1b1u, 2u);
+        for (unsigned j = 0; j < 120u; ++j)
+            WORD(table + 4u * j, 0x3e800001u + j); /* distinct, finite angle and offset channels */
+#undef WORD
+#undef BYTE
+    }
+    status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
+                                               &state, 0x27d04u, 1u, &report);
+    result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
+             report.reference_instructions_executed == report.native_recovered_instructions &&
+             device[0].commands == device[1].commands;
+done:
+    if (!result)
+        fprintf(stderr, "transition blend=%u frame=%u clock=%d: status=%d, %s+%zx %llx/%llx\n",
+                blend, frame, clock_override, status, report.diff.component, report.diff.first_offset,
+                (unsigned long long)report.diff.expected_value,
+                (unsigned long long)report.diff.actual_value);
+    for (unsigned i = 0u; i < 2u; ++i) vf2_model2a_shutdown(&m[i]);
+    return result;
+}
+
+static int run_joint(const uint8_t *rom, size_t rom_size, const uint8_t *tables,
+                     size_t tables_size, unsigned joint, int use_saved_angles,
+                     int left, int geometry_skip)
+{
+    vf2_model2a m[2] = {0};
+    vf2_i960_cpu cpu[2];
+    vf2_tgp tgp[2];
+    vf2_tgp_fighter_device device[2];
+    vf2_native_runtime_state state;
+    vf2_native_differential_report report = {0};
+    vf2_status status = VF2_ERROR_INVALID_ARGUMENT;
+    int result = 0;
+    const uint32_t ret = joint == 1u ? 0x27d94u : joint == 2u ? 0x27dd0u : 0x27fa4u;
+
+    if (vf2_native_runtime_initialize(&state, 4u) != VF2_OK) return 0;
+    state.split_stage_two_wrapper = 1;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        if (!vf2_model2a_initialize(&m[i]) ||
+            vf2_model2a_attach_main_rom(&m[i], rom, rom_size) != VF2_OK ||
+            vf2_tgp_initialize(&tgp[i], tables, tables_size, NULL, 0u) != VF2_OK ||
+            vf2_tgp_fighter_attach(&device[i], &m[i], &tgp[i]) != VF2_OK)
+            goto done;
+        vf2_i960_cpu_reset(&cpu[i], 0u, 0u, 0x1000u);
+        cpu[i].registers[1] = 0x5ff400u;
+        cpu[i].registers[16] = FIGHTER_A + 0x146u;
+        cpu[i].registers[17] = joint;
+        cpu[i].registers[19] = FIGHTER_A + 0xc06u;
+        cpu[i].registers[20] = FIGHTER_A + 0xb00u;
+        cpu[i].registers[21] = FIGHTER_A + 0xba8u;
+        cpu[i].registers[22] = 0x296a0u;
+        cpu[i].registers[23] = FIGHTER_A;
+        cpu[i].registers[27] = 0x884000u;
+        cpu[i].registers[29] = FIGHTER_A;
+        if (vf2_i960_cpu_enter_procedure(&cpu[i], 0x10d54u, 0xa014u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x142f4u, RETURN) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x1ab74u, 0x14400u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x27ce0u, 0x1abf8u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x2901cu, ret) != VF2_OK)
+            goto done;
+#define WORD(a,v) if (vf2_model2a_write_u32(&m[i], (a), (v)) != VF2_OK) goto done
+#define BYTE(a,v) if (write_byte(&m[i], (a), (v)) != VF2_OK) goto done
+        BYTE(0x500030u, 17u);
+        BYTE(0x500054u, 2u);
+        WORD(0x500804u, FIGHTER_A);
+        WORD(0x500808u, FIGHTER_B);
+        WORD(FIGHTER_A, geometry_skip ? 0x200000u : left ? 64u : 0u);
+        WORD(FIGHTER_A + 0x1a4u, 0x20cu);
+        WORD(FIGHTER_A + 0xbe4u, 0x01200000u);
+        WORD(FIGHTER_A + 0xb00u, left ? 0xbf800000u : 0x3f800000u);
+        WORD(FIGHTER_A + 0xb04u, 0x3e800000u);
+        WORD(FIGHTER_A + 0xb08u, 0x3fc00000u);
+        WORD(FIGHTER_A + 0xb0cu, 0xbf800000u);
+        WORD(FIGHTER_A + 0xb14u, 0x40000000u);
+        BYTE(FIGHTER_A + 0xbdcu, (uint8_t)(use_saved_angles ? 1u << joint : 0u));
+#undef WORD
+#undef BYTE
+    }
+    status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
+                                               &state, ret, 1u, &report);
+    result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
+             report.reference_instructions_executed == report.native_recovered_instructions &&
+             device[0].commands == device[1].commands;
+done:
+    if (!result)
+        fprintf(stderr, "joint %u saved=%d mirror=%d skip=%d: status=%d, %s+%zx %llx/%llx\n",
+                joint, use_saved_angles, left, geometry_skip, status, report.diff.component,
+                report.diff.first_offset, (unsigned long long)report.diff.expected_value,
+                (unsigned long long)report.diff.actual_value);
+    for (unsigned i = 0u; i < 2u; ++i) vf2_model2a_shutdown(&m[i]);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     static const struct result_case cases[] = {
@@ -407,8 +549,20 @@ int main(int argc, char **argv)
         for (unsigned frame = 1u; frame <= 4u; ++frame)
             for (int mirrored = 0; mirrored <= 1; ++mirrored)
                 result &= run_curve(rom, rom_size, tables, tables_size, mode, frame, mirrored);
+    result &= run_transition(rom, rom_size, tables, tables_size, 1u, 0u, 0);
+    result &= run_transition(rom, rom_size, tables, tables_size, 2u, 0u, 0);
+    result &= run_transition(rom, rom_size, tables, tables_size, 3u, 1u, 1);
+    result &= run_transition(rom, rom_size, tables, tables_size, 4u, 2u, 0);
+    result &= run_transition(rom, rom_size, tables, tables_size, 7u, 2u, 0);
+    result &= run_transition(rom, rom_size, tables, tables_size, 11u, 3u, 0);
+    result &= run_joint(rom, rom_size, tables, tables_size, 1u, 0, 0, 0);
+    result &= run_joint(rom, rom_size, tables, tables_size, 1u, 0, 1, 0);
+    result &= run_joint(rom, rom_size, tables, tables_size, 2u, 0, 0, 0);
+    result &= run_joint(rom, rom_size, tables, tables_size, 2u, 0, 1, 0);
+    result &= run_joint(rom, rom_size, tables, tables_size, 2u, 0, 1, 1);
+    result &= run_joint(rom, rom_size, tables, tables_size, 5u, 1, 0, 0);
     if (result) printf("Stage 2 result pose and camera: %zu ROM differential cases passed\n",
-                       sizeof(cases) / sizeof(cases[0]) + sizeof(orbits) / sizeof(orbits[0]) + 16u);
+                       sizeof(cases) / sizeof(cases[0]) + sizeof(orbits) / sizeof(orbits[0]) + 28u);
     free(tables);
     free(rom);
     free(data);
