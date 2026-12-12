@@ -90,9 +90,9 @@ static unsigned make_records(uint32_t *words, unsigned which, int malformed)
         collider[0] = .6f; collider[1] = .8f; collider[3] = 1;
         break;
     case 15: {
-        const uint32_t qnan = UINT32_C(0x7ff0fedc), other = UINT32_C(0xfff0fedc);
+        const uint32_t qnan = UINT32_C(0x7ff0fedc);
         for (unsigned i = 0u; i < 3u; ++i) {
-            memcpy(outer + 9u + i, &other, sizeof(other));
+            memcpy(outer + 9u + i, &qnan, sizeof(qnan));
             memcpy(attachment + i, &qnan, sizeof(qnan));
             memcpy(strand + i, &qnan, sizeof(qnan));
         }
