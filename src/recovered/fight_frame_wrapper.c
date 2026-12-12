@@ -371,7 +371,7 @@ static int wrapper_leaf_shape(fr_ctx *x)
 
         if (fr_ld(x, player + 0x194u) == 0u) return 1;
         target = fr_ld(x, 0x1b808u + 8u * fr_ldob(x, player + 0x197u));
-        return target == 0x14798u || target == 0x147a4u || target == 0x147b8u ||
+        return target == 0x14798u || target == 0x147a4u || target == 0x147b8u || target == 0x14950u ||
                contact_action_selector(target);
     }
     case 0x14790u:
@@ -466,6 +466,28 @@ vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
             uint32_t current = 0u;
 
             fr_n(&x, 3u);
+            if (target == 0x14950u) {
+                const uint32_t response = fr_ldob(&x, player + 0x19fu);
+                fr_cmpo(&x, 13u, response);
+                fr_n(&x, 2u);
+                if (response == 13u) {
+                    fr_stos(&x, player + 0x5dcu, fr_ldos(&x, player + 0x194u) +
+                                                 fr_ldos(&x, player + 0x5dcu));
+                    const uint32_t variant = fr_ldob(&x, player + 0x196u);
+                    fr_cmpo(&x, 1u, variant);
+                    fr_n(&x, 6u);
+                    if (variant == 1u) {
+                        fr_n(&x, 1u);
+                        break;
+                    }
+                } else {
+                    fr_stob(&x, player + 0x1b2u, 0u);
+                    fr_n(&x, 2u);
+                }
+                fr_st(&x, player + 0x19cu, incoming);
+                fr_n(&x, 1u);
+                break;
+            }
             if (contact_action_selector(target)) {
                 uint32_t *r = cpu->registers;
                 uint32_t offset;

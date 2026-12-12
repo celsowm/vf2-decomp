@@ -161,15 +161,14 @@ vf2_status fr_record_input_task_run(vf2_model2a *machine, vf2_i960_cpu *cpu)
     return fr_run_entered(machine, cpu, record_input_task);
 }
 
-/* Two post-replay tasks watch the final animation counters. The optional
- * sound announcement is separate; only consume the quiet monitor path. */
+/* Two post-replay tasks watch the final animation counters and publish
+ * the one-shot announcement when the pose enables it. */
 vf2_status fr_replay_watch_pose(vf2_model2a *machine, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {machine, cpu, VF2_OK};
     uint32_t first, second, player, rival, running, flags, action;
     uint32_t counter, duration, pose, latched;
     int first_side;
-    int stopped;
 
     if (machine == NULL || cpu == NULL || cpu->local_frame_depth != 2u ||
         (cpu->ip != 0x3b130u && cpu->ip != 0x3b1dcu))
@@ -186,9 +185,7 @@ vf2_status fr_replay_watch_pose(vf2_model2a *machine, vf2_i960_cpu *cpu)
     duration = fr_ldos(&x, player + 0x800u);
     pose = fr_ld(&x, player + 0x1a4u);
     latched = fr_ldob(&x, first_side ? 0x50022eu : 0x50022fu);
-    stopped = first_side && (!(flags & 0x80000000u) || !action);
-    if (x.status != VF2_OK || !first || !second ||
-        (!(running & 0x20u) && !stopped && !latched && (pose & (1u << 23u))))
+    if (x.status != VF2_OK || !first || !second)
         return VF2_ERROR_UNSUPPORTED;
 
     FR_G(&x, 7) = player;
@@ -208,8 +205,21 @@ vf2_status fr_replay_watch_pose(vf2_model2a *machine, vf2_i960_cpu *cpu)
     fr_cmpo(&x, 0u, latched);
     fr_n(&x, 5u);
     if (!latched) {
-        (void)fr_bit(&x, 23u, pose);
         fr_n(&x, 1u);
+        if (fr_bit(&x, 23u, pose)) {
+            fr_stob(&x, first_side ? 0x50022eu : 0x50022fu, 1u);
+            fr_stos(&x, player + 0x802u, 0u);
+            FR_G(&x, 0) = 0xba7b00u;
+            fr_n(&x, 6u);
+            cpu->ip = first_side ? 0x3b1a8u : 0x3b244u;
+            fr_call(&x, 0x43888u, fr_sound_queue_command);
+            FR_G(&x, 0) = 0xbb7b00u;
+            fr_n(&x, 1u);
+            cpu->ip = first_side ? 0x3b1b4u : 0x3b250u;
+            fr_call(&x, 0x43888u, fr_sound_queue_command);
+            fr_stos(&x, player + 0x802u, fr_ldos(&x, 0x500228u));
+            fr_n(&x, 2u);
+        }
     }
     fr_stos(&x, first_side ? 0x50022au : 0x50022cu, counter);
     fr_cmpo(&x, counter, duration);

@@ -471,6 +471,42 @@ static void animation_event_audio(fr_ctx *x, uint32_t record, uint32_t tick, uin
     animation_sound_pair(x, command, 0x1af7cu, 0x1af80u);
 }
 
+static void animation_character_cue(fr_ctx *x, uint32_t player, uint32_t record,
+                                     uint32_t tick, uint32_t due)
+{
+    fr_n(x, 3u); /* frame comparison and record advance */
+    if (tick != due) return;
+    const uint32_t group = fr_ldob(x, record + 3u);
+    const uint32_t busy = fr_ldos(x, 0x504070u);
+    fr_n(x, 3u);
+    if (busy) return;
+    const uint32_t fighter = fr_ldob(x, player + 0x1b1u);
+    const uint32_t table = fr_ld(x, 0x0201e44cu + 4u * group);
+    const uint32_t cue = fr_ld(x, table + 4u * fighter);
+    fr_n(x, 4u);
+    if (!cue) return;
+    const uint32_t enabled = fr_ldob(x, 0x500f00u);
+    fr_n(x, 2u);
+    if (enabled != 1u) {
+        FR_G(x, 0) = 0xbd7b00u;
+        fr_n(x, 1u);
+        x->cpu->ip = 0x1b09cu;
+        fr_call(x, 0x43888u, fr_sound_queue_command);
+    }
+    fr_n(x, 1u);
+    animation_sound_pair(x, cue, 0x1b0a4u, 0x1b0a8u);
+    const uint32_t marks = fr_ld(x, 0x0201e498u + 4u * group);
+    fr_n(x, 2u);
+    if (marks) {
+        const uint32_t mark = fr_ldos(x, marks + 2u * fighter);
+        fr_n(x, 2u);
+        if (mark) {
+            fr_stos(x, player + 0x770u, mark);
+            fr_n(x, 1u);
+        }
+    }
+}
+
 /* Reload the per-character collision/animation descriptor. */
 static void animation_actor_descriptor(fr_ctx *x)
 {
@@ -508,10 +544,10 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (double_time) due <<= 1;
         event_test_steps += double_time ? 9u : 8u;
         if (tick < due) break;
-        if (events == 16u || (kind != 1u && kind != 4u && kind != 16u &&
+        if (events == 16u || (kind != 1u && kind != 4u && kind != 9u && kind != 16u &&
             (kind != 18u || fr_ldob(&x, cursor + 3u) > 1u)))
             return VF2_ERROR_UNSUPPORTED;
-        cursor += kind == 1u ? 3u : kind == 16u ? 4u : 7u;
+        cursor += kind == 1u ? 3u : (kind == 9u || kind == 16u) ? 4u : 7u;
         ++events;
         event_test_steps += 4u; /* dispatch and next event's test */
     }
@@ -526,7 +562,7 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
     for (unsigned i = 0u; i < events; ++i) {
         const uint32_t record = next_record;
         const uint32_t kind = fr_ldob(&x, record);
-        next_record += kind == 1u ? 3u : kind == 16u ? 4u : 7u;
+        next_record += kind == 1u ? 3u : (kind == 9u || kind == 16u) ? 4u : 7u;
         FR_G(&x, 4) = record;
         if (kind == 1u) {
             fr_st(&x, player + 0x1a4u, fr_ld(&x, player + 0x1a4u) ^ (1u << 21u));
@@ -543,10 +579,11 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
             fr_call(&x, 0x4b604u, animation_actor_descriptor);
             continue;
         }
-        if (kind == 4u) {
+        if (kind == 4u || kind == 9u) {
             uint32_t due = fr_ldob(&x, record + 1u) | (fr_ldob(&x, record + 2u) << 8);
             if (double_time) due <<= 1;
-            animation_event_audio(&x, record, tick, due);
+            if (kind == 4u) animation_event_audio(&x, record, tick, due);
+            else animation_character_cue(&x, player, record, tick, due);
             continue;
         }
         const uint32_t slot = player + 0x6c4u + 6u * fr_ldob(&x, record + 3u);
