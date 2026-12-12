@@ -370,7 +370,7 @@ vf2_status fr_replay_selector_setup(vf2_model2a *machine, vf2_i960_cpu *cpu)
     const uint32_t profile = fr_ld(&x, 0x50016cu);
     const uint32_t flags = fr_ldob(&x, profile + 0x3351u);
     uint32_t source = 0u, duration_source = 0u, cursor = 0u;
-    unsigned pose_pairs = 0u;
+    unsigned entries = 0u;
     uint32_t end = 0u;
 
     if (x.status != VF2_OK || action > 0x1fffu || !player ||
@@ -381,9 +381,11 @@ vf2_status fr_replay_selector_setup(vf2_model2a *machine, vf2_i960_cpu *cpu)
         duration_source = fr_ld(&x, 0x02120004u + 4u * action);
         if (!source || !duration_source) return VF2_ERROR_UNSUPPORTED;
         cursor = source + 8u;
-        while (pose_pairs < 16u && fr_ldob(&x, cursor) == 1u) {
-            ++pose_pairs;
-            cursor += 3u;
+        while (entries < 16u) {
+            const uint32_t field = fr_ldob(&x, cursor);
+            if (field != 1u && field != 2u) break;
+            ++entries;
+            cursor += field == 1u ? 3u : 7u;
         }
         end = fr_ldob(&x, cursor);
         if ((end != 0u && end != 8u) || x.status != VF2_OK)
@@ -447,11 +449,28 @@ vf2_status fr_replay_selector_setup(vf2_model2a *machine, vf2_i960_cpu *cpu)
         }
         fr_st(&x, player + 0x1a4u, r[3]);
         fr_n(&x, 1u);
-        for (unsigned i = 0u; i < pose_pairs; ++i) {
-            fr_stob(&x, player + 0x802u, fr_ldob(&x, r[11] + 1u));
-            fr_stob(&x, player + 0x803u, fr_ldob(&x, r[11] + 2u));
-            r[11] += 3u;
-            fr_n(&x, 9u);
+        for (unsigned i = 0u; i < entries; ++i) {
+            const uint32_t field = fr_ldob(&x, r[11]);
+            if (field == 1u) {
+                fr_stob(&x, player + 0x802u, fr_ldob(&x, r[11] + 1u));
+                fr_stob(&x, player + 0x803u, fr_ldob(&x, r[11] + 2u));
+                r[11] += 3u;
+                fr_n(&x, 9u);
+            } else {
+                fr_stob(&x, player + 0x808u, fr_ldob(&x, r[11] + 1u));
+                fr_stob(&x, player + 0x809u, fr_ldob(&x, r[11] + 2u));
+                fr_stos(&x, player + 0x80au, fr_ldob(&x, r[11] + 3u) |
+                                          (fr_ldob(&x, r[11] + 4u) << 8));
+                uint32_t end_pose = fr_ldob(&x, r[11] + 5u) |
+                                    (fr_ldob(&x, r[11] + 6u) << 8);
+                if (action == 0x12eu) end_pose = 0x49u;
+                if (action == 0x375u) end_pose = 46u;
+                fr_stos(&x, player + 0x80cu, end_pose);
+                fr_stob(&x, player + 0xa00u, 1u);
+                fr_st(&x, player + 0x1a4u, fr_ld(&x, player + 0x1a4u) | 2u);
+                r[11] += 7u;
+                fr_n(&x, 37u + (action == 0x12eu || action == 0x375u));
+            }
         }
         r[11] += end == 8u ? 1u : 0u;
         fr_n(&x, end == 8u ? 8u : 7u);
