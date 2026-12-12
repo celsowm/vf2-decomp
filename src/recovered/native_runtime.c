@@ -7327,7 +7327,8 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
                (state->split_stage_two_wrapper && cpu->ip == 0x221ccu)) {
         status = execute_coli_task(machine, cpu, &local_report);
     } else if ((cpu->ip == VF2_NATIVE_COLI_TASK_ENTRY ||
-                cpu->ip == UINT32_C(0x0002223c)) &&
+                cpu->ip == UINT32_C(0x0002223c) || cpu->ip == 0x22280u ||
+                cpu->ip == 0x22290u) &&
                coli_task_supported(machine, cpu)) {
         status = execute_coli_task(machine, cpu, &local_report);
     } else if (state->split_stage_two_wrapper && cpu->ip == 0x51d3cu) {

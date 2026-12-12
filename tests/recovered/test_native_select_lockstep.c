@@ -801,12 +801,22 @@ static int seed_affine(vf2_tgp_affine_state *seed, const vf2_tgp_lle *source)
     return 1;
 }
 
+static int synchronize_motion_seed(vf2_tgp_affine_state *seed, vf2_model2a *machine)
+{
+    uint8_t writer = 0u;
+    if (vf2_model2a_read(machine, 0x5001e4u, &writer, 1u) != VF2_OK || (writer & 3u))
+        return 0;
+    /* The FIFO is drained at the scheduler boundary. The CPU opening has
+     * advanced the motion ring since the fighter-select device checkpoint. */
+    seed->motion_cursor = writer / 4u;
+    return 1;
+}
+
 static void export_stage_two_fixture(const vf2_i960_cpu *reference_cpu,
                                      const vf2_tgp_lle *device)
 {
     char cpu_file[4096], seed_file[4096];
     vf2_tgp_affine_state seed = {0};
-    uint8_t motion_writer = 0u;
     vf2_i960_snapshot opening;
     int nc, ns;
     if (!stage_two_export_prefix) return;
@@ -814,13 +824,8 @@ static void export_stage_two_fixture(const vf2_i960_cpu *reference_cpu,
     ns = snprintf(seed_file, sizeof(seed_file), "%s.vf2aff", stage_two_export_prefix);
     CHECK(nc > 0 && ns > 0 && (size_t)nc < sizeof(cpu_file) && (size_t)ns < sizeof(seed_file));
     CHECK(seed_affine(&seed, device));
-    CHECK(vf2_model2a_read(&reference_machine, 0x5001e4u, &motion_writer, 1u) == VF2_OK);
-    CHECK((motion_writer & 3u) == 0u);
+    CHECK(synchronize_motion_seed(&seed, &reference_machine));
     if (failures != 0) return;
-    /* At the scheduler boundary the FIFO is drained. The CPU opening
-     * fixture has advanced the motion ring since the fighter-select TGP
-     * snapshot, so use the opening writer position, not the old reader. */
-    seed.motion_cursor = motion_writer / 4u;
     vf2_i960_snapshot_init(&opening);
     CHECK(vf2_i960_snapshot_capture(&opening, reference_cpu, &reference_machine) == VF2_OK);
     if (failures == 0)
@@ -847,7 +852,12 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
     vf2_native_runtime_state state;
     uint64_t interpreted_before;
     const uint32_t saved_input = native_machine.input;
-    const char *const name = route == 0u ? "idle" : route == 1u ? "kick" : "advance-kick";
+    const int synchronized = route == 3u;
+    const int saved_geometry_ports = native_machine.geometry_function_ports;
+    const char *const name = route == 0u ? "idle" : route == 1u ? "kick" :
+                       route == 2u ? "advance-kick" : "synchronized opening kick";
+    unsigned saw_hit_reaction = 0u;
+    unsigned saw_ground_recovery = 0u;
     unsigned frame = 0u;
     unsigned results = 0u;
     uint8_t phase = 0u, last_phase = 0u, stage = 0u;
@@ -865,13 +875,18 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
     CHECK(seed_affine(&fighter_device.affine, &devices[0]));
     if (failures != 0) goto restore;
 
+    if (synchronized) {
+        CHECK(synchronize_motion_seed(&fighter_device.affine, &native_machine));
+        native_machine.geometry_function_ports = 1;
+    }
+
     interpreted_before = native_cpu->interpreted_instructions;
     native_cpu->forbid_interpreter = 1;
     state.split_stage_two_wrapper = 1;
     for (unsigned blocks = 0u; blocks < 550000u && frame < 2400u; ++blocks) {
         if (native_cpu->ip == PHASE16_RETURN) {
             uint32_t buttons = 0u;
-            if (route == 1u && frame % 20u < 6u) buttons = VF2_PLATFORM_BUTTON_KICK;
+            if ((route == 1u || synchronized) && frame % 20u < 6u) buttons = VF2_PLATFORM_BUTTON_KICK;
             if (route == 2u) {
                 if (frame % 40u < 10u) buttons = VF2_PLATFORM_BUTTON_RIGHT;
                 else if (frame % 40u < 18u) buttons = VF2_PLATFORM_BUTTON_KICK;
@@ -880,27 +895,34 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
             CHECK(vf2_model2a_read(&native_machine, 0x500054u, &stage, 1u) == VF2_OK);
             CHECK(vf2_model2a_read(&native_machine, 0x500030u, &phase, 1u) == VF2_OK);
             if (phase == 17u && last_phase != phase) ++results;
-            if (stage != 2u || failures != 0) break;
+            if (stage != 2u || failures != 0 || (synchronized && frame >= 281u)) break;
             last_phase = phase;
             CHECK(vf2_model2a_set_input(&native_machine, buttons) == VF2_OK);
         }
+        saw_hit_reaction |= native_cpu->ip == 0x15730u;
+        saw_ground_recovery |= native_cpu->ip == 0x15d9cu;
         status = vf2_native_runtime_step(&native_machine, native_cpu, &state, NULL);
         if (status != VF2_OK || fighter_device.error != VF2_OK) break;
     }
-    if (stage != 3u || status != VF2_OK || fighter_device.error != VF2_OK) {
+    const int completed = synchronized ?
+        frame == 281u && stage == 2u && phase == 9u && saw_hit_reaction && saw_ground_recovery :
+        stage == 3u && results >= 2u;
+    if (!completed || status != VF2_OK || fighter_device.error != VF2_OK) {
         fprintf(stderr, "strict Stage 2: route=%s frame=%u ip=%x phase=%u status=%d tgp=%d\n",
                 name, frame, native_cpu->ip, phase,
                 (int)status, (int)fighter_device.error);
     }
     CHECK(status == VF2_OK && fighter_device.error == VF2_OK);
-    CHECK(stage == 3u && results >= 2u);
+    CHECK(completed);
     CHECK(native_cpu->interpreted_instructions == interpreted_before);
     if (failures == 0) {
-        printf("strict Stage 2: %s reaches Stage 3 after %u frames, zero interpreter instructions\n",
-               name, frame);
+        printf("strict Stage 2: %s %s after %u frames, zero interpreter instructions\n",
+               name, synchronized ? "covers knockdown and stand-up" : "reaches Stage 3",
+               synchronized ? frame - 1u : frame);
     }
 
 restore:
+    native_machine.geometry_function_ports = saved_geometry_ports;
     vf2_tgp_fighter_detach(&fighter_device);
     CHECK(vf2_model2a_set_input(&native_machine, saved_input) == VF2_OK);
     CHECK(vf2_i960_snapshot_restore(&opening, native_cpu, &native_machine) == VF2_OK);
@@ -950,7 +972,7 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
         if (failures != 0) goto cleanup_tgp;
     }
     export_stage_two_fixture(reference_cpu, &device[0]);
-    for (unsigned route = 0u; route < 3u && failures == 0; ++route)
+    for (unsigned route = 0u; route < 4u && failures == 0; ++route)
         check_stage_two_strict_route(reference_cpu, native_cpu, device, route);
     if (failures != 0) goto cleanup_tgp;
     for (frame = 0u; frame < 240u; ++frame) {

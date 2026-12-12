@@ -415,7 +415,7 @@ static void animation_sound_pair(fr_ctx *x, uint32_t command,
 }
 
 /* Stage-specific voice variation for the two generic cues. */
-static void animation_sound_variant(fr_ctx *x)
+void fr_animation_sound_variant(fr_ctx *x)
 {
     const uint32_t player = FR_G(x, 7);
     const uint32_t table = fr_ld(x, 0x0201e29cu + 4u * FR_G(x, 0));
@@ -455,7 +455,7 @@ static void animation_event_audio(fr_ctx *x, uint32_t record, uint32_t tick, uin
         FR_G(x, 0) = 0u;
         fr_n(x, 2u);
         x->cpu->ip = 0x1af58u;
-        fr_call(x, 0x43950u, animation_sound_variant);
+        fr_call(x, 0x43950u, fr_animation_sound_variant);
         return;
     }
     fr_cmpo(x, command, 0x009e155fu);
@@ -464,7 +464,7 @@ static void animation_event_audio(fr_ctx *x, uint32_t record, uint32_t tick, uin
         FR_G(x, 0) = 1u;
         fr_n(x, 2u);
         x->cpu->ip = 0x1af70u;
-        fr_call(x, 0x43950u, animation_sound_variant);
+        fr_call(x, 0x43950u, fr_animation_sound_variant);
         return;
     }
     fr_n(x, 1u);
@@ -524,6 +524,95 @@ static void animation_actor_descriptor(fr_ctx *x)
     fr_n(x, 13u);
 }
 
+/* Evaluate a buffered input sequence for a queued animation.
+ * Preview it without writing or changing CPU flags during shape checks. */
+static int animation_buffered_input(fr_ctx *x, uint32_t player, uint32_t record, int execute)
+{
+    const uint32_t mode = fr_ld(x, 0x50002cu);
+    unsigned steps = 3u;
+    if (execute) fr_cmpo(x, 8u, mode);
+    if (mode == 8u) {
+        const uint32_t submode = fr_ld(x, 0x500034u);
+        steps += 3u;
+        if (execute) fr_cmpo(x, 0x20u, submode);
+        if (submode == 0x20u) {
+            if (execute) fr_n(x, steps + 2u);
+            return 0;
+        }
+    }
+
+    uint32_t command = fr_ldob(x, record + 3u) | (fr_ldob(x, record + 4u) << 8u);
+    const uint32_t mask = fr_ldob(x, record + 7u);
+    const uint32_t result = fr_ldos(x, record + 5u);
+    const uint32_t check_gate = fr_ldob(x, record + 8u) != 0u ||
+                           result == 0x485u || result == 0x486u;
+    const uint32_t input_field = (mask == 0xf7u ? 0x1280u : 0x1282u);
+    const uint32_t flags = fr_ld(x, player);
+    steps += (result == 0x485u ? 10u : 13u) + 5u + (mask == 0xf7u);
+    const int mirrored = execute ? fr_bit(x, 1u, flags) : (flags & 2u) != 0u;
+    if (execute) (void)fr_bit(x, 8u, command);
+    ++steps;
+    if (command & 0x100u) {
+        command ^= mirrored ? 0x180u : 0x140u;
+        steps += 3u;
+    } else {
+        if (execute) (void)fr_bit(x, 9u, command);
+        ++steps;
+        if (command & 0x200u) {
+            command ^= mirrored ? 0x240u : 0x280u;
+            steps += mirrored ? 2u : 3u;
+        }
+    }
+
+    uint32_t slot = fr_ldob(x, player + 0x1202u);
+    ++steps;
+    for (unsigned probe = 0u; probe < 64u; ++probe) {
+        slot = (slot - 1u) & 63u;
+        const uint32_t held = fr_ldob(x, player + input_field + 4u * slot);
+        int allowed = 1;
+        if (execute) fr_cmpo(x, 0u, check_gate);
+        steps += 5u;
+        if (check_gate) {
+            const uint32_t gate = fr_ldob(x, player + 0x1280u + 4u * slot);
+            allowed = (gate & 0x10u) != 0u;
+            if (execute) (void)fr_bit(x, 4u, gate);
+            steps += 2u;
+        }
+        if (allowed) {
+            if (execute) fr_cmpo(x, command, held & mask);
+            steps += 2u;
+            if (command == (held & mask)) {
+                if (execute) {
+                    fr_st(x, player + 0x60cu, 31u);
+                    fr_stob(x, player + 0x852u, result);
+                    fr_stob(x, player + 0x853u, result >> 8u);
+                    fr_n(x, steps + 7u);
+                }
+                return 1;
+            }
+        }
+        const uint32_t oldest = fr_ldob(x, player + 0x1204u);
+        if (execute) fr_cmpo(x, slot, oldest);
+        steps += 2u;
+        if (slot == oldest) {
+            if (execute) fr_n(x, steps + 2u);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static unsigned animation_event_size(uint32_t kind)
+{
+    switch (kind) {
+    case 1u: return 3u;
+    case 9u: case 13u: case 16u: return 4u;
+    case 10u: return 9u;
+    case 4u: case 18u: return 7u;
+    default: return 0u;
+    }
+}
+
 vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {m, cpu, VF2_OK};
@@ -537,6 +626,7 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
     const int double_time = (fr_ld(&x, 0x500068u) & (1u << 20u)) != 0u;
     uint32_t cursor = event;
     unsigned event_test_steps = 0u, events = 0u;
+    int stop_on_buffered_input = 0;
     for (;;) {
         const uint32_t kind = fr_ldob(&x, cursor);
         if (kind == 0u) break;
@@ -544,12 +634,17 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (double_time) due <<= 1;
         event_test_steps += double_time ? 9u : 8u;
         if (tick < due) break;
-        if (events == 16u || (kind != 1u && kind != 4u && kind != 9u && kind != 16u &&
-            (kind != 18u || fr_ldob(&x, cursor + 3u) > 1u)))
+        const unsigned size = animation_event_size(kind);
+        if (events == 16u || size == 0u || (kind == 18u && fr_ldob(&x, cursor + 3u) > 1u))
             return VF2_ERROR_UNSUPPORTED;
-        cursor += kind == 1u ? 3u : (kind == 9u || kind == 16u) ? 4u : 7u;
+        if (kind == 10u) {
+            stop_on_buffered_input = animation_buffered_input(&x, player, cursor, 0);
+            if (stop_on_buffered_input < 0) return VF2_ERROR_UNSUPPORTED;
+        }
+        cursor += size;
         ++events;
-        event_test_steps += 4u; /* dispatch and next event's test */
+        event_test_steps += 4u;
+        if (stop_on_buffered_input) break;
     }
     if (x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
     animation_action_windows(&x, player);
@@ -557,16 +652,37 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
     if (fr_ldob(&x, fr_ld(&x, 0x50016cu) + 0x3351u) & 64u)
         animation_special_windows(&x, player);
 
-    fr_n(&x, 3u + event_test_steps);
+    fr_n(&x, (stop_on_buffered_input ? 1u : 3u) + event_test_steps);
     uint32_t next_record = event;
     for (unsigned i = 0u; i < events; ++i) {
         const uint32_t record = next_record;
         const uint32_t kind = fr_ldob(&x, record);
-        next_record += kind == 1u ? 3u : (kind == 9u || kind == 16u) ? 4u : 7u;
+        next_record += animation_event_size(kind);
         FR_G(&x, 4) = record;
         if (kind == 1u) {
             fr_st(&x, player + 0x1a4u, fr_ld(&x, player + 0x1a4u) ^ (1u << 21u));
             fr_n(&x, 5u);
+            continue;
+        }
+        if (kind == 10u) {
+            if (animation_buffered_input(&x, player, record, 1) > 0) {
+                if (x.status != VF2_OK) return x.status;
+                fr_n(&x, 1u);
+                return vf2_i960_cpu_return_procedure(cpu, m);
+            }
+            continue;
+        }
+        if (kind == 13u) {
+            uint32_t flags = fr_ld(&x, player + 0x1a4u);
+            const uint32_t cue = fr_ldob(&x, record + 3u);
+            flags |= 1u << 27u;
+            fr_cmpo(&x, 0u, cue);
+            fr_n(&x, 7u);
+            if (cue != 0u) {
+                flags &= ~(1u << 27u);
+                fr_n(&x, 1u);
+            }
+            fr_st(&x, player + 0x1a4u, flags);
             continue;
         }
         if (kind == 16u) {

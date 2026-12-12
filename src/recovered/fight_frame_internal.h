@@ -89,6 +89,7 @@ uint32_t fr_cvtzri(fr_ctx *x, uint32_t value);
 
 /* call target: counts the call and the callee's ret, enters a real frame
  * and runs the translated body. */
+void fr_animation_sound_variant(fr_ctx *x);
 void fr_call(fr_ctx *x, uint32_t target, fr_body body);
 /* Runs a body whose frame is already entered (cpu->ip at its entry), then
  * counts its ret and returns. For tests that start inside a routine. */

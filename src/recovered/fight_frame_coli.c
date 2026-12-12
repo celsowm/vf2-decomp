@@ -1104,35 +1104,77 @@ void fr_coli_task_221e8(fr_ctx *x)
     x->cpu->ip = COLI_ENTRY;
 }
 
-/* 0x2223c: dispatch a confirmed contact. The simultaneous-priority
- * path is kept separate until the live tie case can also be verified. */
-static vf2_status coli_dispatch_single(fr_ctx *x)
+/* Dispatch a single hit or arbitrate two contacts. Equal priority
+ * runs the second fighter's resolver first, using the real call frame. */
+static vf2_status coli_dispatch_contact(fr_ctx *x)
 {
-    const uint32_t second_contact = FR_G(x, 0);
-    const uint32_t first_contact = x->cpu->registers[6];
+    uint32_t *const r = x->cpu->registers;
+    if (x->cpu->local_frame_depth == 0u) return VF2_ERROR_UNSUPPORTED;
+    if (x->cpu->ip == 0x22290u) goto resolve;
+    if (x->cpu->ip == 0x22280u) {
+        fr_n(x, 1u);
+        goto first;
+    }
 
-    if (x->cpu->local_frame_depth == 0u ||
-        (first_contact != 0u && second_contact != 0u))
-        return VF2_ERROR_UNSUPPORTED;
+    const uint32_t second_contact = FR_G(x, 0);
+    const uint32_t first_contact = r[6];
     fr_cmpo(x, 0u, second_contact);
-    fr_cmpo(x, 0u, first_contact);
-    fr_n(x, 2u);
-    if (first_contact == 0u && second_contact == 0u) {
+    fr_n(x, 1u);
+    if (second_contact == 0u) {
+        fr_cmpo(x, 0u, first_contact);
+        fr_n(x, 1u);
+        if (first_contact) goto first;
         fr_n(x, 1u);
         return vf2_i960_cpu_return_procedure(x->cpu, x->m);
     }
-    if (first_contact != 0u) {
-        FR_G(x, 7) = x->cpu->registers[7];
-        FR_G(x, 8) = x->cpu->registers[8];
-        fr_n(x, 2u);
+    fr_cmpo(x, 0u, first_contact);
+    fr_n(x, 1u);
+    if (first_contact == 0u) goto resolve;
+
+    r[4] = fr_ld(x, FR_G(x, 7) + 0x804u);
+    r[5] = fr_ld(x, FR_G(x, 8) + 0x804u);
+    fr_n(x, 3u);
+    if (fr_bit(x, 15u, r[5])) {
+        fr_n(x, 1u);
+        if (!fr_bit(x, 15u, r[4])) goto first;
+        fr_n(x, 1u);
+    } else {
+        fr_n(x, 1u);
+        if (fr_bit(x, 15u, r[4])) goto resolve;
     }
+    r[13] = fr_ldos(x, FR_G(x, 7) + 0x822u);
+    r[14] = fr_ldos(x, FR_G(x, 8) + 0x822u);
+    fr_cmpo(x, r[13], r[14]);
+    fr_n(x, 3u);
+    if (r[13] > r[14]) goto resolve;
+    fr_n(x, 1u);
+    if (r[13] < r[14]) goto first;
+
+    r[13] = fr_ldos(x, FR_G(x, 7) + 0x808u);
+    r[14] = fr_ldos(x, FR_G(x, 8) + 0x808u);
+    fr_cmpo(x, r[13], r[14]);
+    fr_n(x, 3u);
+    if (r[13] < r[14]) goto resolve;
+    fr_n(x, 1u);
+    if (r[13] > r[14]) goto first;
+    if (x->status != VF2_OK) return x->status;
+    fr_n(x, 1u);
+    return vf2_i960_cpu_enter_procedure(x->cpu, 0x22290u, 0x22280u);
+
+first:
+    FR_G(x, 7) = r[7];
+    FR_G(x, 8) = r[8];
+    fr_n(x, 2u);
+resolve:
+    if (x->status != VF2_OK) return x->status;
     fr_n(x, 1u);
     return vf2_i960_cpu_enter_procedure(x->cpu, 0x225ccu, 0x22294u);
 }
 
 int fr_coli_task_supported(fr_ctx *x)
 {
-    return (x->cpu->ip == COLI_ENTRY || x->cpu->ip == 0x2223cu) &&
+    return (x->cpu->ip == COLI_ENTRY || x->cpu->ip == 0x2223cu ||
+            x->cpu->ip == 0x22280u || x->cpu->ip == 0x22290u) &&
            x->cpu->local_frame_depth != 0u;
 }
 
@@ -1140,7 +1182,7 @@ vf2_status fr_coli_task_run(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {m, cpu, VF2_OK};
 
-    if (cpu->ip == 0x2223cu) return coli_dispatch_single(&x);
+    if (cpu->ip != COLI_ENTRY) return coli_dispatch_contact(&x);
     fr_coli_task_221e8(&x);
     if (x.status != VF2_OK || cpu->ip == 0x2223cu) return x.status;
     fr_n(&x, 1u);
