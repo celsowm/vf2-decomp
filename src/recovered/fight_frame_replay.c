@@ -576,8 +576,11 @@ static unsigned curve_base_depth(const vf2_i960_cpu *cpu)
         return 0u;
     const uint32_t caller = cpu->local_frames[2].registers[2];
     const unsigned base = (caller == 0x3ae08u || caller == 0x3aec4u) ? 3u :
-        (caller == 0x14400u && cpu->local_frame_depth >= 4u &&
-         cpu->local_frames[3].registers[2] == 0x1abf8u) ? 4u : 0u;
+        (cpu->local_frame_depth >= 4u &&
+         ((caller == 0x14400u && cpu->local_frames[3].registers[2] == 0x1abf8u) ||
+          ((caller == 0x3af78u || caller == 0x3b014u ||
+            caller == 0x3abe0u || caller == 0x3abf8u) &&
+           cpu->local_frames[3].registers[2] == 0x3acccu))) ? 4u : 0u;
     if (base == 0u || cpu->local_frame_depth > base + 3u ||
         (cpu->local_frame_depth > base && cpu->local_frames[base].registers[2] != 0x27d04u))
         return 0u;

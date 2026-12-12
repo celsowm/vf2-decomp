@@ -67,6 +67,12 @@ static uint32_t animation_tail_frame(const vf2_i960_cpu *cpu, unsigned depth)
     if (depth == 4u && cpu->local_frames[3].registers[2] == 0x1abf8u &&
         cpu->local_frames[2].registers[2] == 0x14400u)
         return 0x1abf8u;
+    if (depth == 4u && cpu->local_frames[3].registers[2] == 0x3acccu) {
+        const uint32_t resume = cpu->local_frames[2].registers[2];
+        if (resume == 0x3af78u || resume == 0x3b014u ||
+            resume == 0x3abe0u || resume == 0x3abf8u)
+            return 0x3acccu;
+    }
     if (depth == 3u) {
         const uint32_t resume = cpu->local_frames[2].registers[2];
         if (resume == 0x3ae08u || resume == 0x3aec4u || resume == 0x14414u)

@@ -471,6 +471,23 @@ static void animation_event_audio(fr_ctx *x, uint32_t record, uint32_t tick, uin
     animation_sound_pair(x, command, 0x1af7cu, 0x1af80u);
 }
 
+/* Reload the per-character collision/animation descriptor. */
+static void animation_actor_descriptor(fr_ctx *x)
+{
+    const uint32_t descriptor = FR_G(x, 0), player = FR_G(x, 7);
+    fr_cmpo(x, 0u, descriptor);
+    fr_n(x, 1u);
+    if (!descriptor) return;
+    fr_st(x, player + 0x76cu, descriptor);
+    fr_stos(x, player + 0x6b0u, fr_ldis(x, descriptor));
+    fr_stos(x, player + 0x6acu, fr_ldis(x, descriptor + 4u));
+    fr_stos(x, player + 0x6aeu, fr_ldis(x, descriptor + 6u));
+    fr_st(x, player + 0x6a0u, fr_ld(x, descriptor + 8u));
+    fr_st(x, player + 0x6a4u, fr_ld(x, descriptor + 12u));
+    fr_st(x, player + 0x6b8u, fr_ld(x, descriptor + 16u));
+    fr_n(x, 13u);
+}
+
 vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {m, cpu, VF2_OK};
@@ -491,11 +508,10 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (double_time) due <<= 1;
         event_test_steps += double_time ? 9u : 8u;
         if (tick < due) break;
-        /* Orientation, sound cues and secondary offsets are authored fields. */
-        if (events == 16u || (kind != 1u && kind != 4u &&
+        if (events == 16u || (kind != 1u && kind != 4u && kind != 16u &&
             (kind != 18u || fr_ldob(&x, cursor + 3u) > 1u)))
             return VF2_ERROR_UNSUPPORTED;
-        cursor += kind == 1u ? 3u : 7u;
+        cursor += kind == 1u ? 3u : kind == 16u ? 4u : 7u;
         ++events;
         event_test_steps += 4u; /* dispatch and next event's test */
     }
@@ -510,11 +526,21 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
     for (unsigned i = 0u; i < events; ++i) {
         const uint32_t record = next_record;
         const uint32_t kind = fr_ldob(&x, record);
-        next_record += kind == 1u ? 3u : 7u;
+        next_record += kind == 1u ? 3u : kind == 16u ? 4u : 7u;
         FR_G(&x, 4) = record;
         if (kind == 1u) {
             fr_st(&x, player + 0x1a4u, fr_ld(&x, player + 0x1a4u) ^ (1u << 21u));
             fr_n(&x, 5u);
+            continue;
+        }
+        if (kind == 16u) {
+            const uint32_t group = fr_ldob(&x, record + 3u);
+            const uint32_t fighter = fr_ldob(&x, player + 0x1b1u);
+            const uint32_t base = fr_ld(&x, 0x02006278u + 4u * group);
+            FR_G(&x, 0) = fr_ld(&x, base + 4u * fighter);
+            fr_n(&x, 6u);
+            x.cpu->ip = 0x1b2c8u;
+            fr_call(&x, 0x4b604u, animation_actor_descriptor);
             continue;
         }
         if (kind == 4u) {
