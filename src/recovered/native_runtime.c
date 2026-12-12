@@ -149,6 +149,11 @@
 #define VF2_NATIVE_GAME_INFO_TASK_ENTRY UINT32_C(0x0001645c)
 #define VF2_NATIVE_PLAYER_TASK_ENTRY UINT32_C(0x00013f08)
 #define VF2_NATIVE_PLAYER_19EF8_ENTRY UINT32_C(0x00014288)
+/* The replay task (0x500860 slot) drives the same pose engine (0x27ce0,
+ * 0x16504) as the 0x142f4 fighter wrapper, so it runs on the same
+ * interpreter bridge until that engine is translated. */
+#define VF2_NATIVE_REPLAY_ENTRY UINT32_C(0x0003a824)
+#define VF2_NATIVE_REPLAY_BODY UINT32_C(0x0003aadc)
 #define VF2_NATIVE_CAMERA_INITIAL_ENTRY UINT32_C(0x0001d320)
 #define VF2_NATIVE_CAMERA_RECURRING_ENTRY UINT32_C(0x0001d458)
 #define VF2_NATIVE_CAMERA_GATE_ENTRY UINT32_C(0x0001d660)
@@ -6031,7 +6036,10 @@ execute_second_scheduler_wrapper_interpreter(
     memset(&boundary, 0, sizeof(boundary));
 
     if (machine == NULL || cpu == NULL || report == NULL ||
-        cpu->ip != UINT32_C(0x000142f4) || cpu->local_frame_depth == 0u) {
+        (cpu->ip != UINT32_C(0x000142f4) &&
+         cpu->ip != VF2_NATIVE_REPLAY_ENTRY &&
+         cpu->ip != VF2_NATIVE_REPLAY_BODY) ||
+        cpu->local_frame_depth == 0u) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
     status = native_arch_interpreter_run(machine, cpu, UINT64_C(1000000),
@@ -7130,7 +7138,9 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
                     bridge_report.recovered_procedure_returns;
             }
         }
-    } else if (cpu->ip == UINT32_C(0x000142f4)) {
+    } else if (cpu->ip == UINT32_C(0x000142f4) ||
+               cpu->ip == VF2_NATIVE_REPLAY_ENTRY ||
+               cpu->ip == VF2_NATIVE_REPLAY_BODY) {
         status = execute_second_scheduler_wrapper_interpreter(
             machine, cpu, &local_report
         );

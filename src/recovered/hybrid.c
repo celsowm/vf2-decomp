@@ -38,6 +38,8 @@
 #define VF2_TASK_SIDE2_ENTRY UINT32_C(0x0003d0e4)
 #define VF2_TASK_RECORD_ENTRY UINT32_C(0x0003a728)
 #define VF2_TASK_RECORD_BODY UINT32_C(0x0003a76c)
+#define VF2_TASK_REPLAY_ENTRY UINT32_C(0x0003a824)
+#define VF2_TASK_REPLAY_BODY UINT32_C(0x0003aadc)
 #define VF2_COLI_BITMASK_ENTRY UINT32_C(0x00022298)
 #define VF2_COLI_BITMASK_RETURN_FIRST UINT32_C(0x00022214)
 #define VF2_COLI_BITMASK_RETURN_SECOND UINT32_C(0x00022220)
@@ -24852,6 +24854,8 @@ static int hybrid_second_scheduler_task_supported(uint32_t entry_address)
     case VF2_TASK_SIDE2_ENTRY:
     case VF2_TASK_RECORD_ENTRY:
     case VF2_TASK_RECORD_BODY:
+    case VF2_TASK_REPLAY_ENTRY:
+    case VF2_TASK_REPLAY_BODY:
         return 1;
     case VF2_TASK_COLI_ENTRY:
         /* Measured warm-boot selection: the PUNCH-driven phase-11 terminal

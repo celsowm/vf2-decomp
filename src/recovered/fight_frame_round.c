@@ -29,6 +29,7 @@
 #define RD_RESULT UINT32_C(0x0000e5a8)
 #define RD_RESULT_WAIT UINT32_C(0x0000eb44)
 #define RD_ROUND_CLOSE UINT32_C(0x0000edf4)
+#define RD_REPLAY_WAIT UINT32_C(0x0000f0f4)
 #define RD_FIGHT_READY UINT32_C(0x0000deb0)
 #define RD_STRIP UINT32_C(0x00579000)
 #define RD_STRIP_STRIDE UINT32_C(1152)
@@ -1784,6 +1785,53 @@ static void round_close_edf4(fr_ctx *x)
     counter_step_f0d8(x);
 }
 
+/* 0xf0f4 (phase 15): set the 0x500048 state to 18, clear the 0x500024
+ * countdown and let the replay task run while the 0x500092 count lasts.
+ * Then stop the 0x500858, replay, 0x500844 and 0x500848 tasks, blank
+ * the 64 x 33 text area, clear the 0x500068 continue bit 17 (unless bit
+ * 20) with a new 0x50a000 seed and step the phase. */
+static void replay_wait_f0f4(fr_ctx *x)
+{
+    uint32_t flags = 0u;
+
+    fr_stob(x, UINT32_C(0x00500048), 18u);
+    fr_st(x, UINT32_C(0x00500024), 0u);
+    fr_n(x, 4u + 3u);
+    if (fr_bit(x, 31u, fr_ld(x, fr_ld(x, UINT32_C(0x00500860))))) {
+        const uint32_t left = fr_ldos(x, UINT32_C(0x00500092));
+
+        fr_n(x, 2u);
+        fr_cmpo(x, 0u, left);
+        if (left != 0u) {
+            fr_stos(x, UINT32_C(0x00500092),
+                    fr_ldis(x, UINT32_C(0x00500092)) - 1u);
+            fr_n(x, 4u);
+            counter_step_f0d8(x);
+            return;
+        }
+    }
+    fr_n(x, 1u);
+    task_stop(x, UINT32_C(0x00500858));
+    task_stop(x, UINT32_C(0x00500860));
+    task_stop(x, UINT32_C(0x00500844));
+    task_stop(x, UINT32_C(0x00500848));
+    FR_G(x, 9) = UINT32_C(0x01000500);
+    FR_G(x, 0) = 64u;
+    FR_G(x, 1) = 33u;
+    fr_n(x, 3u);
+    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    flags = fr_ld(x, RD_FLAGS);
+    fr_n(x, 3u);
+    if (!fr_bit(x, 20u, flags)) {
+        fr_st(x, RD_FLAGS, flags & ~(UINT32_C(1) << 17u));
+        fr_st(x, UINT32_C(0x0050a000), UINT32_C(0x3b32674f));
+        fr_n(x, 4u);
+    }
+    fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+    fr_n(x, 4u);
+    counter_step_f0d8(x);
+}
+
 /* 0x313d8: with all of the 0x171730 input bits held, flag the 0x50084c
  * task (0x40 bit 1). */
 static void input_hold_313d8(fr_ctx *x)
@@ -1869,7 +1917,7 @@ static int head_reaches_1344(fr_ctx *x)
            (flags & (UINT32_C(1) << 17u)) == 0u;
 }
 
-/* 0xd380 (selector 9) with phases 2 to 14. */
+/* 0xd380 (selector 9) with phases 2 to 15. */
 static void selector9_d380(fr_ctx *x)
 {
     uint32_t previous = 0u;
@@ -1970,6 +2018,8 @@ dispatch:
         fr_call(x, RD_RESULT_WAIT, result_wait_eb44);
     } else if (phase == 14u) {
         fr_call(x, RD_ROUND_CLOSE, round_close_edf4);
+    } else if (phase == 15u) {
+        fr_call(x, RD_REPLAY_WAIT, replay_wait_f0f4);
     } else {
         fr_unsupported(x);
     }
@@ -2044,6 +2094,10 @@ int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
 
         if (fr_ld(&x, UINT32_C(0x0000cfbc) + 4u * phase) !=
             later[phase - 9u]) {
+            return 0;
+        }
+    } else if (phase == 15u) {
+        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 60u) != RD_REPLAY_WAIT) {
             return 0;
         }
     } else if (phase == 14u) {
