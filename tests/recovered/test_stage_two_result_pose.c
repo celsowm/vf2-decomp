@@ -555,6 +555,46 @@ done:
     return result;
 }
 
+static int run_vblank_colors(const uint8_t *rom, size_t rom_size, unsigned mode)
+{
+    vf2_model2a m[2] = {0};
+    vf2_i960_cpu cpu[2];
+    vf2_native_runtime_state state;
+    vf2_native_differential_report report = {0};
+    vf2_status status = VF2_ERROR_INVALID_ARGUMENT;
+    int result = 0;
+
+    if (vf2_native_runtime_initialize(&state, 4u) != VF2_OK) return 0;
+    state.split_stage_two_wrapper = 1;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        if (!vf2_model2a_initialize(&m[i]) ||
+            vf2_model2a_attach_main_rom(&m[i], rom, rom_size) != VF2_OK)
+            goto done;
+        vf2_i960_cpu_reset(&cpu[i], 0u, 0u, 0x1000u);
+        cpu[i].registers[1] = 0x5ff400u;
+        if (vf2_i960_cpu_enter_procedure(&cpu[i], 0x0c78u, RETURN) != VF2_OK ||
+            vf2_model2a_write_u32(&m[i], 0x00500834u, REPLAY) != VF2_OK ||
+            vf2_model2a_write_u32(&m[i], 0x00503054u, mode) != VF2_OK ||
+            vf2_model2a_write_u32(&m[i], 0x0050304cu, 1u) != VF2_OK ||
+            vf2_model2a_write_u32(&m[i], 0x00503030u, 0x0777u) != VF2_OK ||
+            write_byte(&m[i], 0x00500020u, 5u) != VF2_OK ||
+            write_byte(&m[i], 0x0050002bu, 9u) != VF2_OK)
+            goto done;
+    }
+    status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
+                                               &state, 0x0c80u, 1u, &report);
+    result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
+             report.reference_instructions_executed == report.native_recovered_instructions;
+done:
+    if (!result)
+        fprintf(stderr, "vblank mode=%u: status=%d, %s+%zx %llx/%llx\n",
+                mode, status, report.diff.component, report.diff.first_offset,
+                (unsigned long long)report.diff.expected_value,
+                (unsigned long long)report.diff.actual_value);
+    for (unsigned i = 0u; i < 2u; ++i) vf2_model2a_shutdown(&m[i]);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     static const struct result_case cases[] = {
@@ -635,8 +675,10 @@ int main(int argc, char **argv)
     result &= run_joint(rom, rom_size, tables, tables_size, 5u, 1, 0, 0);
     for (unsigned kind = 0u; kind < 5u; ++kind)
         result &= run_motion(rom, rom_size, tables, tables_size, kind);
+    for (unsigned mode = 1u; mode <= 3u; ++mode)
+        result &= run_vblank_colors(rom, rom_size, mode);
     if (result) printf("Stage 2 result pose and camera: %zu ROM differential cases passed\n",
-                       sizeof(cases) / sizeof(cases[0]) + sizeof(orbits) / sizeof(orbits[0]) + 33u);
+                       sizeof(cases) / sizeof(cases[0]) + sizeof(orbits) / sizeof(orbits[0]) + 36u);
     free(tables);
     free(rom);
     free(data);

@@ -242,6 +242,10 @@ vf2_status execute_video_layer_commit(
     uint16_t source_value0 = 0u;
     uint16_t source_value1 = 0u;
     uint16_t mode16 = 0u;
+    uint16_t flash_value0 = UINT16_C(0x82df), flash_value1 = UINT16_C(0x815b);
+    uint16_t layer_offset = 0u;
+    uint64_t instructions = UINT64_C(40);
+    uint8_t flash_frame = 0u;
     uint8_t index = 0u;
     uint8_t frame_mode = 0u;
     uint8_t auxiliary = 0u;
@@ -309,10 +313,24 @@ vf2_status execute_video_layer_commit(
     if (status != VF2_OK) {
         return status;
     }
-    if ((mode16 & UINT16_C(3)) != 0u ||
-        (layer_flags & UINT32_C(15)) != 0u ||
-        frame_mode == UINT8_C(3)) {
+    if ((layer_flags & UINT32_C(14)) != 0u || frame_mode == UINT8_C(3))
         return VF2_ERROR_UNSUPPORTED;
+
+    /* A timed effect can switch either side to its animated colours.
+     * The vertical blank frame index chooses the original table entry. */
+    if ((mode16 & 3u) != 0u) {
+        status = vf2_model2a_read(machine, 0x500020u, &flash_frame, 1u);
+        const uint32_t offset = 2u * (flash_frame & 15u);
+        if (status == VF2_OK) status = read_u16(machine, 0x266b0u + offset, &flash_value0);
+        if (status == VF2_OK) status = read_u16(machine, 0x266d0u + offset, &flash_value1);
+        if (status != VF2_OK) return status;
+        instructions += (mode16 & 1u) != 0u;
+        instructions += (mode16 & 2u) != 0u;
+    }
+    if (layer_flags & 1u) {
+        status = read_u16(machine, 0x503030u, &layer_offset);
+        if (status != VF2_OK) return status;
+        instructions += UINT64_C(4);
     }
 
     status = write_u16(
@@ -340,30 +358,32 @@ vf2_status execute_video_layer_commit(
     }
     if (status == VF2_OK) {
         status = write_u16(
-            machine, UINT32_C(0x01800466), UINT16_C(0x82df)
+            machine, UINT32_C(0x01800466), (mode16 & 1u) ? flash_value0 : UINT16_C(0x82df)
         );
     }
     if (status == VF2_OK) {
         status = write_u16(
-            machine, UINT32_C(0x0180046a), UINT16_C(0x815b)
+            machine, UINT32_C(0x0180046a), (mode16 & 1u) ? flash_value1 : UINT16_C(0x815b)
         );
     }
     if (status == VF2_OK) {
         status = write_u16(
-            machine, UINT32_C(0x01801466), UINT16_C(0x82df)
+            machine, UINT32_C(0x01801466), (mode16 & 2u) ? flash_value0 : UINT16_C(0x82df)
         );
     }
     if (status == VF2_OK) {
         status = write_u16(
-            machine, UINT32_C(0x0180146a), UINT16_C(0x815b)
+            machine, UINT32_C(0x0180146a), (mode16 & 2u) ? flash_value1 : UINT16_C(0x815b)
         );
     }
+    if (status == VF2_OK && (layer_flags & 1u))
+        status = write_u16(machine, 0x0100a008u, (uint16_t)(layer_offset + 0x2000u));
     if (status == VF2_OK) {
         /* 0x240d8 cmpobne 3, r3 (r3 = byte 0x0050002b) is the last
          * compare before the RET at 0x24154, so the caller sees its
          * condition code (attract and select screens differ here). */
         set_unsigned_condition(cpu, UINT32_C(3), (uint32_t)frame_mode);
-        status = finish_recovered_procedure(machine, cpu, UINT64_C(40));
+        status = finish_recovered_procedure(machine, cpu, instructions);
     }
     if (status != VF2_OK) {
         return status;
@@ -373,9 +393,9 @@ vf2_status execute_video_layer_commit(
     report->entry_address = VF2_VIDEO_LAYER_COMMIT_ENTRY;
     report->exit_address = cpu->ip;
     report->iterations = UINT64_C(1);
-    report->changed_values = UINT64_C(9);
-    report->bytes_written = 20u;
-    report->recovered_instruction_count = UINT64_C(40);
+    report->changed_values = UINT64_C(9) + (layer_flags & 1u);
+    report->bytes_written = 20u + 2u * (layer_flags & 1u);
+    report->recovered_instruction_count = instructions;
     report->recovered_procedure_returns = UINT64_C(1);
     report->cpu_poststate_applied = 1;
     (void)auxiliary;
