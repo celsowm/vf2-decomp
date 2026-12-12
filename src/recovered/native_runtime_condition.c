@@ -4,6 +4,7 @@
 #include "vf2/recovered/collision_record_walk.h"
 #include "vf2/recovered/collision_table_leaf.h"
 #include "vf2/recovered/event_ring.h"
+#include "vf2/recovered/fight_display_task.h"
 #include "vf2/recovered/state_leaves.h"
 #define vf2_native_runtime_step vf2_native_runtime_step_condition_impl
 #include "native_runtime_condition_impl.c"
@@ -752,6 +753,37 @@ vf2_status vf2_native_runtime_step(
             report->recovered_procedure_calls = cpu->procedure_calls - start_calls;
         }
         return VF2_OK;
+    }
+    if (entry == UINT32_C(0x2b1f8)) {
+        const uint64_t start_instructions = cpu->executed_instructions;
+        const uint64_t start_returns = cpu->procedure_returns;
+        const uint64_t start_calls = cpu->procedure_calls;
+        status = vf2_fight_display_task_2b1f8(machine, cpu);
+        if (status == VF2_OK) {
+            const uint64_t instructions = cpu->executed_instructions - start_instructions;
+            const uint64_t returns = cpu->procedure_returns - start_returns;
+            const uint64_t calls = cpu->procedure_calls - start_calls;
+            ++state->blocks_executed;
+            state->recovered_instruction_count += instructions;
+            state->recovered_procedure_returns += returns;
+            state->recovered_procedure_calls += calls;
+            if (report != NULL) {
+                memset(report, 0, sizeof(*report));
+                report->kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+                report->task_kind = VF2_HYBRID_TASK_GAME_DISP;
+                report->entry_address = entry;
+                report->exit_address = cpu->ip;
+                report->current_registry_address = cpu->registers[29];
+                report->recovered_instruction_count = instructions;
+                report->recovered_procedure_returns = returns;
+                report->recovered_procedure_calls = calls;
+            }
+            return VF2_OK;
+        }
+        if (status != VF2_ERROR_UNSUPPORTED) {
+            return status;
+        }
+        status = VF2_OK;
     }
     if (entry == UINT32_C(0x2b194)) {
         status = vf2_event_ring_enqueue_2b194(machine, cpu);

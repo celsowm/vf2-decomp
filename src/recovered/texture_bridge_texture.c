@@ -127,6 +127,8 @@ vf2_status execute_texture_maintenance(
     };
     uint32_t index = 0u;
     uint16_t record_value = 0u;
+    uint64_t total = 0u;
+    uint64_t body = 0u;
     vf2_status status = VF2_OK;
 
     if (cpu->local_frame_depth == 0u) {
@@ -153,7 +155,9 @@ vf2_status execute_texture_maintenance(
         if (status != VF2_OK) {
             return status;
         }
+        /* lda, ld, ld, call */
         cpu->executed_instructions += UINT64_C(4);
+        total += UINT64_C(4);
         status = vf2_model2a_read_u32(
             machine,
             cpu->registers[VF2_I960_G0_REGISTER + 2u] + UINT32_C(0x640),
@@ -168,19 +172,42 @@ vf2_status execute_texture_maintenance(
         if (status != VF2_OK) {
             return status;
         }
+        /* 0x4b914: ld, ldos, cmpobne r3, r4 -> ret. */
+        body = UINT64_C(4);
+        set_unsigned_condition(cpu, cpu->registers[3], cpu->registers[4]);
         if (cpu->registers[3] == cpu->registers[4]) {
-            uint8_t enabled = 1u;
-            status = vf2_model2a_write(
-                machine,
-                cpu->registers[VF2_I960_G0_REGISTER + 1u] + UINT32_C(0x44),
-                &enabled,
-                sizeof(enabled)
+            uint16_t hold = 0u;
+            int32_t signed_hold = 0;
+
+            /* ldis 2(g0), r3; cmpibg 0, r3 -> ret. */
+            status = read_u16(
+                machine, cpu->registers[VF2_I960_G0_REGISTER] + 2u, &hold
             );
             if (status != VF2_OK) {
                 return status;
             }
+            signed_hold = (int32_t)(int16_t)hold;
+            cpu->registers[3] = (uint32_t)signed_hold;
+            set_signed_condition(cpu, 0, signed_hold);
+            body += UINT64_C(2);
+            if (signed_hold >= 0) {
+                /* mov 1, r3; stob r3, 0x44(g1). */
+                uint8_t enabled = 1u;
+                cpu->registers[3] = 1u;
+                status = vf2_model2a_write(
+                    machine,
+                    cpu->registers[VF2_I960_G0_REGISTER + 1u] + UINT32_C(0x44),
+                    &enabled,
+                    sizeof(enabled)
+                );
+                if (status != VF2_OK) {
+                    return status;
+                }
+                body += UINT64_C(2);
+            }
         }
-        status = finish_recovered_procedure(machine, cpu, UINT64_C(4));
+        total += body;
+        status = finish_recovered_procedure(machine, cpu, body);
         if (status != VF2_OK) {
             return status;
         }
@@ -194,7 +221,7 @@ vf2_status execute_texture_maintenance(
     report->entry_address = VF2_TEXTURE_MAINTENANCE_ENTRY;
     report->exit_address = cpu->ip;
     report->iterations = UINT64_C(2);
-    report->recovered_instruction_count = UINT64_C(17);
+    report->recovered_instruction_count = total + UINT64_C(1);
     report->recovered_procedure_calls = UINT64_C(2);
     report->recovered_procedure_returns = UINT64_C(3);
     report->cpu_poststate_applied = 1;

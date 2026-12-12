@@ -19637,6 +19637,169 @@ static vf2_status execute_select_forced_pick(vf2_model2a *machine,
     return status;
 }
 
+/* Selector-8 handler 0xd014: the select screen hands over to the fight.
+ * Clears runtime flag bit 4, resets both fighter records (side, facing,
+ * script pointer, the round byte at +0x1b1 folded below 13), marks their
+ * descriptors, clears the round scratch, picks the round mode from byte
+ * 0x500056 and runtime flags bits 2 and 3, sets runtime flag bit 5 and
+ * advances the selector. Adds the handler's instructions, up to and
+ * including its ret, to *instructions; cc is left as its last compare. */
+static vf2_status fight_start_u8(vf2_model2a *machine, uint32_t address,
+                                 uint32_t value)
+{
+    const uint8_t byte = (uint8_t)value;
+    return vf2_model2a_write(machine, address, &byte, sizeof(byte));
+}
+
+static vf2_status fight_start_fighter(vf2_model2a *machine, vf2_i960_cpu *cpu,
+                                      uint32_t record_slot, uint32_t side,
+                                      uint32_t facing, uint32_t descriptor_slot,
+                                      uint64_t *instructions)
+{
+    uint32_t fighter = 0u;
+    uint32_t round = 0u;
+    uint32_t word = 0u;
+    uint32_t descriptor = 0u;
+    uint8_t byte = 0u;
+    vf2_status status = vf2_model2a_read_u32(machine, record_slot, &fighter);
+
+    if (status != VF2_OK) return status;
+    cpu->registers[VF2_I960_G0_REGISTER + 7u] = fighter;
+    status = fight_start_u8(machine, fighter + 4u, descriptor_slot == UINT32_C(0x00500868) ? 0u : 1u);
+    if (status == VF2_OK) status = vf2_model2a_read(machine, fighter + 0x1b0u, &byte, 1u);
+    if (status == VF2_OK) status = fight_start_u8(machine, fighter + 0x1b1u, byte);
+    if (status != VF2_OK) return status;
+    round = byte;
+    *instructions += 7u;
+    /* cmpobg 13, r14 */
+    set_unsigned_condition(cpu, 13u, round);
+    if (round >= 13u) {
+        status = fight_start_u8(machine, fighter + 0x1b1u, round - 13u);
+        if (status != VF2_OK) return status;
+        *instructions += 3u;
+    }
+    status = vf2_model2a_write_u32(machine, fighter + 0x18u, side);
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, fighter + 0x1cu, 0u);
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, fighter + 0x20u, 0u);
+    if (status == VF2_OK) status = write_u16(machine, fighter + 0x26u, (uint16_t)facing);
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, fighter + 0x0cu, UINT32_C(0x00013f08));
+    if (status == VF2_OK) status = fight_start_u8(machine, fighter + 0x2au, 0u);
+    if (status == VF2_OK) status = write_u16(machine, fighter + 0x624u, 0u);
+    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, fighter, &word);
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(
+            machine, fighter, (word & UINT32_C(0xff000000)) | UINT32_C(0x80000000)
+        );
+    }
+    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, descriptor_slot, &descriptor);
+    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, descriptor, &word);
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, descriptor, word | UINT32_C(0x80000000));
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, descriptor + 0x0cu, UINT32_C(0x000640f4));
+    *instructions += 26u;
+    return status;
+}
+
+static vf2_status execute_fight_start_handler(vf2_model2a *machine,
+                                              vf2_i960_cpu *cpu,
+                                              uint64_t *instructions)
+{
+    uint32_t flags = 0u;
+    uint32_t pointer = 0u;
+    uint8_t round_mode = 0u;
+    uint8_t value = 0u;
+    uint64_t n = 0u;
+    vf2_status status = vf2_model2a_read_u32(machine, UINT32_C(0x00500068), &flags);
+
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, UINT32_C(0x00500068), flags & ~(UINT32_C(1) << 4u));
+    }
+    if (status != VF2_OK) return status;
+    n += 3u;
+    status = fight_start_fighter(machine, cpu, UINT32_C(0x00500804), UINT32_C(0xbf800000),
+                                 UINT32_C(0xc000), UINT32_C(0x00500868), &n);
+    if (status == VF2_OK) {
+        status = fight_start_fighter(machine, cpu, UINT32_C(0x00500808), UINT32_C(0x3f800000),
+                                     UINT32_C(0x4000), UINT32_C(0x0050086c), &n);
+    }
+    if (status == VF2_OK) status = write_u16(machine, UINT32_C(0x00508020), 0u);
+    if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00508040), 0u);
+    if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00508050), 0u);
+    if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00508008), 0u);
+    if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00520f90), 0u);
+    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, UINT32_C(0x00500804), &pointer);
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, pointer + 0x1230u, 0u);
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, pointer + 0x1234u, 0u);
+    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, UINT32_C(0x00500808), &pointer);
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, pointer + 0x1230u, 0u);
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, pointer + 0x1234u, 0u);
+    if (status == VF2_OK) status = vf2_model2a_read(machine, UINT32_C(0x00500056), &round_mode, 1u);
+    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, UINT32_C(0x00500068), &flags);
+    if (status != VF2_OK) return status;
+    n += 19u + 2u;
+
+    /* 0xd208: the round-mode branches. 0 and 2 mean the 0x11d84 / 0x11d8c
+     * script pointers, 1 and 2 set 0x500057 / 0x500058. */
+    if (round_mode == 1u ||
+        (round_mode != 2u && (flags & 4u) != 0u && (flags & 8u) != 0u)) {
+        set_equal_condition(cpu);
+        if (round_mode != 1u) {
+            n += 2u + 2u + 2u;
+        }
+        status = fight_start_u8(machine, UINT32_C(0x0050004c), 2u);
+        if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00500057), 0u);
+        if (status == VF2_OK) status = vf2_model2a_write_u32(machine, UINT32_C(0x0050005c), UINT32_C(0x00011d84));
+        if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00500058), 0u);
+        if (status == VF2_OK) status = vf2_model2a_write_u32(machine, UINT32_C(0x00500060), UINT32_C(0x00011d8c));
+        if (status == VF2_OK) status = vf2_model2a_read(machine, UINT32_C(0x00500059), &value, 1u);
+        if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00500052), value);
+        n += 13u;
+    } else if (round_mode == 2u) {
+        set_equal_condition(cpu);
+        n += 2u;
+        status = fight_start_u8(machine, UINT32_C(0x0050004c), 2u);
+        if (status == VF2_OK) status = vf2_model2a_read(machine, UINT32_C(0x00500059), &value, 1u);
+        if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00500052), value);
+        if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00500057), 1u);
+        if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00500058), 2u);
+        n += 9u;
+    } else if ((flags & 4u) == 0u) {
+        /* bbc 2 taken: cc NONE. */
+        cpu->arithmetic_control &= ~UINT32_C(7);
+        cpu->compare_result = VF2_I960_COMPARE_NONE;
+        n += 2u + 2u;
+        status = fight_start_u8(machine, UINT32_C(0x0050004c), 1u);
+        if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00500058), 0u);
+        if (status == VF2_OK) status = vf2_model2a_write_u32(machine, UINT32_C(0x00500060), UINT32_C(0x00011d8c));
+        if (status == VF2_OK) status = vf2_model2a_read(machine, UINT32_C(0x0050005a), &value, 1u);
+        if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00500052), value);
+        n += 8u;
+    } else {
+        /* bit 2 set, bit 3 clear: bbc 3 taken, cc NONE. */
+        cpu->arithmetic_control &= ~UINT32_C(7);
+        cpu->compare_result = VF2_I960_COMPARE_NONE;
+        n += 2u + 2u + 2u;
+        status = fight_start_u8(machine, UINT32_C(0x0050004c), 0u);
+        if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00500057), 0u);
+        if (status == VF2_OK) status = vf2_model2a_write_u32(machine, UINT32_C(0x0050005c), UINT32_C(0x00011d84));
+        if (status == VF2_OK) status = vf2_model2a_read(machine, UINT32_C(0x0050005a), &value, 1u);
+        if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00500052), value);
+        n += 9u;
+    }
+    if (status != VF2_OK) return status;
+
+    /* 0xd33c */
+    status = vf2_model2a_read_u32(machine, UINT32_C(0x00500068), &flags);
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, UINT32_C(0x00500068), flags | (UINT32_C(1) << 5u));
+    if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x00500030), 2u);
+    if (status == VF2_OK) status = vf2_model2a_read(machine, UINT32_C(0x0050002a), &value, 1u);
+    if (status == VF2_OK) status = fight_start_u8(machine, UINT32_C(0x0050002a), (uint32_t)value + 1u);
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, UINT32_C(0x00500240), 0u);
+    if (status != VF2_OK) return status;
+    n += 11u;
+    *instructions = n;
+    return VF2_OK;
+}
+
 vf2_status execute_frame_dispatch_tick(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu,
@@ -21214,143 +21377,23 @@ vf2_status execute_frame_dispatch_tick(
         return VF2_OK;
     }
     if (selector == UINT8_C(8)) {
-        uint32_t pointer = 0u;
-        uint32_t flags_value = 0u;
-        uint8_t task_mode = 0u;
-        uint8_t zero = 0u;
-        uint8_t one = UINT8_C(1);
-        uint8_t two = UINT8_C(2);
-        uint8_t next_selector = UINT8_C(9);
+        uint64_t handler_instructions = 0u;
 
         if (target != UINT32_C(0x0000d014)) {
             return VF2_ERROR_UNSUPPORTED;
         }
-        status = vf2_model2a_read_u32(machine, UINT32_C(0x00500068),
-                                      &flags_value);
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(
-                machine, UINT32_C(0x00500068),
-                flags_value & ~(UINT32_C(1) << 4u)
-            );
-        }
-        if (status == VF2_OK) {
-            status = phase16_update_descriptor(
-                machine, UINT32_C(0x00500804), UINT32_C(1) << 31u,
-                UINT32_C(0x00ffffff), 0u, 0
-            );
-        }
-        if (status == VF2_OK) {
-            status = phase16_update_descriptor(
-                machine, UINT32_C(0x00500868), UINT32_C(1) << 31u, 0u,
-                UINT32_C(0x000640f4), 1
-            );
-        }
-        if (status == VF2_OK) {
-            status = phase16_update_descriptor(
-                machine, UINT32_C(0x00500808), UINT32_C(1) << 31u,
-                UINT32_C(0x00ffffff), 0u, 0
-            );
-        }
-        if (status == VF2_OK) {
-            status = phase16_update_descriptor(
-                machine, UINT32_C(0x0050086c), UINT32_C(1) << 31u, 0u,
-                UINT32_C(0x000640f4), 1
-            );
-        }
-        if (status == VF2_OK) {
-            status = write_u16(machine, UINT32_C(0x00508020), 0u);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(machine, UINT32_C(0x00508040), &zero,
-                                       sizeof(zero));
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(machine, UINT32_C(0x00508050), &zero,
-                                       sizeof(zero));
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(machine, UINT32_C(0x00508008), &zero,
-                                       sizeof(zero));
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(machine, UINT32_C(0x00520f90), &zero,
-                                       sizeof(zero));
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(machine, UINT32_C(0x00500804),
-                                          &pointer);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(machine, pointer + UINT32_C(0x1230),
-                                           0u);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(machine, pointer + UINT32_C(0x1234),
-                                           0u);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(machine, UINT32_C(0x00500808),
-                                          &pointer);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(machine, pointer + UINT32_C(0x1230),
-                                           0u);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(machine, pointer + UINT32_C(0x1234),
-                                           0u);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read(machine, UINT32_C(0x00500056), &task_mode,
-                                      sizeof(task_mode));
-        }
-        if (status == VF2_OK && task_mode == two) {
-            status = vf2_model2a_write(machine, UINT32_C(0x0050004c), &two,
-                                       sizeof(two));
-            if (status == VF2_OK) {
-                status = vf2_model2a_read(machine, UINT32_C(0x00500059), &task_mode,
-                                          sizeof(task_mode));
-            }
-            if (status == VF2_OK) {
-                status = vf2_model2a_write(machine, UINT32_C(0x00500052),
-                                           &task_mode, sizeof(task_mode));
-            }
-            if (status == VF2_OK) {
-                status = vf2_model2a_write(machine, UINT32_C(0x00500057), &one,
-                                           sizeof(one));
-            }
-            if (status == VF2_OK) {
-                status = vf2_model2a_write(machine, UINT32_C(0x00500058), &two,
-                                           sizeof(two));
-            }
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(machine, UINT32_C(0x00500068),
-                                          &flags_value);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(
-                machine, UINT32_C(0x00500068),
-                flags_value | (UINT32_C(1) << 5u)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(machine, UINT32_C(0x00500030), &two,
-                                       sizeof(two));
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(machine, UINT32_C(0x0050002a),
-                                       &next_selector, sizeof(next_selector));
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(machine, UINT32_C(0x00500240), 0u);
-        }
+        status = execute_fight_start_handler(
+            machine, cpu, &handler_instructions
+        );
         if (status != VF2_OK) {
             return status;
         }
-        cpu->registers[3] = (uint32_t)next_selector;
+        /* 0xa6c0: ld, bbs, ldob, stob, shlo, st, ld, callx, then the
+         * handler and the final ret. */
         account_nested_procedure(cpu, UINT64_C(1), UINT64_C(1));
-        status = finish_recovered_procedure(machine, cpu, UINT64_C(400));
+        status = finish_recovered_procedure(
+            machine, cpu, UINT64_C(9) + handler_instructions
+        );
         if (status != VF2_OK) {
             return status;
         }
@@ -21360,7 +21403,7 @@ vf2_status execute_frame_dispatch_tick(
         report->iterations = UINT64_C(1);
         report->changed_values = UINT64_C(22);
         report->bytes_written = 96u;
-        report->recovered_instruction_count = UINT64_C(400);
+        report->recovered_instruction_count = UINT64_C(9) + handler_instructions;
         report->recovered_procedure_calls = UINT64_C(1);
         report->recovered_procedure_returns = UINT64_C(2);
         report->cpu_poststate_applied = 1;

@@ -57,32 +57,83 @@ vf2_status vf2_orchestrator_apply_default_limits(
 );
 
 #ifdef VF2_TEXTURE_BRIDGE_INTERNAL_H
+/* Condition code 0x4bfe0 leaves at its RET, path by path:
+ *   - runtime flag bit 16, modes 12/13, and modes whose bit (mode mod 32)
+ *     is set in 0xc0, 0xc000 or 0xc leave through a taken BBS or CMPOBE,
+ *     so EQUAL;
+ *   - other modes than 9 end on CMPOBNE mode, 9;
+ *   - mode 9 ends EQUAL when byte 0x500064 is 6 or 8, else on
+ *     CMPOBL byte 0x500031, 8. */
+static inline vf2_status vf2_texture_default_limits_condition(
+    const vf2_model2a *machine,
+    uint32_t *left,
+    uint32_t *right
+)
+{
+    uint32_t runtime_flags = 0u;
+    uint8_t display_mode = 0u;
+    uint8_t field_50064 = 0u;
+    uint8_t field_50031 = 0u;
+    uint32_t bit = 0u;
+    vf2_status status = vf2_model2a_read_u32(
+        machine, VF2_ORCHESTRATOR_RUNTIME_FLAGS, &runtime_flags
+    );
+
+    if (status == VF2_OK) {
+        status = vf2_model2a_read(machine, VF2_ORCHESTRATOR_DISPLAY_MODE,
+                                  &display_mode, sizeof(display_mode));
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_read(machine, VF2_ORCHESTRATOR_FIELD_50064,
+                                  &field_50064, sizeof(field_50064));
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_read(machine, VF2_ORCHESTRATOR_FIELD_50031,
+                                  &field_50031, sizeof(field_50031));
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    bit = UINT32_C(1) << ((uint32_t)display_mode % UINT32_C(32));
+    *left = 0u;
+    *right = 0u;
+    if ((runtime_flags & (UINT32_C(1) << 16u)) != 0u ||
+        display_mode == UINT8_C(12) || display_mode == UINT8_C(13) ||
+        (bit & UINT32_C(0x0000c0cc)) != 0u) {
+        return VF2_OK;
+    }
+    if (display_mode != UINT8_C(9)) {
+        *left = display_mode;
+        *right = 9u;
+    } else if (field_50064 != UINT8_C(6) && field_50064 != UINT8_C(8)) {
+        *left = field_50031;
+        *right = 8u;
+    }
+    return VF2_OK;
+}
+
 static inline vf2_status vf2_texture_default_limits_return(
     vf2_i960_cpu *cpu,
     vf2_model2a *machine
 )
 {
-    uint8_t display_mode = 0u;
+    uint32_t left = 0u;
+    uint32_t right = 0u;
     vf2_status status = VF2_OK;
 
     if (cpu == NULL || machine == NULL) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
     if (cpu->ip == VF2_ORCHESTRATOR_LIMITS_ENTRY) {
-        status = vf2_model2a_read(
-            machine,
-            VF2_ORCHESTRATOR_DISPLAY_MODE,
-            &display_mode,
-            sizeof(display_mode)
-        );
+        status = vf2_texture_default_limits_condition(machine, &left, &right);
         if (status != VF2_OK) {
             return status;
         }
         cpu->arithmetic_control &= ~UINT32_C(7);
-        if (display_mode < UINT8_C(9)) {
+        if (left < right) {
             cpu->arithmetic_control |= UINT32_C(4);
             cpu->compare_result = VF2_I960_COMPARE_LESS;
-        } else if (display_mode > UINT8_C(9)) {
+        } else if (left > right) {
             cpu->arithmetic_control |= UINT32_C(1);
             cpu->compare_result = VF2_I960_COMPARE_GREATER;
         } else {
