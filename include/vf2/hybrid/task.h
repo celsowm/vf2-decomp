@@ -23,7 +23,8 @@ typedef enum vf2_hybrid_task_kind {
     VF2_HYBRID_TASK_COLI,
     VF2_HYBRID_TASK_KEY,
     VF2_HYBRID_TASK_SIDE,
-    VF2_HYBRID_TASK_RECORD
+    VF2_HYBRID_TASK_RECORD,
+    VF2_HYBRID_TASK_SAMPLING
 } vf2_hybrid_task_kind;
 
 typedef struct vf2_hybrid_task_report {

@@ -33839,6 +33839,8 @@ const char *vf2_hybrid_task_kind_name(vf2_hybrid_task_kind kind)
         return "fa_side";
     case VF2_HYBRID_TASK_RECORD:
         return "fa_record";
+    case VF2_HYBRID_TASK_SAMPLING:
+        return "sampling";
     case VF2_HYBRID_TASK_NONE:
     default:
         return "none";
