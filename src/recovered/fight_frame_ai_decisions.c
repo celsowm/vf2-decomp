@@ -872,6 +872,12 @@ static void side_crouch(fr_ctx *x)
     }
 }
 
+static void side_start_crouch(fr_ctx *x)
+{
+    x->cpu->ip = 0x411f0u;
+    fr_call(x, 0x43104u, side_crouch);
+}
+
 static void side_crouch_and_cover(fr_ctx *x)
 {
     x->cpu->ip = 0x430e4u;
@@ -1205,6 +1211,7 @@ vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x42ed4u) act = side_start_approach;
         if (target == 0x42ed0u) act = side_idle_action;
         if (target == 0x422d4u && side_react_action_supported(&x)) act = side_react_action;
+        if (target == 0x411ecu) act = side_start_crouch;
         if (target == 0x411f4u) act = side_guard_defensive;
         if (target == 0x401ccu && side_recovery_delay_supported(&x)) act = side_recovery_delay;
         if (target == 0x40a10u) act = side_start_fixed_action;
