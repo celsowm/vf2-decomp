@@ -272,6 +272,9 @@ vf2_status write_u16(vf2_model2a *machine, uint32_t address, uint16_t value);
 vf2_status read_u16(const vf2_model2a *machine, uint32_t address, uint16_t *value);
 vf2_status finish_recovered_procedure(vf2_model2a *machine, vf2_i960_cpu *cpu, uint64_t instructions);
 
+/* Camera task 0x1d458, scripted-move path (camera_script_task.c). */
+vf2_status execute_camera_script_task(vf2_model2a *machine, vf2_i960_cpu *cpu, uint64_t *instructions);
+
 /* TEXTURE Subsystem */
 vf2_status execute_texture_byte_run(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
 vf2_status execute_texture_byte_decode(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
