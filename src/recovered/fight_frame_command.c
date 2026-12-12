@@ -11,7 +11,7 @@
  *
  * The command pattern matcher that the bal targets 0x1c6cc, 0x1c6ec,
  * 0x1c70c and 0x1c758 run (a byte-code walk over the fighter's command
- * table) is not translated: reaching it marks the run unsupported, and
+ * table) is incomplete: unsupported operations stop the run, and
  * fr_key_task_run rolls the frame back so the interpreter can take it. */
 #include "fight_frame_internal.h"
 
@@ -41,9 +41,243 @@ static uint32_t cm_ring(fr_ctx *x, uint32_t index, uint32_t field)
     return FR_G(x, 7) + CM_RING + index * 4u + field;
 }
 
-/* The command pattern matcher: not translated. */
+/* Matcher entry points that are not yet translated. */
 static void cm_matcher(fr_ctx *x)
 {
+    fr_unsupported(x);
+}
+
+/* Release-pattern operations reached by the stage-two opponent's input
+ * history. The command data has its own grammar: operands are decoded
+ * directly here, with alternatives stored on the original scratch stack. */
+typedef struct cm_pattern {
+    uint32_t r8, r9, r10, cursor;
+    uint32_t base_sp;
+} cm_pattern;
+
+static uint32_t cm_pattern_operand(fr_ctx *x, uint32_t pointer, uint32_t size)
+{
+    uint32_t value = 0u;
+    uint32_t index = 0u;
+    for (index = 0u; index < size; ++index) {
+        value |= fr_ldob(x, pointer + index) << (8u * index);
+    }
+    return value;
+}
+
+static void cm_pattern_save(fr_ctx *x, const cm_pattern *p, uint32_t sp)
+{
+    fr_st(x, sp, p->r8);
+    fr_st(x, sp + 4u, p->r9);
+    fr_st(x, sp + 8u, p->r10);
+    fr_st(x, sp + 12u, p->cursor);
+}
+
+/* 0x1d0c8: move to the preceding input sample, unless the budget or
+ * history cursor refuses it. Return 0 to unwind the current alternative. */
+static int cm_pattern_history(fr_ctx *x, cm_pattern *p)
+{
+    const uint32_t limit = FR_G(x, 5);
+    uint32_t stop = 0u;
+    uint32_t pivot = 0u;
+    uint32_t release = 0u;
+    int32_t wrapped = 0;
+
+    FR_G(x, 5) = limit - 1u;
+    fr_cmpi(x, 0u, limit);
+    fr_n(x, 2u);
+    if ((int32_t)limit <= 0) return 0;
+    stop = fr_ldob(x, FR_G(x, 13) + 0x40u);
+    fr_cmpo(x, p->cursor, stop);
+    fr_n(x, 2u);
+    if (p->cursor == stop) return 0;
+
+    p->cursor = (p->cursor - 1u) & 63u;
+    p->r8 = fr_ldob(x, cm_ring(x, p->cursor, 0u)) & 0xf0u;
+    release = fr_ldob(x, cm_ring(x, p->cursor, 2u));
+    pivot = fr_ldob(x, cm_g7(x, 0x1242u));
+    fr_n(x, 10u);
+    fr_cmpo(x, pivot, p->cursor);
+    fr_n(x, 1u);
+    if (pivot <= p->cursor) { ++wrapped; fr_n(x, 1u); }
+    fr_cmpo(x, pivot, stop);
+    fr_n(x, 1u);
+    if (pivot >= stop) { ++wrapped; fr_n(x, 1u); }
+    fr_cmpo(x, stop, p->cursor);
+    fr_n(x, 1u);
+    if (stop <= p->cursor) { --wrapped; fr_n(x, 1u); }
+    fr_cmpi(x, 1u, (uint32_t)wrapped);
+    fr_n(x, 1u);
+    if (wrapped >= 1) {
+        p->r9 = release & 0xf0u;
+        fr_n(x, 3u);
+        return 1;
+    }
+    p->r9 = release & fr_ldob(x, FR_G(x, 13) + 0x42u);
+    stop = release & fr_ldob(x, FR_G(x, 13) + 0x43u);
+    fr_cmpo(x, p->r9, stop);
+    fr_n(x, 5u);
+    if (p->r9 != stop) return 0;
+    fr_n(x, 1u);
+    return 1;
+}
+
+static int cm_pattern_pop(fr_ctx *x, cm_pattern *p)
+{
+    const uint32_t sp = x->cpu->registers[1];
+    uint32_t back = 0u;
+    uint32_t kind = 0u;
+
+    fr_cmpo(x, sp, p->base_sp);
+    fr_n(x, 2u);
+    if (sp <= p->base_sp) {
+        back = sp - 20u;
+        FR_G(x, 4) = fr_ld(x, back + 16u);
+        x->cpu->registers[1] = back;
+        fr_n(x, 5u);
+        return 0;
+    }
+    back = sp - 32u;
+    kind = fr_ldos(x, back + 30u);
+    fr_cmpo(x, 0u, kind);
+    fr_n(x, 3u);
+    if (kind == 0u) {
+        p->r8 = fr_ld(x, back);
+        p->r9 = fr_ld(x, back + 4u);
+        p->r10 = fr_ld(x, back + 8u);
+        p->cursor = fr_ld(x, back + 12u);
+        FR_G(x, 2) = fr_ld(x, back + 16u);
+        FR_G(x, 3) = fr_ld(x, back + 20u);
+        FR_G(x, 5) = fr_ld(x, back + 28u);
+        fr_n(x, 3u);
+    }
+    FR_G(x, 4) = fr_ld(x, back + 24u);
+    x->cpu->registers[1] = back;
+    fr_n(x, 3u);
+    return 1;
+}
+
+/* 0x1c6ec: try the bounded release pattern. Other tables, match
+ * results, and general command opcodes remain unsupported. */
+static void cm_release_pattern_1c6ec(fr_ctx *x, const cm_regs *r)
+{
+    const uint32_t task = FR_G(x, 13);
+    const uint32_t initial_sp = x->cpu->registers[1];
+    uint32_t i;
+    cm_pattern p;
+
+    if (task != 0x00510880u || FR_G(x, 7) != 0x00512980u ||
+        FR_G(x, 0) != 0u || FR_G(x, 4) != 0x36004u ||
+        fr_ldob(x, 0x00500054u) != 2u || fr_ldob(x, 0x00500030u) != 9u ||
+        initial_sp < VF2_WORK_RAM_BASE ||
+        initial_sp > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - 0x180u) {
+        fr_unsupported(x);
+        return;
+    }
+
+    FR_G(x, 14) = 0x1c3c8u;
+    fr_stob(x, task + 0x42u, 0xf4u);
+    fr_stob(x, task + 0x43u, 0xffu);
+    fr_stob(x, task + 0x40u, fr_ldob(x, cm_g7(x, 0x1205u)));
+    fr_n(x, 9u);
+
+    p.r8 = r->r8;
+    p.r9 = r->r9;
+    p.r10 = r->r10;
+    p.cursor = 0u; /* Fresh command frame: the measured BAL has unused r11. */
+    p.base_sp = initial_sp + 20u;
+    cm_pattern_save(x, &p, initial_sp);
+    fr_st(x, initial_sp + 16u, FR_G(x, 4));
+    x->cpu->registers[1] = p.base_sp;
+    fr_st(x, task + 0x1214u, p.base_sp);
+    p.cursor = (fr_ldob(x, cm_g7(x, CM_READ)) - 1u) & 63u;
+    p.r8 &= 0xf0u;
+    p.r9 &= 0xf0u;
+    FR_G(x, 5) = (p.cursor - fr_ldob(x, cm_g7(x, 0x1242u))) & 63u;
+    p.r10 = 0u;
+    fr_n(x, 19u);
+    if (fr_bit(x, 6u, fr_ldob(x, fr_ld(x, 0x0050016cu) + 0x3351u))) {
+        p.r10 = p.r8;
+        fr_n(x, 1u);
+    }
+    FR_G(x, 2) = 0u;
+    FR_G(x, 3) = 0u;
+    fr_n(x, 2u);
+
+    for (i = 0u; i < 128u && x->status == VF2_OK; ++i) {
+        const uint32_t pointer = FR_G(x, 4);
+        const uint32_t op = fr_ldob(x, pointer);
+        const uint32_t target = fr_ld(x, 0x1d250u + op * 4u);
+        int reject = 0;
+        fr_n(x, 3u);
+        switch (target) {
+        case 0x1ca08u: {
+            const uint32_t condition = cm_pattern_operand(x, pointer + 1u, 2u);
+            fr_cmpo(x, condition, FR_G(x, 0));
+            fr_n(x, 5u);
+            if (condition == FR_G(x, 0)) {
+                FR_G(x, 4) = cm_pattern_operand(x, pointer + 3u, 4u);
+                fr_n(x, 12u);
+            } else {
+                FR_G(x, 4) = pointer + 7u;
+                fr_n(x, 2u);
+            }
+            break;
+        }
+        case 0x1ca54u: {
+            const uint32_t sp = x->cpu->registers[1];
+            if (sp - p.base_sp >= 320u) {
+                fr_unsupported(x);
+                return;
+            }
+            x->cpu->registers[1] = sp + 32u;
+            cm_pattern_save(x, &p, sp);
+            fr_st(x, sp + 16u, FR_G(x, 2));
+            fr_st(x, sp + 20u, FR_G(x, 3));
+            fr_st(x, sp + 24u, cm_pattern_operand(x, pointer + 1u, 4u));
+            fr_st(x, sp + 28u, FR_G(x, 5));
+            FR_G(x, 4) = pointer + 5u;
+            fr_n(x, 18u);
+            break;
+        }
+        case 0x1c7f0u:
+            fr_cmpo(x, 0u, p.r9);
+            fr_n(x, 1u);
+            if (p.r9 != 0u) {
+                fr_unsupported(x);
+                return;
+            }
+            reject = !cm_pattern_history(x, &p);
+            break;
+        case 0x1c84cu: {
+            uint32_t bits = fr_ldob(x, pointer + 1u);
+            const uint32_t mode = fr_ldob(x, pointer + 2u);
+
+            fr_n(x, 5u);
+            if (fr_bit(x, 0u, mode)) { bits |= 1u << (r->r6 & 31u); fr_n(x, 1u); }
+            if (fr_bit(x, 1u, mode)) { bits |= 1u << (r->r7 & 31u); fr_n(x, 1u); }
+            fr_cmpo(x, bits, p.r8);
+            if (p.r8 == bits) {
+                p.r10 = bits;
+                FR_G(x, 4) = pointer + 3u;
+                fr_n(x, 3u);
+            } else {
+                fr_cmpo(x, p.r10, p.r8);
+                fr_n(x, 1u);
+                if (p.r10 != p.r8) {
+                    fr_unsupported(x);
+                    return;
+                }
+                reject = !cm_pattern_history(x, &p);
+            }
+            break;
+        }
+        default:
+            fr_unsupported(x);
+            return;
+        }
+        if (reject && !cm_pattern_pop(x, &p)) return;
+    }
     fr_unsupported(x);
 }
 
@@ -692,9 +926,11 @@ other:
             return 1;
         }
     }
-    cm_matcher(x);
-    *exit = CM_EXIT_RET;
-    return 0;
+    FR_G(x, 0) = 0u;
+    fr_n(x, 1u);
+    cm_release_pattern_1c6ec(x, r);
+    fr_n(x, 1u);  /* back to 0x1c488 */
+    return 1;
 }
 
 /* 0x1c114 onwards: replay the records the read cursor has not reached. */

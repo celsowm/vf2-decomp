@@ -114,11 +114,18 @@ the next sweep dispatches the human-side update and returns in
 lockstep (136 native i960-equivalent instructions through the next
 dispatch). The CPU-controlled side then reaches the unrecovered AI
 at `0x3d44c`. Continuing only the ROM reference confirms 30 sustained
-phase-9 frames. The tool-only device is not part of the native game.
+phase-9 frames. To test the human input while the opponent AI is
+unfinished, the diagnostic then restores the two machines to the
+same live state and switches the opponent to human control in the
+fixture only. Its UP press and release match in 12 consecutive
+phase-9 frames, changing `0x0505` to `0x02d5` and `0x02d6`. This
+covers the opponent's release-pattern traversal in recovered C,
+not general command matching. The tool-only device is not part of
+the native game.
 
 Existing hybrid runtime blocks still interpret some instructions
-between phases 1 and 9. The command-pattern matcher remains unsupported
-and the measured punch input is refused at `0x1b9dc` on the result route.
+between phases 1 and 9. General command matching and the CPU opponent are still incomplete.
+The measured punch input is refused at `0x1b9dc` in the diagnostic.
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 

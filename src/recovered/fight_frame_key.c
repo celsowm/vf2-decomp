@@ -7,8 +7,8 @@
  * zero unless the descriptor word enables that side) and runs the
  * per-fighter command step 0x1bac8 twice, swapping g7 and g8 between.
  *
- * 0x1bac8 is in fight_frame_command.c. Its command matcher is not
- * translated, so fr_key_task_run rolls a frame that reaches it back. */
+ * 0x1bac8 is in fight_frame_command.c. fr_key_task_run rolls back a
+ * frame that reaches an unsupported command matcher operation. */
 #include "fight_frame_internal.h"
 
 #define KEY_ENTRY UINT32_C(0x0001b9ac)
@@ -18,6 +18,7 @@
 #define KEY_SAVE_START 0x190u
 #define KEY_SAVE_SIZE 0x1170u
 #define KEY_TASK_SAVE 0x48u
+#define KEY_MATCH_STACK_SAVE 0x200u
 
 /* One side's input byte: `enable` is the descriptor bit for the side,
  * `control` the 0x50a0b8/9 byte, `task` the side's player task slot. */
@@ -114,13 +115,17 @@ int fr_key_task_supported(fr_ctx *x)
     return ip == KEY_ENTRY || ip == KEY_BODY;
 }
 
-/* The command step's matcher is not translated, so a frame that reaches
- * it is rolled back: the cpu, both fighters' command state and the task
- * descriptor go back to how they were and the call reports unsupported. */
+/* On an unsupported command, restore the CPU, both fighters' command
+ * state, the scheduler's task descriptor, and the matcher scratch stack. */
 vf2_status fr_key_task_run(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     static uint8_t saved[2][KEY_SAVE_SIZE];
     static uint8_t task_saved[KEY_TASK_SAVE];
+    uint8_t saved_stack[KEY_MATCH_STACK_SAVE];
+    const uint32_t stack = cpu->registers[1];
+    const int needs_stack = cpu->registers[29] == 0x00510880u &&
+        stack >= VF2_WORK_RAM_BASE &&
+        stack <= VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - KEY_MATCH_STACK_SAVE;
     const vf2_i960_cpu before = *cpu;
     const uint32_t task = cpu->registers[16u + 13u];
     uint32_t fighter[2] = {0u, 0u};
@@ -141,6 +146,10 @@ vf2_status fr_key_task_run(vf2_model2a *m, vf2_i960_cpu *cpu)
     if (status != VF2_OK) {
         return status;
     }
+    if (needs_stack) {
+        status = vf2_model2a_read(m, stack, saved_stack, sizeof(saved_stack));
+        if (status != VF2_OK) return status;
+    }
     status = fr_run_entered(m, cpu, fr_key_task_1b9ac);
     if (status == VF2_ERROR_UNSUPPORTED) {
         *cpu = before;
@@ -149,6 +158,10 @@ vf2_status fr_key_task_run(vf2_model2a *m, vf2_i960_cpu *cpu)
                                   KEY_SAVE_SIZE) != VF2_OK) {
                 return VF2_ERROR_OUT_OF_BOUNDS;
             }
+        }
+        if (needs_stack &&
+            vf2_model2a_write(m, stack, saved_stack, sizeof(saved_stack)) != VF2_OK) {
+            return VF2_ERROR_OUT_OF_BOUNDS;
         }
         if (vf2_model2a_write(m, task, task_saved, KEY_TASK_SAVE) != VF2_OK) {
             return VF2_ERROR_OUT_OF_BOUNDS;

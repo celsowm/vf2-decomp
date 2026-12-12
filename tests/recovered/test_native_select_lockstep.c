@@ -202,6 +202,66 @@ cleanup:
     vf2_i960_snapshot_destroy(&fight);
 }
 
+/* Isolate real player input from the unrecovered opponent AI. This
+ * changes a side's control mode in the fixture, never in the game. */
+static void check_stage_two_human_input(vf2_i960_cpu *reference_cpu,
+                                         vf2_i960_cpu *native_cpu,
+                                         vf2_native_runtime_state *state,
+                                         vf2_tgp_lle device[2])
+{
+    const uint8_t human_control = 5u;
+    vf2_i960_snapshot checkpoint;
+    uint32_t fighter = 0u;
+    uint32_t action = 0u;
+    uint8_t phase = 0u;
+
+    vf2_i960_snapshot_init(&checkpoint);
+    CHECK(vf2_i960_snapshot_capture(&checkpoint, reference_cpu,
+                                    &reference_machine) == VF2_OK);
+    if (failures == 0) {
+        CHECK(vf2_i960_snapshot_restore(&checkpoint, native_cpu,
+                                        &native_machine) == VF2_OK);
+    }
+    vf2_i960_snapshot_destroy(&checkpoint);
+    if (failures != 0) return;
+
+    device[1] = device[0];
+    CHECK(vf2_tgp_lle_attach(&device[1], &native_machine) == VF2_OK);
+    CHECK(vf2_native_runtime_initialize(state, 4u) == VF2_OK);
+    CHECK(vf2_model2a_write(&reference_machine, UINT32_C(0x0050a0b9),
+                            &human_control, sizeof(human_control)) == VF2_OK);
+    CHECK(vf2_model2a_write(&native_machine, UINT32_C(0x0050a0b9),
+                            &human_control, sizeof(human_control)) == VF2_OK);
+    CHECK(vf2_model2a_read_u32(&native_machine, UINT32_C(0x00500804),
+                               &fighter) == VF2_OK);
+    CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u,
+                               &action) == VF2_OK);
+    CHECK((action & 0xffffu) == 0x0505u);
+    for (unsigned frame = 0; failures == 0 && frame < 12u; ++frame) {
+        if (frame == 0u || frame == 4u) {
+            const uint32_t input = frame == 0u ? VF2_PLATFORM_BUTTON_UP : 0u;
+            CHECK(vf2_model2a_set_input(&reference_machine, input) == VF2_OK);
+            CHECK(vf2_model2a_set_input(&native_machine, input) == VF2_OK);
+        }
+        if (!next_fight_frame(reference_cpu, native_cpu, state)) {
+            CHECK(0);
+            return;
+        }
+        CHECK(vf2_model2a_read(&native_machine, UINT32_C(0x00500030),
+                               &phase, sizeof(phase)) == VF2_OK);
+        CHECK(phase == 9u);
+        if (frame == 1u || frame == 5u) {
+            CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u,
+                                       &action) == VF2_OK);
+            CHECK((action & 0xffffu) == (frame == 1u ? 0x02d5u : 0x02d6u));
+        }
+    }
+    if (failures == 0) {
+        printf("stage-two TGP diagnostic: 12 matching live fight frames "
+               "with opponent AI disabled; UP changes 0505 -> 02d5 -> 02d6\n");
+    }
+}
+
 /* The short no-device test above has a stale sphere table. This independent
  * diagnostic enables the tool-only TGP after stage-2 initialization, using
  * the booted device from fighter select. The CPU reached this checkpoint
@@ -270,13 +330,15 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
     CHECK(report.native_recovered_instructions == UINT64_C(136));
     if (failures != 0) goto cleanup_tgp;
 
-    /* Check that the reference stays in phase 9 instead of merely
-     * crossing the phase-9 marker before an automatic result. */
+    /* Continue the original to the 30th fight handler. Lockstep
+     * already covered two fight boundaries before the AI task. Park
+     * at the scheduler entry immediately after the 30th handler. */
     CHECK(vf2_hybrid_frame_wait_initialize(&wait, 4u) == VF2_OK);
-    for (unsigned step = 0u; failures == 0 && live_frames < 30u &&
-                             step < 4000000u; ++step) {
+    live_frames = 2u;
+    for (unsigned step = 0u; failures == 0 && step < 4000000u; ++step) {
         vf2_hybrid_frame_wait_report wait_report;
 
+        if (live_frames == 30u && reference_cpu->ip == PHASE16_RETURN) break;
         CHECK(vf2_hybrid_frame_wait_observe(&reference_machine, reference_cpu,
                                            &wait, &wait_report) == VF2_OK);
         if (wait_report.interrupt_injected) continue;
@@ -288,12 +350,13 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
         }
         CHECK(vf2_i960_step(reference_cpu, &reference_machine, NULL) == VF2_OK);
     }
-    CHECK(live_frames == 30u);
+    CHECK(live_frames == 30u && reference_cpu->ip == PHASE16_RETURN);
     CHECK(device[0].unimplemented == 0u && device[1].unimplemented == 0u);
     if (failures == 0) {
         printf("stage-two TGP diagnostic: 30 consecutive reference fight "
                "frames; native lockstep through human-side dispatch to "
                "opponent AI at 0x3d44c\n");
+        check_stage_two_human_input(reference_cpu, native_cpu, state, device);
     }
 
 cleanup_tgp:
