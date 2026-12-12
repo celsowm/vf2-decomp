@@ -18904,6 +18904,8 @@ typedef struct select_tick_plan {
     int write_latch_a;
     int write_latch_b;
     int timer_running_low;
+    int forced_pick;
+    int forced_pick_skipped;
     uint32_t player1_state_address;
     uint32_t player1_state_value;
     uint32_t player2_state_address;
@@ -19181,7 +19183,21 @@ static vf2_status plan_select_tick(vf2_model2a *machine,
         }
         n += UINT64_C(10);
         if ((int32_t)plan->counter <= 0) {
-            return VF2_ERROR_UNSUPPORTED;
+            uint32_t busy = 0u;
+
+            /* 0xcb58..0xcb60: at zero the pick is forced, unless the
+             * video command at 0x00550000 is still marked busy (1). */
+            status = vf2_model2a_read_u32(machine, UINT32_C(0x00550000),
+                                          &busy);
+            if (status != VF2_OK) {
+                return status;
+            }
+            n += UINT64_C(2);
+            if (busy == UINT32_C(1)) {
+                plan->forced_pick_skipped = 1;
+            } else {
+                plan->forced_pick = 1;
+            }
         }
         plan->timer_running_low = 1;
         plan->player1_state_value = word & ~UINT32_C(0x2);
@@ -19215,6 +19231,410 @@ static vf2_status plan_select_tick(vf2_model2a *machine,
     n += UINT64_C(6);
     plan->instructions = n;
     return VF2_OK;
+}
+
+/* 0xcb64..0xcc14 (player 1) and 0xcc18..0xccc8 (player 2): reset a
+ * player record for the fight that the forced pick starts. */
+static vf2_status select_forced_pick_reset_player(vf2_model2a *machine,
+                                                  vf2_i960_cpu *cpu,
+                                                  uint32_t record_slot,
+                                                  uint8_t side,
+                                                  uint32_t facing,
+                                                  uint16_t heading,
+                                                  uint32_t task_slot,
+                                                  uint64_t *instructions)
+{
+    const uint8_t zero_byte = 0u;
+    uint32_t record = 0u;
+    uint32_t task = 0u;
+    uint32_t word = 0u;
+    uint8_t character = 0u;
+    vf2_status status = vf2_model2a_read_u32(machine, record_slot, &record);
+
+    if (status == VF2_OK) {
+        cpu->registers[VF2_I960_G0_REGISTER + 7u] = record;
+        status = vf2_model2a_write(machine, record + UINT32_C(4), &side,
+                                   sizeof(side));
+    }
+    if (status == VF2_OK) {
+        status = select_read_u8(machine, record + UINT32_C(0x1b0),
+                                &character);
+    }
+    *instructions += UINT64_C(7);
+    if (status == VF2_OK && character >= UINT8_C(13)) {
+        character = (uint8_t)(character - UINT8_C(13));
+        *instructions += UINT64_C(3);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write(machine, record + UINT32_C(0x1b1),
+                                   &character, sizeof(character));
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, record + UINT32_C(0x18),
+                                       facing);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, record + UINT32_C(0x1c), 0u);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, record + UINT32_C(0x20), 0u);
+    }
+    if (status == VF2_OK) {
+        status = write_u16(machine, record + UINT32_C(0x26), heading);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, record + UINT32_C(0xc),
+                                       UINT32_C(0x00013f08));
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write(machine, record + UINT32_C(0x2a),
+                                   &zero_byte, sizeof(zero_byte));
+    }
+    if (status == VF2_OK) {
+        status = write_u16(machine, record + UINT32_C(0x624), 0u);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(machine, record, &word);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(
+            machine, record,
+            (word & UINT32_C(0xff000000)) | (UINT32_C(1) << 31u));
+    }
+    /* The record's task: mark it live and point it at 0x640f4. */
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(machine, task_slot, &task);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(machine, task, &word);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, task,
+                                       word | (UINT32_C(1) << 31u));
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, task + UINT32_C(0xc),
+                                       UINT32_C(0x000640f4));
+    }
+    *instructions += UINT64_C(26);
+    return status;
+}
+
+static vf2_status select_update_indirect(vf2_model2a *machine,
+                                         uint32_t slot, uint32_t clear_mask)
+{
+    uint32_t pointer = 0u;
+    uint32_t word = 0u;
+    vf2_status status = vf2_model2a_read_u32(machine, slot, &pointer);
+
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(machine, pointer, &word);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, pointer, word & ~clear_mask);
+    }
+    return status;
+}
+
+/* 0xcb64..0xcedc: the select timer ran out, so the cursors are taken as
+ * the picks and the fight is set up. Runs inside the 0xc7ec frame; the
+ * calls to 0x1fffc and 0x4b410 go through their recovered bodies, which
+ * count their own instructions. */
+static vf2_status execute_select_forced_pick(vf2_model2a *machine,
+                                             vf2_i960_cpu *cpu,
+                                             uint64_t *instructions)
+{
+    vf2_hybrid_bridge_report child;
+    uint32_t row = 0u;
+    uint32_t column = 0u;
+    uint32_t offset = 0u;
+    uint32_t pointer = 0u;
+    uint32_t word = 0u;
+    uint32_t random = 0u;
+    uint32_t profile_base = 0u;
+    uint8_t byte = 0u;
+    uint8_t profile = 0u;
+    uint16_t half = 0u;
+    uint64_t n = 0u;
+    vf2_status status = VF2_OK;
+
+    status = select_forced_pick_reset_player(
+        machine, cpu, UINT32_C(0x00500804), UINT8_C(0),
+        UINT32_C(0xbf800000), UINT16_C(0xc000), UINT32_C(0x00500868), &n);
+    if (status == VF2_OK) {
+        status = select_forced_pick_reset_player(
+            machine, cpu, UINT32_C(0x00500808), UINT8_C(1),
+            UINT32_C(0x3f800000), UINT16_C(0x4000), UINT32_C(0x0050086c),
+            &n);
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+
+    /* 0xcccc..0xccdc + 0x8ef0: fill 48 rows of 62 tiles with 0x20. */
+    for (row = 0u; status == VF2_OK && row < UINT32_C(48); ++row) {
+        for (column = 0u; status == VF2_OK && column < UINT32_C(62);
+             ++column) {
+            status = write_u16(machine,
+                               UINT32_C(0x01000000) + row * UINT32_C(0x80) +
+                                   column * UINT32_C(2),
+                               UINT16_C(0x20));
+        }
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    cpu->registers[VF2_I960_G0_REGISTER + 9u] =
+        UINT32_C(0x01000000) + UINT32_C(48) * UINT32_C(0x80);
+    cpu->registers[VF2_I960_G0_REGISTER] = UINT32_C(62);
+    cpu->registers[VF2_I960_G0_REGISTER + 1u] = 0u;
+    account_nested_procedure(cpu, UINT64_C(1), UINT64_C(1));
+    n += UINT64_C(4) +
+         (UINT64_C(2) + UINT64_C(48) * (UINT64_C(5) + UINT64_C(4) * 62u));
+
+    /* 0xcce0..0xcd54: next selector 22 for the attract side, clear two
+     * scroll words and fill 49 command slots with 0xc007c007. */
+    byte = UINT8_C(22);
+    status = vf2_model2a_write(machine, UINT32_C(0x00500048), &byte,
+                               sizeof(byte));
+    if (status == VF2_OK) {
+        status = write_u16(machine, UINT32_C(0x0100a004), 0u);
+    }
+    if (status == VF2_OK) {
+        status = write_u16(machine, UINT32_C(0x0100a00c), 0u);
+    }
+    for (offset = 0u; status == VF2_OK && offset < UINT32_C(0x1880);
+         offset += UINT32_C(4)) {
+        status = vf2_model2a_write_u32(machine, UINT32_C(0x01004000) + offset,
+                                       UINT32_C(0xc007c007));
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    n += UINT64_C(15) + UINT64_C(49) * UINT64_C(11);
+
+    /* 0xcd58..0xcdf0: clear the live bit of the three cursor records and
+     * bit 0 of both player states, advance the selector, and clear bits
+     * 24 and 26 of the round state. */
+    status = select_update_indirect(machine, UINT32_C(0x00500838),
+                                    UINT32_C(1) << 31u);
+    if (status == VF2_OK) {
+        status = select_update_indirect(machine, UINT32_C(0x0050083c),
+                                        UINT32_C(1) << 31u);
+    }
+    if (status == VF2_OK) {
+        status = select_update_indirect(machine, UINT32_C(0x00500840),
+                                        UINT32_C(1) << 31u);
+    }
+    if (status == VF2_OK) {
+        status = select_update_indirect(machine, UINT32_C(0x0050083c),
+                                        UINT32_C(1));
+    }
+    if (status == VF2_OK) {
+        status = select_update_indirect(machine, UINT32_C(0x00500840),
+                                        UINT32_C(1));
+    }
+    if (status == VF2_OK) {
+        status = select_read_u8(machine, UINT32_C(0x0050002a), &byte);
+    }
+    if (status == VF2_OK) {
+        byte = (uint8_t)(byte + 1u);
+        status = vf2_model2a_write(machine, UINT32_C(0x0050002a), &byte,
+                                   sizeof(byte));
+    }
+    if (status == VF2_OK) {
+        status = select_update_indirect(
+            machine, UINT32_C(0x00500834),
+            (UINT32_C(1) << 26u) | (UINT32_C(1) << 24u));
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    n += UINT64_C(15) + UINT64_C(8) + UINT64_C(3) + UINT64_C(5);
+
+    /* 0xcdf4 + 0x219d8 + 0x94d0: arm the stage task and pick its random
+     * variant from the free-running timers. */
+    status = vf2_model2a_read_u32(machine, UINT32_C(0x00500814), &pointer);
+    if (status == VF2_OK) {
+        byte = UINT8_C(15);
+        status = vf2_model2a_write(machine, pointer + UINT32_C(0x40), &byte,
+                                   sizeof(byte));
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(machine, UINT32_C(0x00500098), &random);
+    }
+    for (offset = 0u; status == VF2_OK && offset < UINT32_C(16);
+         offset += UINT32_C(4)) {
+        status = vf2_model2a_read_u32(machine, UINT32_C(0x00f00000) + offset,
+                                      &word);
+        random += word << (UINT32_C(4) + offset);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, UINT32_C(0x00500098), random);
+    }
+    if (status == VF2_OK) {
+        cpu->registers[VF2_I960_G0_REGISTER] =
+            (random >> 4u) & UINT32_C(0xffff);
+        status = vf2_model2a_read_u32(
+            machine,
+            UINT32_C(0x0006e328) +
+                (cpu->registers[VF2_I960_G0_REGISTER] & 7u) * 4u,
+            &word);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, pointer + UINT32_C(0x210),
+                                       word);
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    account_nested_procedure(cpu, UINT64_C(2), UINT64_C(2));
+    n += UINT64_C(1) + UINT64_C(27);
+
+    /* 0xcdf8..0xce34: copy the stage profile's camera words. */
+    status = select_read_u8(machine, UINT32_C(0x00500064), &profile);
+    profile_base = (uint32_t)profile << 8u;
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(
+            machine, UINT32_C(0x0006eea4) + profile_base, &word);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, UINT32_C(0x00501098), word);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_read(machine, UINT32_C(0x0006eea8) + profile_base,
+                                  &half, sizeof(half));
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write(machine, UINT32_C(0x00501020), &half,
+                                   sizeof(half));
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_read(machine, UINT32_C(0x0006eeaa) + profile_base,
+                                  &half, sizeof(half));
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_write(machine, UINT32_C(0x00501022), &half,
+                                   sizeof(half));
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    n += UINT64_C(9);
+
+    /* 0xce34: 0x1fffc applies the stage's color profile. */
+    memset(&child, 0, sizeof(child));
+    status = vf2_i960_cpu_enter_procedure(cpu, UINT32_C(0x0001fffc),
+                                          UINT32_C(0x0000ce38));
+    if (status == VF2_OK) {
+        status = execute_display_color_profile_apply(machine, cpu, &child);
+    }
+    if (status == VF2_OK && cpu->ip != UINT32_C(0x0000ce38)) {
+        status = VF2_ERROR_UNSUPPORTED;
+    }
+    /* 0xce38..0xce48: 0x4b410 submits the profile's video command. */
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(
+            machine, UINT32_C(0x0006eeb0) + profile_base,
+            &cpu->registers[VF2_I960_G0_REGISTER]);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(
+            machine, UINT32_C(0x0006eeb4) + profile_base,
+            &cpu->registers[VF2_I960_G0_REGISTER + 1u]);
+    }
+    if (status == VF2_OK) {
+        memset(&child, 0, sizeof(child));
+        status = vf2_i960_cpu_enter_procedure(cpu, UINT32_C(0x0004b410),
+                                              UINT32_C(0x0000ce4c));
+    }
+    if (status == VF2_OK) {
+        status = execute_video_command_submit(machine, cpu, &child);
+    }
+    if (status == VF2_OK && cpu->ip != UINT32_C(0x0000ce4c)) {
+        status = VF2_ERROR_UNSUPPORTED;
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    n += UINT64_C(3);
+
+    /* 0xce4c..0xcedc: the side that did not confirm takes the default
+     * character for the arcade level; if both sides now match, the
+     * second one takes the alternate costume (+13). */
+    {
+        uint32_t player1_state = 0u;
+        uint32_t player2_state = 0u;
+        uint32_t first = 0u;
+        uint32_t second = 0u;
+        uint8_t level = 0u;
+        uint8_t pick = 0u;
+        uint8_t other = 0u;
+
+        status = select_read_indirect(machine, UINT32_C(0x0050083c),
+                                      &player1_state);
+        if (status == VF2_OK) {
+            status = select_read_u8(machine, UINT32_C(0x00500054), &level);
+        }
+        if (status == VF2_OK) {
+            status = select_read_u8(
+                machine,
+                UINT32_C(0x00012509) +
+                    (uint32_t)((int32_t)level - 1) * UINT32_C(2),
+                &pick);
+        }
+        if (status != VF2_OK) {
+            return status;
+        }
+        n += UINT64_C(7);
+        if ((player1_state & UINT32_C(0x8)) == 0u) {
+            status = vf2_model2a_read_u32(machine, UINT32_C(0x00500808),
+                                          &first);
+            if (status == VF2_OK) {
+                status = vf2_model2a_read_u32(machine, UINT32_C(0x00500804),
+                                              &second);
+            }
+            n += UINT64_C(6);
+        } else {
+            status = select_read_indirect(machine, UINT32_C(0x00500840),
+                                          &player2_state);
+            n += UINT64_C(2);
+            if (status != VF2_OK) {
+                return status;
+            }
+            if ((player2_state & UINT32_C(0x8)) != 0u) {
+                set_equal_condition(cpu);
+                *instructions += n;
+                return VF2_OK;
+            }
+            status = vf2_model2a_read_u32(machine, UINT32_C(0x00500804),
+                                          &first);
+            if (status == VF2_OK) {
+                status = vf2_model2a_read_u32(machine, UINT32_C(0x00500808),
+                                              &second);
+            }
+            n += UINT64_C(6);
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_write(machine, second + UINT32_C(0x1b0),
+                                       &pick, sizeof(pick));
+        }
+        if (status == VF2_OK) {
+            status = select_read_u8(machine, first + UINT32_C(0x1b0), &other);
+        }
+        if (status != VF2_OK) {
+            return status;
+        }
+        set_unsigned_condition(cpu, other, pick);
+        if (other == pick) {
+            pick = (uint8_t)(pick + UINT8_C(13));
+            status = vf2_model2a_write(machine, second + UINT32_C(0x1b0),
+                                       &pick, sizeof(pick));
+            n += UINT64_C(4);
+        }
+    }
+    *instructions += n;
+    return status;
 }
 
 vf2_status execute_frame_dispatch_tick(
@@ -20674,7 +21094,7 @@ vf2_status execute_frame_dispatch_tick(
         return VF2_OK;
     }
     if (selector == UINT8_C(7)) {
-        const uint64_t instructions =
+        uint64_t instructions =
             UINT64_C(8) + select_plan.instructions + UINT64_C(1);
 
         if (target != UINT32_C(0x0000c7ec)) {
@@ -20702,17 +21122,71 @@ vf2_status execute_frame_dispatch_tick(
                     select_plan.player2_state_value);
             }
         }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(machine,
-                                           select_plan.mirror_address,
-                                           select_plan.mirror_value);
-        }
         if (status != VF2_OK) {
             return status;
         }
         cpu->registers[VF2_I960_G0_REGISTER] = select_plan.g0;
         cpu->registers[VF2_I960_G0_REGISTER + 1u] = select_plan.g1;
-        if (select_plan.timer_running_low) {
+        if (select_plan.forced_pick) {
+            /* The forced pick calls recovered bodies that need real
+             * frames, so the 0xc7ec frame is entered here; its RET goes
+             * back to 0xa6f4. The mirror reads the player-1 state after
+             * the pick cleared its bits. */
+            uint64_t forced = 0u;
+
+            status = vf2_i960_cpu_enter_procedure(
+                cpu, UINT32_C(0x0000c7ec), UINT32_C(0x0000a6f4));
+            if (status == VF2_OK) {
+                account_nested_procedure(cpu, select_plan.calls,
+                                         select_plan.calls);
+                status = execute_select_forced_pick(machine, cpu, &forced);
+            }
+            if (status == VF2_OK) {
+                status = select_read_indirect(machine, UINT32_C(0x0050083c),
+                                              &select_plan.mirror_value);
+            }
+            if (status == VF2_OK) {
+                status = vf2_model2a_write_u32(machine,
+                                               select_plan.mirror_address,
+                                               select_plan.mirror_value);
+            }
+            if (status == VF2_OK) {
+                cpu->executed_instructions += select_plan.instructions + forced;
+                status = vf2_i960_cpu_return_procedure(cpu, machine);
+            }
+            if (status == VF2_OK && cpu->ip != UINT32_C(0x0000a6f4)) {
+                status = VF2_ERROR_UNSUPPORTED;
+            }
+            if (status == VF2_OK) {
+                status = finish_recovered_procedure(machine, cpu,
+                                                    UINT64_C(9));
+            }
+            if (status != VF2_OK) {
+                return status;
+            }
+            instructions += forced;
+            report->kind = VF2_HYBRID_BRIDGE_FRAME_DISPATCH_TICK;
+            report->entry_address = VF2_FRAME_DISPATCH_TICK_ENTRY;
+            report->exit_address = cpu->ip;
+            report->iterations = UINT64_C(1);
+            report->changed_values = UINT64_C(2);
+            report->bytes_written = 2u * sizeof(uint32_t);
+            report->recovered_instruction_count = instructions;
+            report->recovered_procedure_calls = UINT64_C(1) + select_plan.calls;
+            report->recovered_procedure_returns =
+                UINT64_C(2) + select_plan.calls;
+            report->cpu_poststate_applied = 1;
+            return VF2_OK;
+        }
+        status = vf2_model2a_write_u32(machine, select_plan.mirror_address,
+                                       select_plan.mirror_value);
+        if (status != VF2_OK) {
+            return status;
+        }
+        if (select_plan.forced_pick_skipped) {
+            /* 0xcb60 cmpobe 1 found the video command still busy. */
+            set_equal_condition(cpu);
+        } else if (select_plan.timer_running_low) {
             /* 0xcb54 cmpibl 0, timer is the last compare before RET. */
             set_signed_condition(cpu, INT32_C(0),
                                  (int32_t)select_plan.counter);
