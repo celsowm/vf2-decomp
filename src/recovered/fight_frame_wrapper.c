@@ -2,6 +2,7 @@
  * tick the contact cooldown, and snapshot this frame's action and flags.
  * Calls into the fighter bodies remain explicit handoff boundaries. */
 #include "fight_frame_internal.h"
+#include "vf2/recovered/collision_table_leaf.h"
 
 enum {
     WRAPPER_ENTRY = 0x142f4u,
@@ -132,6 +133,28 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
     if (cpu->local_frame_depth == 3u && cpu->ip == 0x14790u &&
         cpu->local_frames[2].registers[2] == 0x143ecu)
         return 0x143ecu;
+    if (cpu->local_frame_depth >= 4u &&
+        cpu->local_frames[2].registers[2] == 0x143f8u &&
+        cpu->local_frames[3].registers[2] == 0x14e84u) {
+        const uint32_t ip = cpu->ip;
+        if (cpu->local_frame_depth == 4u &&
+            (ip == 0x1b694u || ip == 0x1b6c4u || ip == 0x1b714u))
+            return 0x14e84u;
+        if (cpu->local_frame_depth == 5u) {
+            const uint32_t child = cpu->local_frames[4].registers[2];
+            if (child == 0x1b6c4u && ip == 0x230d4u) return child;
+            if (child == 0x1b714u &&
+                (ip == 0x19ef8u || ip == 0x1a048u || ip == 0x1a0c8u || ip == 0x1a0ccu))
+                return child;
+        }
+        if (cpu->local_frame_depth == 6u && cpu->local_frames[4].registers[2] == 0x1b714u) {
+            const uint32_t child = cpu->local_frames[5].registers[2];
+            if ((child == 0x1a048u && ip == 0x1a1e4u) ||
+                (child == 0x1a0c8u && ip == 0x26ef0u) ||
+                (child == 0x1a0ccu && ip == 0x27130u))
+                return child;
+        }
+    }
     if (cpu->local_frame_depth >= 5u && cpu->local_frame_depth <= 6u &&
         cpu->local_frames[2].registers[2] == 0x143f8u) {
         const unsigned depth = cpu->local_frame_depth;
@@ -181,7 +204,7 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
     }
     if (cpu->local_frame_depth == 3u && cpu->local_frames[2].registers[2] == 0x143f8u &&
         (action_selector_return(cpu->ip) || action_sync_return(cpu->ip) || cpu->ip == 0x14a4cu || cpu->ip == 0x14a64u ||
-         cpu->ip == 0x14ae4u || cpu->ip == 0x14ad4u || cpu->ip == 0x14b04u ||
+         cpu->ip == 0x14e84u || cpu->ip == 0x14ae4u || cpu->ip == 0x14ad4u || cpu->ip == 0x14b04u ||
          cpu->ip == 0x14a74u || cpu->ip == 0x14b90u || cpu->ip == 0x14bacu ||
          cpu->ip == 0x14c20u || cpu->ip == 0x14c3cu))
         return 0x143f8u;
@@ -439,6 +462,7 @@ static void wrapper_flag_tail(fr_ctx *x, uint32_t player)
 
 static vf2_status active_exchange_step(vf2_model2a *m, vf2_i960_cpu *cpu);
 static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu);
+static vf2_status action_counter_motion(fr_ctx *x);
 
 /* Find the requested contact cue in the current motion's six-byte
  * effect records. Cue 4 also accepts the general cue 1. */
@@ -491,6 +515,10 @@ vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
 
     if (fr_active_wrapper_child_return(machine, cpu) == 0u)
         return VF2_ERROR_UNSUPPORTED;
+    if (cpu->ip == 0x230d4u)
+        return vf2_collision_table_leaf(machine, cpu);
+    if (cpu->ip == 0x1b694u || cpu->ip == 0x1b6c4u || cpu->ip == 0x1b714u)
+        return action_counter_motion(&x);
     const uint64_t before = cpu->executed_instructions;
     vf2_status action_status = active_exchange_step(machine, cpu);
     if (action_status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before)
@@ -1262,13 +1290,121 @@ static vf2_status action_stagger(fr_ctx *x, uint32_t player, int resume)
     return action_return(x);
 }
 
+/* Locate one typed section in the selected motion record. */
+static void action_find_section(fr_ctx *x)
+{
+    const uint32_t wanted = FR_G(x, 1);
+    FR_G(x, 0) = fr_ld(x, 0x0200d34cu + 4u * (FR_G(x, 0) & 0x1fffu)) + 8u;
+    fr_n(x, 4u);
+    for (unsigned i = 0u; i < 32u && x->status == VF2_OK; ++i) {
+        const uint32_t section = fr_ldob(x, FR_G(x, 0));
+        fr_cmpo(x, wanted, section);
+        fr_n(x, 2u);
+        if (section == wanted) return;
+        fr_cmpo(x, 0u, section);
+        fr_n(x, 1u);
+        if (section != 0u) {
+            fr_cmpo(x, 8u, section);
+            fr_n(x, 1u);
+        }
+        if (section == 0u || section == 8u) {
+            FR_G(x, 0) = 0u;
+            fr_n(x, 1u);
+            return;
+        }
+        FR_G(x, 0) += fr_ldob(x, 0x1b7f6u + section);
+        fr_n(x, 3u);
+    }
+    fr_unsupported(x);
+}
+
+static void action_swap_fighters(fr_ctx *x)
+{
+    x->cpu->registers[15] = FR_G(x, 8);
+    FR_G(x, 8) = FR_G(x, 7);
+    FR_G(x, 7) = x->cpu->registers[15];
+    fr_n(x, 3u);
+}
+
+/* Test the opponent's incoming attack and find a response that fits
+ * in its remaining motion window. */
+static vf2_status action_counter_motion(fr_ctx *x)
+{
+    uint32_t *const r = x->cpu->registers;
+    const uint32_t player = FR_G(x, 7);
+    const uint32_t other = FR_G(x, 8);
+    switch (x->cpu->ip) {
+    case 0x1b694u:
+        r[10] = fr_ldos(x, other + 0x6b2u);
+        r[15] = fr_ld(x, player + 0x1a4u);
+        fr_n(x, 3u);
+        if (fr_bit(x, 13u, r[15])) {
+            r[13] = fr_ldos(x, player + 0x6bcu);
+            fr_cmpo(x, r[13], r[10]);
+            fr_n(x, 2u);
+            if (r[13] == r[10]) {
+                r[3] = fr_ldos(x, player + 0x808u);
+                fr_cmpo(x, 0u, r[3]);
+                fr_n(x, 2u);
+                if (r[3]) { --r[3]; fr_n(x, 1u); }
+                r[4] = fr_ldos(x, player + 0x1aau);
+                fr_cmpi(x, r[4], r[3]);
+                fr_n(x, 2u);
+                if ((int32_t)r[4] > (int32_t)r[3]) { r[4] = r[3]; fr_n(x, 1u); }
+                fr_stos(x, player + 0x1aau, r[4]);
+                FR_G(x, 0) = 1u;
+                fr_n(x, 2u);
+                return action_return(x);
+            }
+        }
+        r[15] = fr_ld(x, player + 0x5b8u);
+        fr_n(x, 2u);
+        if (fr_bit(x, 0u, r[15])) break;
+        FR_G(x, 0) = 0u;
+        fr_n(x, 1u);
+        action_swap_fighters(x);
+        return action_enter(x, 0x230d4u, 0x1b6c4u);
+    case 0x1b6c4u:
+        action_swap_fighters(x);
+        fr_cmpo(x, 0u, FR_G(x, 0));
+        fr_n(x, 1u);
+        if (FR_G(x, 0) == 0u) break;
+        r[13] = fr_ldob(x, player + 4u);
+        r[14] = fr_ldos(x, player + 0x808u);
+        r[3] = r[14] - r[13] - fr_ldos(x, player + 0x1aau);
+        FR_G(x, 1) = 2u;
+        r[11] = FR_G(x, 0);
+        fr_n(x, 7u);
+        x->cpu->ip = 0x1b6f4u;
+        fr_call(x, 0x1ab34u, action_find_section);
+        r[15] = fr_ldob(x, FR_G(x, 0) + 2u) << 8u;
+        r[4] = r[15] + fr_ldob(x, FR_G(x, 0) + 1u) - 1u;
+        fr_cmpo(x, r[4], r[3]);
+        fr_n(x, 6u);
+        if (r[4] < r[3]) break;
+        FR_G(x, 0) = r[11];
+        fr_n(x, 1u);
+        return action_enter(x, 0x19ef8u, 0x1b714u);
+    case 0x1b714u:
+        fr_stos(x, player + 0x6bcu, r[10]);
+        FR_G(x, 0) = 1u;
+        fr_n(x, 2u);
+        return action_return(x);
+    default:
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    FR_G(x, 0) = 0u;
+    fr_n(x, 1u);
+    return action_return(x);
+}
+
 static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {m, cpu, VF2_OK};
     if (cpu == NULL || (cpu->ip != 0x1499cu && cpu->ip != 0x149ccu &&
                         cpu->ip != 0x14a4cu && cpu->ip != 0x14a64u &&
                         cpu->ip != 0x14a74u && cpu->ip != 0x14a84u &&
-                        cpu->ip != 0x14ae4u && cpu->ip != 0x14ad4u && cpu->ip != 0x14b04u &&
+                        cpu->ip != 0x14e84u && cpu->ip != 0x14ae4u && cpu->ip != 0x14ad4u && cpu->ip != 0x14b04u &&
                         cpu->ip != 0x14b90u && cpu->ip != 0x14bacu && cpu->ip != 0x14c20u &&
                         cpu->ip != 0x14c3cu && !action_selector_return(cpu->ip) && !action_sync_return(cpu->ip)))
         return VF2_ERROR_UNSUPPORTED;
@@ -1293,6 +1429,7 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (x.status != VF2_OK || (target != 0x151e0u && target != 0x14a88u && target != 0x149ecu && target != 0x149b8u && target != 0x14b54u &&
                                          target != 0x14be4u && target != 0x14dc4u &&
                                          target != 0x14c74u && target != 0x14d10u && target != 0x14dacu &&
+                                         !(target == 0x14e78u && (fr_ld(&x, FR_G(&x, 8) + 0x6b4u) & 1u)) &&
                                          !impact && !(target == 0x157dcu && grapple_wait_supported(&x, player))))
             return VF2_ERROR_UNSUPPORTED;
         r[14] = request;
@@ -1304,6 +1441,12 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x149ecu) return action_ordinary(&x, player);
         if (target == 0x14a88u) return action_sync_motion(&x, player);
         if (target == 0x151e0u) return action_stagger(&x, player, 0);
+        if (target == 0x14e78u) {
+            r[15] = fr_ld(&x, FR_G(&x, 8) + 0x6b4u);
+            (void)fr_bit(&x, 0u, r[15]);
+            fr_n(&x, 2u);
+            return action_enter(&x, 0x1b694u, 0x14e84u);
+        }
         if (target == 0x14b54u || target == 0x14be4u)
             return action_direction(&x, player, target == 0x14be4u);
         if (target == 0x14dacu) {
@@ -1342,6 +1485,13 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
     case 0x14ae4u: case 0x14afcu: case 0x14b04u:
         fr_n(&x, 1u);
         return action_sync_motion_tail(&x, player);
+    case 0x14e84u:
+        if (FR_G(&x, 0) == 0u) return VF2_ERROR_UNSUPPORTED;
+        r[15] = fr_ld(&x, player + 0x1a4u) & ~1u;
+        fr_st(&x, player + 0x1a4u, r[15]);
+        fr_cmpo(&x, 0u, FR_G(&x, 0));
+        fr_n(&x, 4u);
+        return action_return(&x);
     case 0x15284u:
         return action_stagger(&x, player, 1);
     case 0x15690u:
