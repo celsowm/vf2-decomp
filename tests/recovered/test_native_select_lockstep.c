@@ -17,8 +17,7 @@
  * the handler forces a pick and the fight starts; the run then follows
  * the first two fight frames, including both hair tasks, the round
  * setup that the next frame's dispatcher starts and the round's opening
- * frames (9860 blocks / 7.1M instructions), up to the fight start's
- * first fighter task.
+ * frames (10040 blocks / 7.4M instructions), up to the round result.
  */
 
 #include <stdio.h>
@@ -34,10 +33,9 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)9860u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(7101745)
-#define SCHEDULER_STEP UINT32_C(0x0000a010)
-#define SECOND_SCHEDULER UINT32_C(0x00010d54)
+#define EXPECTED_TIMER_BLOCKS ((size_t)10040u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(7364400)
+#define ROUND_DISPATCH UINT32_C(0x0000a6c0)
 
 static int failures = 0;
 
@@ -145,9 +143,11 @@ int main(int argc, char **argv)
      * decoder pauses at a frame boundary and resumes on the next frame,
      * and the dispatcher's later phases: the round start (4), the waits
      * (5 and 7), the "ready" call (6) and the fight start (8), which
-     * starts the 0x3d06c/0x3d0e4 fighter tasks. The run ends at the
-     * scheduler that follows, whose first runnable task is now 0x3d06c,
-     * which is not translated yet and must refuse. */
+     * starts the per-side tasks (0x3d06c/0x3d0e4) and the recorder
+     * (0x3a728), then the fight itself (9), the text clear (10) and the
+     * step to phase 11. The run ends in the next 0x9ff8 cluster, whose
+     * dispatcher reaches phase 12 (0xe5a8, the round result), which is
+     * not translated yet and must refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
@@ -171,15 +171,16 @@ int main(int argc, char **argv)
     CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
-    CHECK(report.final_reference_address == SCHEDULER_STEP);
-    CHECK(report.final_native_address == SECOND_SCHEDULER);
+    CHECK(report.final_reference_address == FINAL_CLUSTER);
+    CHECK(report.final_native_address == ROUND_DISPATCH);
     {
         uint32_t timer = 1u;
         uint8_t selector = 0u;
         uint8_t phase = 0u;
 
-        /* The fight start steps the timer once more (0xf0d8) and moves
-         * selector 9 on to phase 9. */
+        /* Phase 10 clears the 0x500024 counter and the 0xf0d8 steps of
+         * phases 10 and 11 count it down twice; selector 9 waits in
+         * phase 12. */
         CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500024),
                                    &timer) == VF2_OK);
         CHECK(timer == UINT32_C(0xfffffffe));
@@ -188,7 +189,7 @@ int main(int argc, char **argv)
         CHECK(selector == UINT8_C(9));
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
                                &phase, sizeof(phase)) == VF2_OK);
-        CHECK(phase == UINT8_C(9));
+        CHECK(phase == UINT8_C(12));
     }
 
     vf2_model2a_shutdown(&reference_machine);
