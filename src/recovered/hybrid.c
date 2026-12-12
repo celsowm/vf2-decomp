@@ -3945,44 +3945,7 @@ static vf2_status hybrid_player_convert_real_to_integer(
     uint32_t *result
 )
 {
-    const float value = hybrid_player_bits_to_float(bits);
-    double rounded = 0.0;
-    unsigned mode = 0u;
-
-    if (cpu == NULL || result == NULL || !isfinite(value)) {
-        return VF2_ERROR_UNSUPPORTED;
-    }
-    mode = (unsigned)((cpu->arithmetic_control >> 30u) & 3u);
-    switch (mode) {
-    case 0u: {
-        const double lower = floor((double)value);
-        const double fraction = (double)value - lower;
-        if (fraction < 0.5) {
-            rounded = lower;
-        } else if (fraction > 0.5) {
-            rounded = lower + 1.0;
-        } else {
-            rounded = fmod(fabs(lower), 2.0) == 0.0
-                ? lower : lower + 1.0;
-        }
-        break;
-    }
-    case 1u:
-        rounded = floor((double)value);
-        break;
-    case 2u:
-        rounded = ceil((double)value);
-        break;
-    case 3u:
-    default:
-        rounded = trunc((double)value);
-        break;
-    }
-    if (rounded < (double)INT32_MIN || rounded > (double)INT32_MAX) {
-        return VF2_ERROR_UNSUPPORTED;
-    }
-    *result = (uint32_t)(int32_t)rounded;
-    return VF2_OK;
+    return vf2_i960_convert_real_to_integer(cpu, bits, false, result);
 }
 
 /* Translate the accepted 0x27b5c record expander.  The second pass is

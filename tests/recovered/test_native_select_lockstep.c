@@ -34,9 +34,9 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)13762u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(12347376)
-#define CAMERA_TASK UINT32_C(0x0001d458)
+#define EXPECTED_TIMER_BLOCKS ((size_t)13766u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(12356780)
+#define DISPLAY_TASK UINT32_C(0x0002b1f8)
 
 static int failures = 0;
 
@@ -153,7 +153,16 @@ int main(int argc, char **argv)
      * for the replay (15, 0xf0f4). The replay task shares the fighters'
      * pose engine and runs on the same interpreter bridge as 0x142f4.
      * After the replay the camera task switches to mode 4 (0x6aec4),
-     * which is not translated yet and must refuse. */
+     * the camera that frames the winner. Its aim comes from the
+     * fighters' points the coprocessor returns (Fn_get_point); this
+     * port drives the coprocessor as an external device, so those are
+     * not real numbers and the camera ends up at a NaN depth: the floor
+     * test then takes the far branch (an unordered compare reads as
+     * equal here) and the stage draw converts the NaN with the
+     * processor's masked invalid-operation result. The run ends at the
+     * display task (0x2b1f8), whose task word now asks for the HUD
+     * draw (bit 30 clear), which is not translated yet and must
+     * refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
@@ -177,8 +186,8 @@ int main(int argc, char **argv)
     CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
-    CHECK(report.final_reference_address == CAMERA_TASK);
-    CHECK(report.final_native_address == CAMERA_TASK);
+    CHECK(report.final_reference_address == DISPLAY_TASK);
+    CHECK(report.final_native_address == DISPLAY_TASK);
     {
         uint32_t replay = 0u;
         uint32_t flags = 0u;
@@ -198,6 +207,17 @@ int main(int argc, char **argv)
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
                                &phase, sizeof(phase)) == VF2_OK);
         CHECK(phase == UINT8_C(16));
+        {
+            uint32_t camera = 0u;
+            uint8_t mode = 0u;
+
+            CHECK(vf2_model2a_read_u32(&reference_machine,
+                                       UINT32_C(0x00500814), &camera) ==
+                  VF2_OK);
+            CHECK(vf2_model2a_read(&reference_machine, camera + 0x40u,
+                                   &mode, sizeof(mode)) == VF2_OK);
+            CHECK(mode == UINT8_C(4));
+        }
     }
 
     vf2_model2a_shutdown(&reference_machine);

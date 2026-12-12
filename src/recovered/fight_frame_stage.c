@@ -612,13 +612,13 @@ void fr_ground_disp_20708(fr_ctx *x)
 
         fr_cmpr(x, ax, UINT32_C(0x42800000));
         fr_n(x, 7u);
-        if (fr_f(ax) >= 64.0f) {
+        if (fr_ge(x)) {
             floor_far(x, features, cx, cz);
             return;
         }
         fr_cmpr(x, az, UINT32_C(0x42800000));
         fr_n(x, 2u);
-        if (fr_f(az) >= 64.0f) {
+        if (fr_ge(x)) {
             floor_far(x, features, cx, cz);
             return;
         }

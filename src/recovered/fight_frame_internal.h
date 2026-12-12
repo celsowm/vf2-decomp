@@ -61,6 +61,14 @@ void fr_port(fr_ctx *x, uint32_t value);
 
 /* Condition codes the way the reference stepper sets them. */
 void fr_cc(fr_ctx *x, vf2_i960_compare_result result);
+/* The ROM's bge on the condition code the last compare left. Used after
+ * fr_cmpr where an operand can be a NaN: this port, like the reference
+ * interpreter, records an unordered compare as equal. */
+static inline int fr_ge(const fr_ctx *x)
+{
+    return x->cpu->compare_result == VF2_I960_COMPARE_GREATER ||
+        x->cpu->compare_result == VF2_I960_COMPARE_EQUAL;
+}
 void fr_cmpo(fr_ctx *x, uint32_t src1, uint32_t src2);
 void fr_cmpi(fr_ctx *x, uint32_t src1, uint32_t src2);
 void fr_cmpr(fr_ctx *x, uint32_t src1, uint32_t src2);
@@ -161,6 +169,7 @@ void fr_camera_script_21c08(fr_ctx *x);
 int fr_camera_script_supported(fr_ctx *x);
 /* Nonzero when no object in object_control's slots is live. */
 int fr_objects_idle(fr_ctx *x);
+void fr_camera_victory_6aec4(fr_ctx *x);
 /* Nonzero when the stage profile only takes ported branches. */
 int fr_stage_supported(fr_ctx *x);
 

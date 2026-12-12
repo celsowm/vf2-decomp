@@ -179,45 +179,11 @@ uint32_t fr_cvtir(uint32_t value)
 
 static uint32_t fr_round(fr_ctx *x, uint32_t bits, int truncate)
 {
-    const float value = fr_f(bits);
-    double rounded = 0.0;
+    uint32_t value = 0u;
 
-    if (!isfinite(value)) {
-        fr_fail(x, VF2_ERROR_UNSUPPORTED);
-        return 0u;
-    }
-    if (truncate) {
-        rounded = trunc((double)value);
-    } else {
-        switch ((x->cpu->arithmetic_control >> 30u) & 3u) {
-        case 0u: {
-            const double lower = floor((double)value);
-            const double fraction = (double)value - lower;
-            if (fraction < 0.5) {
-                rounded = lower;
-            } else if (fraction > 0.5) {
-                rounded = lower + 1.0;
-            } else {
-                rounded = fmod(fabs(lower), 2.0) == 0.0 ? lower : lower + 1.0;
-            }
-            break;
-        }
-        case 1u:
-            rounded = floor((double)value);
-            break;
-        case 2u:
-            rounded = ceil((double)value);
-            break;
-        default:
-            rounded = trunc((double)value);
-            break;
-        }
-    }
-    if (rounded < -2147483648.0 || rounded > 2147483647.0) {
-        fr_fail(x, VF2_ERROR_UNSUPPORTED);
-        return 0u;
-    }
-    return (uint32_t)(int32_t)rounded;
+    fr_fail(x, vf2_i960_convert_real_to_integer(
+        x->cpu, bits, truncate != 0, &value));
+    return value;
 }
 
 uint32_t fr_cvtri(fr_ctx *x, uint32_t value)
