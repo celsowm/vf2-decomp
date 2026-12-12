@@ -226,6 +226,8 @@ uint32_t fr_result_pose_child_return(const vf2_i960_cpu *cpu);
 vf2_status fr_replay_slow_blend(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_replay_reset_blend(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_replay_expand_pose(vf2_model2a *machine, vf2_i960_cpu *cpu);
+vf2_status fr_selector_fields(fr_ctx *x, uint32_t player, uint32_t action,
+                              uint32_t cursor, uint8_t field);
 vf2_status fr_replay_selector_setup(vf2_model2a *machine, vf2_i960_cpu *cpu);
 int fr_replay_frame_address(uint32_t ip);
 vf2_status fr_replay_frame_step(vf2_model2a *machine, vf2_i960_cpu *cpu);

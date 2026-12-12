@@ -11,6 +11,14 @@
 
 #include "player_selector_setup.inc"
 
+/* Share authored field application with the startup selector path. */
+vf2_status fr_selector_fields(fr_ctx *x, uint32_t player, uint32_t action,
+                              uint32_t cursor, uint8_t field)
+{
+    return player_selector_extended_apply_opcode(x->m, player, action, cursor,
+                                                  field, x->cpu->arithmetic_control);
+}
+
 #define VF2_CAMERA_INITIALIZE_ENTRY UINT32_C(0x0001d320)
 #define VF2_CAMERA_INITIALIZE_EXIT UINT32_C(0x0001d458)
 #define VF2_CAMERA_UPDATE_ENTRY UINT32_C(0x0001d458)

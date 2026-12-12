@@ -723,6 +723,7 @@ int main(int argc, char **argv)
         {0x3aed0u, 2, 0, 1, 0, 0, 0, 1, 3},    /* restore first record half */
         {0x3af9cu, 0, 0, 1, 0, 0, 0, 0, 3},    /* restore second record half */
         {0x1a1e4u, 0, 0, 0, 0, 0, 0, 0, 0},        /* clear the old selector */
+        {0x1a1e4u, 0x2e2, 0, 0, 0, 0, 0, 0, 0},    /* movement, poses and transition profile */
         {0x1a1e4u, 0x197, 0, 0x40, 0, 0, 0, 0, 0}, /* pose transition with signed mirror */
         {0x1a1e4u, 0x505, 0, 0, 0, 0, 0, 0, 0},    /* pair and consume boundary */
         {0x1a1e4u, 0x284, 0, 0x40, 0, 0, 0, 0, 0}, /* pair and mirror owned pose */

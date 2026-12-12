@@ -449,6 +449,49 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
     return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, m) : x.status;
 }
 
+static unsigned selector_field_size(uint32_t field)
+{
+    switch (field) {
+    case 1u: case 12u: return 3u;
+    case 2u: return 7u;
+    case 4u: return 17u;
+    case 11u: return 11u;
+    default: return 0u;
+    }
+}
+
+static void selector_extended_field(fr_ctx *x, uint32_t player, uint32_t action,
+                                    uint32_t cursor, uint32_t field)
+{
+    if (field == 12u) {
+        fr_stob(x, player + 0x841u, fr_ldob(x, cursor + 1u));
+        fr_stob(x, player + 0x842u, fr_ldob(x, cursor + 2u));
+        fr_n(x, 12u);
+        return;
+    }
+    const int mirror = (fr_ld(x, player) & 0x40u) != 0u;
+    unsigned steps = 58u;
+    if (field == 4u) {
+        steps += (action == 0xbdu ? 2u : 0u) + (action == 0x12eu ? 1u : 0u) +
+                 (mirror ? 4u : 0u);
+    } else {
+        static const uint16_t mirrored_actions[] = {
+            0x242u, 0x226u, 0x322u, 0x210u, 0x211u, 0x26u,
+            0x2c3u, 0x2b3u, 0x122u, 0x25cu, 0x276u, 0x278u
+        };
+        for (unsigned i = 0u; i < 12u; ++i) {
+            if (action == mirrored_actions[i]) {
+                steps -= 2u * (11u - i);
+                break;
+            }
+        }
+        if (mirror) ++steps;
+    }
+    if (x->status == VF2_OK)
+        x->status = fr_selector_fields(x, player, action, cursor, (uint8_t)field);
+    fr_n(x, steps);
+}
+
 /* Initialize a recorded action from the ordinary selector format. The
  * action stream here is game data: pose byte pairs and a stream boundary. */
 vf2_status fr_replay_selector_setup(vf2_model2a *machine, vf2_i960_cpu *cpu)
@@ -472,9 +515,10 @@ vf2_status fr_replay_selector_setup(vf2_model2a *machine, vf2_i960_cpu *cpu)
         cursor = source + 8u;
         while (entries < 16u) {
             const uint32_t field = fr_ldob(&x, cursor);
-            if (field != 1u && field != 2u) break;
+            const unsigned size = selector_field_size(field);
+            if (size == 0u) break;
             ++entries;
-            cursor += field == 1u ? 3u : 7u;
+            cursor += size;
         }
         end = fr_ldob(&x, cursor);
         if ((end != 0u && end != 8u) || x.status != VF2_OK)
@@ -545,7 +589,7 @@ vf2_status fr_replay_selector_setup(vf2_model2a *machine, vf2_i960_cpu *cpu)
                 fr_stob(&x, player + 0x803u, fr_ldob(&x, r[11] + 2u));
                 r[11] += 3u;
                 fr_n(&x, 9u);
-            } else {
+            } else if (field == 2u) {
                 fr_stob(&x, player + 0x808u, fr_ldob(&x, r[11] + 1u));
                 fr_stob(&x, player + 0x809u, fr_ldob(&x, r[11] + 2u));
                 fr_stos(&x, player + 0x80au, fr_ldob(&x, r[11] + 3u) |
@@ -559,6 +603,9 @@ vf2_status fr_replay_selector_setup(vf2_model2a *machine, vf2_i960_cpu *cpu)
                 fr_st(&x, player + 0x1a4u, fr_ld(&x, player + 0x1a4u) | 2u);
                 r[11] += 7u;
                 fr_n(&x, 37u + (action == 0x12eu || action == 0x375u));
+            } else {
+                selector_extended_field(&x, player, action, r[11], field);
+                r[11] += selector_field_size(field);
             }
         }
         r[11] += end == 8u ? 1u : 0u;
