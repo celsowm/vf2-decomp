@@ -26926,14 +26926,15 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
     if (scan == 1u)
         return (attacker == 0x00512980u &&
                 ((move == 0x01ffu && state == 0x5u && hp_scale == 19u) ||
-                 (move == 0x02d4u && (state == 0x200u || state == 0x103u) && hp_scale == 15u))) ||
+                 (move == 0x02d4u && (state == 0x200u || state == 0x103u) && hp_scale == 15u) ||
+                 (move == 0x02d3u && state == 0x20005u && hp_scale == 25u))) ||
                (attacker == 0x00510980u && move == 0x0014u && state == 0x4u && hp_scale == 12u);
     if (scan == 2u)
         return attacker == 0x00512980u && hp_scale == 10u &&
                ((move == 0x003bu && (state == 0x200u || state == 0x5u || state == 0x101u)) ||
                 (move == 0x022cu && state == 0x20004u));
     if (scan != 0u) return false;
-    if (attacker == 0x00510980u && move == 0x0012u && state == 0x103u)
+    if (attacker == 0x00510980u && move == 0x0012u && (state == 0x103u || state == 0x20004u))
         return hp_scale == 12u;
     if (attacker == 0x00512980u && move == 0x01f9u && state == 0x5u)
         return hp_scale == 10u;
@@ -31059,9 +31060,12 @@ coli_float_tail:
          * one fewer instruction before the final return. */
         --body;
     }
-    if (measured_stage_two && scan821 == 1u && (flags_g8 == 0x200u || flags_g8 == 0x4u)) {
-        /* These scan-1 recoils share the data path but take one less step with
-         * the tested defender states (299 and 297 through the caller return). */
+    if (measured_stage_two &&
+        ((scan821 == 1u && (flags_g8 == 0x200u || flags_g8 == 0x4u ||
+                           flags_g8 == 0x20005u)) ||
+         (scan821 == 0u && flags_g8 == 0x20004u))) {
+        /* The measured recoil branches share the damage data path but
+         * take one fewer instruction through the caller return. */
         --body;
     }
     if (bit16_scan4_path != 0) {
