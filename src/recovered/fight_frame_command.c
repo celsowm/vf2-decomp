@@ -243,9 +243,9 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
         (entry == CM_PATTERN_PRESS && !((FR_G(x, 7) == 0x00510980u &&
                         (FR_G(x, 0) == 1u || FR_G(x, 0) == 2u) && FR_G(x, 4) == 0x346b8u) ||
                        (FR_G(x, 7) == 0x00512980u &&
-                        (((FR_G(x, 0) == 1u || FR_G(x, 0) == 4u) && FR_G(x, 4) == 0x36004u) ||
+                        (((FR_G(x, 0) == 1u || FR_G(x, 0) == 2u || FR_G(x, 0) == 4u) && FR_G(x, 4) == 0x36004u) ||
                          (FR_G(x, 0) == 1u && (FR_G(x, 4) == 0x36220u || FR_G(x, 4) == 0x3624eu)) ||
-                         (FR_G(x, 0) == 2u && FR_G(x, 4) == 0x362b0u))))) ||
+                         (FR_G(x, 0) == 2u && (FR_G(x, 4) == 0x362b0u || FR_G(x, 4) == 0x364e1u)))))) ||
         fr_ldob(x, 0x00500054u) != 2u || (phase != 9u && phase != 13u) ||
         initial_sp < VF2_WORK_RAM_BASE ||
         initial_sp > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - 0x180u ||
@@ -342,9 +342,11 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
             fr_n(x, target == 0x1ca54u ? 18u : 17u);
             break;
         }
-        case 0x1c974u: {
+        case 0x1c974u:
+        case 0x1c988u: {
             const uint32_t bit = fr_ldob(x, pointer + 1u) & 31u;
-            reject = !fr_bit(x, bit, fr_ld(x, cm_g7(x, 0x5b8u)));
+            const uint32_t field = target == 0x1c974u ? 0x5b8u : 0u;
+            reject = !fr_bit(x, bit, fr_ld(x, cm_g7(x, field)));
             fr_n(x, 3u);
             if (!reject) { FR_G(x, 4) = pointer + 2u; fr_n(x, 2u); }
             break;
@@ -446,6 +448,15 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
                 fr_n(x, 3u);
                 return CM_PATTERN_REQUEST;
             }
+            break;
+        }
+        case 0x1cd84u: {
+            /* Pick the live or saved history cursor for subsequent matching. */
+            const uint32_t variant = fr_ldob(x, pointer + 1u);
+            fr_cmpo(x, 0u, variant);
+            fr_stob(x, task + 0x40u, fr_ldob(x, cm_g7(x, variant ? 0x1205u : 0x1204u)));
+            FR_G(x, 4) = pointer + 2u;
+            fr_n(x, variant ? 7u : 6u);
             break;
         }
         case 0x1ce7cu: {
