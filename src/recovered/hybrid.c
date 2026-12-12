@@ -26941,7 +26941,7 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
     if (attacker == 0x00512980u && move == 0x01f9u && state == 0x5u)
         return hp_scale == 10u;
     return hp_scale == 30u &&
-           ((attacker == 0x00510980u && move == 0x02e2u && (state == 0x103u || state == 0x121u)) ||
+           ((attacker == 0x00510980u && move == 0x02e2u && (state == 0x103u || state == 0x121u || state == 0x200u)) ||
             (attacker == 0x00512980u && move == 0x0201u && state == 0x5u));
 }
 
@@ -31071,7 +31071,7 @@ coli_float_tail:
         ((scan821 == 1u && (flags_g8 == 0x200u || flags_g8 == 0x4u ||
                            flags_g8 == 0x20005u ||
                            (flags_g8 == 0x2000u && skip_to_float))) ||
-         (scan821 == 0u && flags_g8 == 0x20004u))) {
+         (scan821 == 0u && (flags_g8 == 0x20004u || flags_g8 == 0x200u)))) {
         /* The measured recoil branches share the damage data path but
          * take one fewer instruction through the caller return. */
         --body;

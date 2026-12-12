@@ -853,6 +853,7 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
     uint64_t interpreted_before;
     const uint32_t saved_input = native_machine.input;
     const int synchronized = route == 3u;
+    const unsigned synchronized_frames = 1000u;
     const int saved_geometry_ports = native_machine.geometry_function_ports;
     const char *const name = route == 0u ? "idle" : route == 1u ? "kick" :
                        route == 2u ? "advance-kick" : "synchronized opening kick";
@@ -896,7 +897,7 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
             CHECK(vf2_model2a_read(&native_machine, 0x500054u, &stage, 1u) == VF2_OK);
             CHECK(vf2_model2a_read(&native_machine, 0x500030u, &phase, 1u) == VF2_OK);
             if (phase == 17u && last_phase != phase) ++results;
-            if (stage != 2u || failures != 0 || (synchronized && frame >= 675u)) break;
+            if (stage != 2u || failures != 0 || (synchronized && frame > synchronized_frames)) break;
             last_phase = phase;
             CHECK(vf2_model2a_set_input(&native_machine, buttons) == VF2_OK);
         }
@@ -908,7 +909,7 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
         if (status != VF2_OK || fighter_device.error != VF2_OK) break;
     }
     const int completed = synchronized ?
-        frame == 675u && stage == 2u && phase == 9u &&
+        frame == synchronized_frames + 1u && stage == 2u && phase == 9u &&
         saw_hit_reaction && saw_ground_recovery && saw_simultaneous_contact :
         stage == 3u && results >= 2u;
     if (!completed || status != VF2_OK || fighter_device.error != VF2_OK) {

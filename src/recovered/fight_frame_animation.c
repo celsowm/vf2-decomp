@@ -790,6 +790,7 @@ static unsigned selector_field_size(uint32_t field)
     case 2u: return 7u;
     case 3u: return 14u;
     case 4u: return 17u;
+    case 10u: return 6u;
     case 11u: return 11u;
     default: return 0u;
     }
@@ -806,6 +807,14 @@ static void selector_extended_field(fr_ctx *x, uint32_t player, uint32_t action,
         for (unsigned i = 0u; i < 13u; ++i)
             fr_stob(x, player + offsets[i], fr_ldob(x, cursor + 1u + i));
         fr_n(x, 31u);
+        return;
+    }
+    if (field == 10u) {
+        const uint32_t count = fr_ldob(x, player + 0x83cu);
+        fr_cmpo(x, 0u, count);
+        if (count == 0u) fr_st(x, player + 0x838u, cursor);
+        fr_stob(x, player + 0x83cu, count + 1u);
+        fr_n(x, count == 0u ? 10u : 9u);
         return;
     }
     if (field == 12u) {
