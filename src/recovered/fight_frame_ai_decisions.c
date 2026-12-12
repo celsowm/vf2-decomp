@@ -1024,21 +1024,49 @@ static void side_hold_defense(fr_ctx *x)
     fr_cc(x, VF2_I960_COMPARE_NONE);
 }
 
-/* A paused priority check increments the game counter even when no new
- * command is queued. Paths that advance the reaction stay separate. */
-static int side_delay_action_supported(fr_ctx *x)
-{
-    const uint32_t flags = fr_ld(x, ai(x) + 0x40u);
-    const uint32_t roll = fr_ldob(x, ai(x) + 0xb1u);
-    return x->status == VF2_OK && roll < 240u && !(flags & 1u);
-}
-
+/* Choose a delayed defense from the rank/pressure tables. A high
+ * random roll selects the generic capped reaction instead. */
 static void side_delay_action(fr_ctx *x)
 {
-    const uint32_t rank = fr_ldob(x, ai(x) + 0xb2u);
+    const uint32_t state = ai(x);
+    const uint32_t roll = fr_ldob(x, state + 0xb1u);
     fr_st(x, 0x5001c0u, fr_ld(x, 0x5001c0u) + 1u);
-    fr_n(x, rank <= 2u ? 17u : 15u);
-    fr_cc(x, VF2_I960_COMPARE_NONE);
+    fr_cmpi(x, roll, 240u);
+    fr_n(x, 7u);
+    if (roll >= 240u) {
+        if (side_take_new_action(x)) {
+            const uint32_t character = fr_ldob(x, state + 0xafu);
+            const uint32_t cap = fr_ldob(x, 0x436fcu + character);
+            uint32_t reaction = fr_ldos(x, state + 0x80u) & 127u;
+            fr_cmpi(x, cap, reaction);
+            fr_n(x, 8u);
+            if (reaction > cap) {
+                reaction = cap;
+                fr_n(x, 1u);
+            }
+            side_reset_command(x, reaction);
+        }
+        return;
+    }
+
+    const uint32_t variant = fr_ldos(x, state + 0x80u) & 3u;
+    uint32_t selector = fr_ldob(x, state + 0xb2u);
+    static const uint32_t returns[] = {0x41fd8u, 0x4205cu, 0x420e0u, 0x42160u};
+    fr_n(x, 3u);
+    for (unsigned i = 0u; i < 4u; ++i) {
+        if (i < 3u) {
+            fr_cmpo(x, i, selector);
+            fr_n(x, 1u);
+            if (selector != i) continue;
+        }
+        selector = fr_ld(x, state + 0x40u);
+        if (side_take_new_action(x)) {
+            const uint32_t table = 0x3ce74u + 0x40u * i;
+            const uint32_t character = fr_ldob(x, state + 0xafu) & 15u;
+            selector = fr_ldob(x, table + 4u * character + variant);
+            side_queue_action(x, table, 4u, variant, returns[i]);
+        }
+    }
 }
 
 /* Steps on the measured branch to the common distance gate at 0x41a24.
@@ -1125,6 +1153,37 @@ static void side_close_reaction(fr_ctx *x)
         side_queue_action(x, 0x3cdb4u, 2u, 0u, 0x41aecu);
 }
 
+/* This defense only proceeds once the delay has expired and the
+ * opponent's recovery is inside the current timing window. */
+static int side_recovery_delay_supported(fr_ctx *x)
+{
+    const uint32_t state = ai(x);
+    if (fr_ld(x, state + 0x40u) & 0x800u) return 0;
+    if (fr_ldos(x, state + 0x90u) != 0u) return x->status == VF2_OK;
+    const uint32_t rival = opponent(x);
+    if (!(fr_ld(x, rival + 0x1a4u) & 1u) ||
+        fr_ldos(x, rival + 0x1a8u) == 108u) return 0;
+    const int32_t remaining = (int32_t)fr_ldos(x, rival + 0x80cu) -
+                              (int32_t)fr_ldos(x, rival + 0x1aau);
+    const int32_t window = (fr_ld(x, 0x500068u) & (1u << 20u)) ? 18 : 9;
+    return x->status == VF2_OK && remaining >= window;
+}
+
+static void side_recovery_delay(fr_ctx *x)
+{
+    const uint32_t delay = fr_ldos(x, ai(x) + 0x90u);
+    fr_cmpo(x, 0u, delay);
+    fr_n(x, 4u);
+    if (delay != 0u) return;
+
+    const uint32_t rival = opponent(x);
+    const uint32_t extended = fr_ld(x, 0x500068u) & (1u << 20u);
+    const uint32_t remaining = fr_ldos(x, rival + 0x80cu) -
+                               fr_ldos(x, rival + 0x1aau);
+    fr_cmpi(x, remaining, extended ? 18u : 9u);
+    fr_n(x, extended ? 13u : 12u);
+}
+
 vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {m, cpu, VF2_OK};
@@ -1146,10 +1205,11 @@ vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x42ed0u) act = side_idle_action;
         if (target == 0x422d4u && side_react_action_supported(&x)) act = side_react_action;
         if (target == 0x411f4u) act = side_guard_defensive;
+        if (target == 0x401ccu && side_recovery_delay_supported(&x)) act = side_recovery_delay;
         if (target == 0x40a10u) act = side_start_fixed_action;
         if (target == 0x42fbcu) act = side_start_close_or_default;
         if (target == 0x41da4u) act = side_defense_table;
-        if (target == 0x41f28u && side_delay_action_supported(&x)) act = side_delay_action;
+        if (target == 0x41f28u) act = side_delay_action;
         if (target == 0x41878u && side_reaction_decline_steps(&x)) act = side_reaction_decline;
         if (target == 0x41878u && side_close_reaction_supported(&x)) act = side_close_reaction;
         if (target == 0x41398u && side_hold_defense_supported(&x)) act = side_hold_defense;
