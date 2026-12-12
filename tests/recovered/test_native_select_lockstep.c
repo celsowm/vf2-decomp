@@ -457,6 +457,22 @@ static void check_stage_two_wrapper_prefix(vf2_i960_cpu *reference_cpu,
         if (failures == 0) {
             CHECK(vf2_native_differential_run_until(
                 &reference_machine, reference_cpu, &native_machine, native_cpu,
+                state, 0x1f4d8u, 1u, &report) == VF2_OK);
+            CHECK(report.reached_stop && report.diff.equal);
+            CHECK(report.reference_instructions_executed >= 30u);
+            CHECK(native_cpu->interpreted_instructions == interpreted);
+        }
+        if (failures == 0) {
+            CHECK(vf2_native_differential_run_until(
+                &reference_machine, reference_cpu, &native_machine, native_cpu,
+                state, 0x1f5b8u, 1u, &report) == VF2_OK);
+            CHECK(report.reached_stop && report.diff.equal);
+            CHECK(report.reference_instructions_executed >= 45u);
+            CHECK(native_cpu->interpreted_instructions == interpreted);
+        }
+        if (failures == 0) {
+            CHECK(vf2_native_differential_run_until(
+                &reference_machine, reference_cpu, &native_machine, native_cpu,
                 state, 0x2b1f8u, 128u, &report) == VF2_OK);
             CHECK(report.reached_stop && report.diff.equal);
         }
