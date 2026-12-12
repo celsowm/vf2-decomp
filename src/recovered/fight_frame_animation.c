@@ -359,3 +359,187 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
     fr_n(&x, 1u);
     return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, m) : x.status;
 }
+
+/* Initialize a recorded action from the ordinary selector format. The
+ * action stream here is game data: pose byte pairs and a stream boundary. */
+vf2_status fr_replay_selector_setup(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    uint32_t *r = cpu->registers;
+    const uint32_t action = FR_G(&x, 0), player = FR_G(&x, 7);
+    const uint32_t profile = fr_ld(&x, 0x50016cu);
+    const uint32_t flags = fr_ldob(&x, profile + 0x3351u);
+    uint32_t source = 0u, duration_source = 0u, cursor = 0u;
+    unsigned pose_pairs = 0u;
+    uint32_t end = 0u;
+
+    if (x.status != VF2_OK || action > 0x1fffu || !player ||
+        (flags & 0x40u) != 0u)
+        return VF2_ERROR_UNSUPPORTED;
+    if (action != 0u) {
+        source = fr_ld(&x, 0x0200d34cu + 4u * action);
+        duration_source = fr_ld(&x, 0x02120004u + 4u * action);
+        if (!source || !duration_source) return VF2_ERROR_UNSUPPORTED;
+        cursor = source + 8u;
+        while (pose_pairs < 16u && fr_ldob(&x, cursor) == 1u) {
+            ++pose_pairs;
+            cursor += 3u;
+        }
+        end = fr_ldob(&x, cursor);
+        if ((end != 0u && end != 8u) || x.status != VF2_OK)
+            return VF2_ERROR_UNSUPPORTED;
+    }
+    static const uint16_t halfwords[] = {0x802, 0x812, 0x850, 0x818};
+    static const uint16_t bytes[] = {0xa00, 0x83c, 0x841, 0x823};
+    r[15] = 0u;
+    for (unsigned i = 0; i < 4u; ++i) {
+        fr_stos(&x, player + halfwords[i], 0u);
+        fr_stob(&x, player + bytes[i], 0u);
+    }
+    fr_st(&x, player + 0x844u, 0u);
+    fr_st(&x, player + 0x854u, 0u);
+    fr_cmpo(&x, 0u, action);
+    fr_n(&x, 12u);
+
+    if (action != 0u) {
+        static const uint16_t bytes_from_action[] = {0x810, 0x811, 0x814, 0x815};
+        r[11] = source;
+        r[14] = fr_ldos(&x, duration_source);
+        fr_stos(&x, player + 0x800u, r[14]);
+        fr_stos(&x, player + 0x80au, r[14]);
+        fr_stos(&x, player + 0x80cu, r[14]);
+        fr_st(&x, player + 0xbd4u, fr_ld(&x, player + 0x1a4u));
+        fr_st(&x, player + 0xc30u, fr_ld(&x, player + 0x804u));
+        r[14] = fr_ldob(&x, source);
+        for (unsigned i = 1u; i < 4u; ++i)
+            r[14] |= fr_ldob(&x, source + i) << (i * 8u);
+        fr_n(&x, 20u);
+        const uint32_t special[] = {0x28u, 0xdbu, 0x19bu};
+        for (unsigned i = 0u; i < 3u; ++i) {
+            fr_cmpo(&x, special[i], action);
+            fr_n(&x, 2u);
+            if (action == special[i]) {
+                if (i == 0u) r[14] |= 0x80u;
+                else r[14] &= ~(1u << 25);
+                fr_n(&x, 1u);
+            }
+        }
+        r[15] = flags;
+        (void)fr_bit(&x, 6u, r[15]);
+        fr_n(&x, 3u);
+        fr_st(&x, player + 0x804u, r[14]);
+        for (unsigned i = 0u; i < 4u; ++i)
+            fr_stob(&x, player + bytes_from_action[i], fr_ldob(&x, source + 4u + i));
+        r[11] += 8u;
+        r[3] = r[14] & ~(1u << 21);
+        fr_n(&x, 13u);
+        if (fr_bit(&x, 6u, r[3])) {
+            fr_stos(&x, player + 0x812u, 0x8000u);
+            fr_n(&x, 2u);
+        }
+        fr_n(&x, 1u);
+        if (fr_bit(&x, 8u, r[3])) {
+            fr_n(&x, 1u);
+            if (fr_bit(&x, 15u, r[3])) {
+                r[3] = (r[3] & ~0x8000u) | 0x10000u;
+                fr_n(&x, 2u);
+            }
+        }
+        fr_st(&x, player + 0x1a4u, r[3]);
+        fr_n(&x, 1u);
+        for (unsigned i = 0u; i < pose_pairs; ++i) {
+            fr_stob(&x, player + 0x802u, fr_ldob(&x, r[11] + 1u));
+            fr_stob(&x, player + 0x803u, fr_ldob(&x, r[11] + 2u));
+            r[11] += 3u;
+            fr_n(&x, 9u);
+        }
+        r[11] += end == 8u ? 1u : 0u;
+        fr_n(&x, end == 8u ? 8u : 7u);
+        fr_st(&x, player + 0x82cu, r[11]);
+        fr_st(&x, player + 0x6d0u, r[11]);
+        if (fr_bit(&x, 6u, fr_ld(&x, player))) {
+            fr_stos(&x, player + 0x812u, 0u - fr_ldos(&x, player + 0x812u));
+            fr_stos(&x, player + 0x82au, 0u - fr_ldos(&x, player + 0x82au));
+            fr_st(&x, player + 0x830u, fr_ld(&x, player + 0x830u) ^ 0x80000000u);
+            fr_n(&x, 9u);
+        }
+    }
+    (void)fr_bit(&x, 6u, flags);
+    fr_n(&x, 4u);
+    return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
+}
+
+/* The common no-blend case resets the pending blend state. Plan the
+ * decision first so a real blend can still be handed to diagnostics. */
+vf2_status fr_replay_reset_blend(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    const vf2_i960_compare_result saved_compare = cpu->compare_result;
+    const uint32_t saved_ac = cpu->arithmetic_control;
+    const uint32_t player = FR_G(&x, 7);
+    const uint32_t busy = fr_ldob(&x, 0x508008u);
+    uint32_t mode = 0u;
+    uint32_t duration = 0u;
+
+    if (!player || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
+    fr_cmpo(&x, 0u, busy);
+    uint64_t steps = 4u;
+    if (busy == 0u) {
+        steps += 2u;
+        if (fr_bit(&x, 26u, fr_ld(&x, player))) {
+            uint32_t latch = fr_ldob(&x, player + 0xbe4u);
+            fr_cmpo(&x, 1u, latch);
+            steps += 2u;
+            if (latch != 1u) {
+                duration = fr_ldos(&x, player + 0x800u);
+                uint32_t action_flags = fr_ld(&x, player + 0x1a4u);
+                steps += 3u;
+                if (fr_bit(&x, 17u, action_flags)) {
+                    mode = 2u;
+                } else {
+                    uint32_t action_type = fr_ld(&x, player + 0x804u) & 0xc0000u;
+                    fr_cmpo(&x, 0u, action_type);
+                    steps += 4u;
+                    if (action_type != 0u) {
+                        mode = 1u;
+                    } else {
+                        uint32_t prior = fr_ld(&x, player + 0xc30u);
+                        steps += 2u;
+                        if (fr_bit(&x, 23u, prior)) goto reset;
+                        prior &= 0x8040u;
+                        fr_cmpo(&x, 0x8040u, prior);
+                        steps += 3u;
+                        if (prior == 0x8040u) goto reset;
+                        uint32_t marker = fr_ldob(&x, player + 0x814u);
+                        steps += 3u;
+                        fr_cmpo(&x, 4u, marker);
+                        if (marker == 4u) goto reset;
+                        steps += 2u;
+                        fr_cmpo(&x, 0x7fu, marker);
+                        if (marker == 0x7fu) {
+                            mode = 1u;
+                        } else {
+                            steps += 3u;
+                            mode = (action_flags & 0x6600u) != 0u ? 1u : 3u;
+                        }
+                    }
+                }
+                if (duration > 2u) {
+                    cpu->compare_result = saved_compare;
+                    cpu->arithmetic_control = saved_ac;
+                    return VF2_ERROR_UNSUPPORTED;
+                }
+                steps += 4u;
+                fr_cmpo(&x, 2u, duration);
+            }
+        }
+    }
+reset:
+    if (x.status != VF2_OK) return x.status;
+    fr_stos(&x, player + 0xbe2u, 0u);
+    fr_stob(&x, player + 0xbe5u, mode);
+    fr_stob(&x, player + 0xbddu, 0u);
+    fr_stob(&x, player + 0xbe4u, 0u);
+    cpu->executed_instructions += steps + 5u;
+    return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
+}

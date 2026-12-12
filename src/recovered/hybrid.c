@@ -1768,6 +1768,29 @@ static vf2_status player_execute_26ef0(
     return status;
 }
 
+/* Use the same measured expansion for a replay already inside the callee.
+ * Only the three global cursor registers survive the leaf's return. */
+vf2_status fr_replay_expand_pose(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    player_26ef0_result result = {0};
+    const uint32_t player = FR_G(&x, 7);
+    const uint32_t action = fr_ldos(&x, player + 0x1a8u);
+    const uint32_t scratch = fr_ld(&x, player + 0xbd8u);
+
+    if (x.status != VF2_OK || !player || action > 0x1fffu || (action && !scratch))
+        return VF2_ERROR_UNSUPPORTED;
+    const vf2_status status = player_execute_26ef0(machine, cpu, player, scratch,
+                                                   FR_G(&x, 2), FR_G(&x, 5), &result);
+    if (status != VF2_OK) return status;
+    FR_G(&x, 2) = result.g2;
+    FR_G(&x, 5) = result.g5;
+    FR_G(&x, 6) = result.g6;
+    fr_cc(&x, VF2_I960_COMPARE_EQUAL);
+    cpu->executed_instructions += result.steps;
+    return vf2_i960_cpu_return_procedure(cpu, machine);
+}
+
 /* ROM 0x27b5c: per-slot record expander called five times by the
  * 0x270d4 wrapper, translated instruction by instruction with the same
  * buffered stores as 0x26ef0.  The expansion half matches 0x26ef0 but

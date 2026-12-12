@@ -46,7 +46,16 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
                          wrapper_child ? player : SIDE;
     if (vf2_i960_cpu_enter_procedure(cpu, 0x10d54u, 0xa014u) != VF2_OK)
         return 0;
-    if (wrapper_child) {
+    if (c->entry == 0x1a1e4u || c->entry == 0x26ef0u || c->entry == 0x27130u) {
+        cpu->registers[29] = REPLAY;
+        cpu->registers[23] = player;
+        cpu->registers[16] = c->condition;
+        cpu->registers[30] = 0x3a974u;
+        if (vf2_i960_cpu_enter_procedure(cpu, 0x3a824u, RETURN) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(cpu, c->entry, c->entry == 0x1a1e4u ? 0x3aeb8u :
+                                         c->entry == 0x26ef0u ? 0x3aebcu : 0x3aec0u) != VF2_OK)
+            return 0;
+    } else if (wrapper_child) {
         cpu->registers[23] = player;
         cpu->registers[24] = first ? FIGHTER_B : FIGHTER_A;
         const uint32_t ret = c->entry == 0x1442cu ? 0x1438cu : 0x14400u;
@@ -86,6 +95,22 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
         WORD(row + 0x0cu, 0x40400000u + i);
         WORD(row + 0x20u, 0xffffu);
         WORD(row + 0x24u, 19u);
+    }
+    if (c->entry == 0x1a1e4u) {
+        WORD(0x50016cu, 0x510080u);
+        WORD(player + 0x830u, 0x3f800000u);
+        WORD(player + 0x828u, 0x01000000u);
+        WORD(player + 0x804u, 0x12345678u);
+    }
+    if (c->entry == 0x26ef0u) {
+        WORD(player + 0x1a8u, c->condition);
+        WORD(player + 0xbd8u, 0x520000u);
+    }
+    if (c->entry == 0x27130u) {
+        BYTE(0x508008u, (uint8_t)c->condition);
+        WORD(player + 0x800u, c->elapsed);
+        WORD(player + 0xc30u, c->previous);
+        WORD(player + 0xbdeu, 0x1234u);
     }
     if (c->entry == 0x3a824u) {
         const uint32_t source = 0x510080u;
@@ -170,6 +195,9 @@ static int run_case(const uint8_t *rom, size_t rom_size,
     int result = 0;
     const uint32_t stop = test->entry == 0x1ab74u ? 0x28918u :
                           test->entry == 0x1442cu ? 0x1438cu :
+                          test->entry == 0x1a1e4u ? 0x3aeb8u :
+                          test->entry == 0x26ef0u ? 0x3aebcu :
+                          test->entry == 0x27130u ? 0x3aec0u :
                           test->entry == 0x3a824u && test->condition == 1u ? 0x3a90cu :
                           test->entry == 0x1abf8u ? 0x14400u :
                           test->entry == 0x3aadcu && test->condition >= 4u ? 0x3aec4u : RETURN;
@@ -668,6 +696,14 @@ int main(int argc, char **argv)
         {0x3aed0u, 0, 0, 1, 0, 0, 0, 1, 0},    /* result setup both sides */
         {0x3aed0u, 2, 0, 1, 0, 0, 0, 1, 3},    /* restore first record half */
         {0x3af9cu, 0, 0, 1, 0, 0, 0, 0, 3},    /* restore second record half */
+        {0x1a1e4u, 0, 0, 0, 0, 0, 0, 0, 0},        /* clear the old selector */
+        {0x1a1e4u, 0x505, 0, 0, 0, 0, 0, 0, 0},    /* pair and consume boundary */
+        {0x1a1e4u, 0x284, 0, 0x40, 0, 0, 0, 0, 0}, /* pair and mirror owned pose */
+        {0x26ef0u, 0x4e, 0, 0, 0, 0, 0, 0, 0},     /* expand an ordinary replay action */
+        {0x26ef0u, 0, 0, 0, 0, 0, 0, 0, 0},        /* idle preserves all global cursors */
+        {0x27130u, 1, 0, 0, 0, 0, 0, 0, 0},        /* busy buffer, defer blend */
+        {0x27130u, 0, 0, 0, 0, 0, 0, 0, 0},        /* no pending blend */
+        {0x27130u, 0, 0x20000, 0x4000000, 0, 2, 0, 0, 0}, /* short action */
         {0x3a824u, 0, 0, 0, 0, 0, 0, 0, 0},     /* replay searches for a winner marker */
         {0x3a824u, 1, 0, 0, 0, 0, 0, 1, 0},     /* reverse lane and wrap ring */
         {0x3a824u, 0, 0, 0, 0, 0, 0, 2, 0},     /* no replay after a draw */
