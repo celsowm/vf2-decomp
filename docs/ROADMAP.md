@@ -318,8 +318,10 @@ board map, instruction-aligned shared-interrupt and 32-entry voice-maintenance
 state transition through `vf2_sound_board`, a producer/consumer command ring with
 bounded `0xc0`, no-live-voice `0xe0`, and selected `0xb0` handlers, and a
 deterministic PCM slot renderer with sample-address progression, looping, stereo
-pan and a slot ADSR lifecycle. Full command decoding, FM/DSP and
-hardware-accurate envelope timing remain outstanding.
+pan and a slot ADSR lifecycle. Command decoding is now complete: every
+sound command 0x00..0xFF runs in C and matches the 68000 (checked by
+`vf2_m68k_voice_classes_general`). SCSP DSP and hardware-accurate envelope
+timing remain outstanding; FM is proven absent from the driver.
 
 ## v0.9.0 — first playable native build
 
