@@ -235,6 +235,7 @@ vf2_status vf2_i960_step(
     if (cpu == NULL || machine == NULL) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
+    if (cpu->forbid_interpreter) return VF2_ERROR_UNSUPPORTED;
     memset(&instruction, 0, sizeof(instruction));
     decode_status = vf2_i960_decode(
         machine->main_rom, machine->main_rom_size, ip_before, &instruction

@@ -47,6 +47,15 @@ int vf2_test_i960_executor(void)
     options.stop_address = 36u;
     options.max_steps = 64u;
     options.stop_on_self_branch = true;
+    cpu.forbid_interpreter = true;
+    if (vf2_i960_step(&cpu, &machine, NULL) != VF2_ERROR_UNSUPPORTED ||
+        vf2_i960_run(&cpu, &machine, &options, &result) != VF2_ERROR_UNSUPPORTED ||
+        cpu.ip != 0u || cpu.executed_instructions != 0u || machine.work_ram[0] != 0xa5u) {
+        fprintf(stderr, "native-only CPU retired a guest instruction\n");
+        vf2_model2a_shutdown(&machine);
+        return 3;
+    }
+    cpu.forbid_interpreter = false;
     status = vf2_i960_run(&cpu, &machine, &options, &result);
     if (status != VF2_OK || result.halt_reason != VF2_I960_HALT_STOP_ADDRESS ||
         cpu.ip != 36u || cpu.registers[13] != 0u ||

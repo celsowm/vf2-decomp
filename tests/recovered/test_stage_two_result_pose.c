@@ -135,6 +135,7 @@ static int run_case(const uint8_t *rom, size_t rom_size,
             !seed(&m[i], &cpu[i], test))
             goto done;
     }
+    cpu[1].forbid_interpreter = true;
     status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
                                                &state, stop, 20u, &report);
     result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
@@ -244,6 +245,7 @@ static int run_orbit(const uint8_t *rom, size_t rom_size, const uint8_t *tables,
             !seed_orbit(&m[i], &cpu[i], test))
             goto done;
     }
+    cpu[1].forbid_interpreter = true;
     status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
                                                &state, 0x1d4d8u, 1u, &report);
     result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
@@ -326,6 +328,7 @@ static int run_curve(const uint8_t *rom, size_t rom_size, const uint8_t *tables,
 #undef WORD
 #undef BYTE
     }
+    cpu[1].forbid_interpreter = true;
     status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
                                                &state, 0x28274u, 1u, &report);
     result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
@@ -396,6 +399,7 @@ static int run_transition(const uint8_t *rom, size_t rom_size, const uint8_t *ta
 #undef WORD
 #undef BYTE
     }
+    cpu[1].forbid_interpreter = true;
     status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
                                                &state, 0x27d04u, 1u, &report);
     result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
@@ -468,6 +472,7 @@ static int run_joint(const uint8_t *rom, size_t rom_size, const uint8_t *tables,
 #undef WORD
 #undef BYTE
     }
+    cpu[1].forbid_interpreter = true;
     status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
                                                &state, ret, 1u, &report);
     result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
@@ -540,6 +545,7 @@ static int run_motion(const uint8_t *rom, size_t rom_size, const uint8_t *tables
 #undef WORD
 #undef BYTE
     }
+    cpu[1].forbid_interpreter = true;
     status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
                                                &state, kind == 4u ? 0x14414u : ret, 1u, &report);
     result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
@@ -581,6 +587,7 @@ static int run_vblank_colors(const uint8_t *rom, size_t rom_size, unsigned mode)
             write_byte(&m[i], 0x0050002bu, 9u) != VF2_OK)
             goto done;
     }
+    cpu[1].forbid_interpreter = true;
     status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
                                                &state, 0x0c80u, 1u, &report);
     result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&

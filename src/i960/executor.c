@@ -1433,6 +1433,7 @@ vf2_status vf2_i960_step_legacy(
     if (cpu == NULL || machine == NULL || machine->main_rom == NULL) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
+    if (cpu->forbid_interpreter) return VF2_ERROR_UNSUPPORTED;
     status = vf2_i960_decode(
         machine->main_rom,
         machine->main_rom_size,

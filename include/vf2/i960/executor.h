@@ -78,6 +78,9 @@ typedef struct vf2_i960_cpu {
     uint32_t local_frame_depth;
     uint32_t maximum_local_frame_depth;
     bool reinitialized;
+    /* Host-only audit gate, not serialized. Set on the native lane to
+     * forbid decoded instruction execution, including on CPU copies. */
+    bool forbid_interpreter;
 } vf2_i960_cpu;
 
 typedef struct vf2_i960_trace_event {
