@@ -904,6 +904,56 @@ static void side_guard_defensive(fr_ctx *x)
     fr_call(x, 0x431f0u, side_update_guard_counter);
 }
 
+/* 0x41398: keep the defensive state while no rank change or
+ * pending phrase asks for another action. */
+static int32_t side_defense_remaining(fr_ctx *x)
+{
+    const uint32_t rival = opponent(x);
+    return (int32_t)fr_ldos(x, rival + 0x80cu) -
+           (int32_t)fr_ldos(x, rival + 0x1aau);
+}
+
+static int side_hold_defense_supported(fr_ctx *x)
+{
+    const int32_t remaining = side_defense_remaining(x);
+    const uint32_t mode = fr_ld(x, 0x500068u);
+    const uint32_t rank = fr_ldob(x, ai(x) + 0xb2u);
+    const uint32_t flags = fr_ld(x, ai(x) + 0x40u);
+    const int32_t scale = (mode & (1u << 20u)) ? 2 : 1;
+
+    return x->status == VF2_OK &&
+           (remaining >= 26 * scale || (rank != 1u && rank != 2u && (flags & 1u) == 0u));
+}
+
+static void side_hold_defense(fr_ctx *x)
+{
+    const int32_t remaining = side_defense_remaining(x);
+    const uint32_t mode = fr_ld(x, 0x500068u);
+    const int expanded = (mode & (1u << 20u)) != 0u;
+    const int32_t scale = expanded ? 2 : 1;
+    int near = 1;
+
+    fr_n(x, 8u + (unsigned)expanded);
+    if (remaining > 14 * scale) {
+        fr_n(x, 5u + (unsigned)expanded);
+        if (remaining >= 26 * scale) {
+            fr_cmpi(x, (uint32_t)remaining, (uint32_t)(26 * scale));
+            return;
+        }
+        near = (fr_ld(x, own(x) + 0x1a4u) & 8u) != 0u;
+        fr_n(x, 2u);
+    }
+    const uint32_t rank = fr_ldob(x, ai(x) + 0xb2u);
+    const float distance = fr_f(fr_ld(x, own(x) + 0x5f4u));
+    const int close = distance < fr_f(0x3fb33333u);
+
+    fr_n(x, near ? 9u - (unsigned)close : 10u - 2u * (unsigned)close);
+    if (rank == 0u)
+        fr_n(x, 2u);
+    fr_n(x, 4u);
+    fr_cc(x, VF2_I960_COMPARE_NONE);
+}
+
 vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {m, cpu, VF2_OK};
@@ -925,6 +975,7 @@ vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x42ed0u) act = side_idle_action;
         if (target == 0x422d4u && side_react_action_supported(&x)) act = side_react_action;
         if (target == 0x411f4u) act = side_guard_defensive;
+        if (target == 0x41398u && side_hold_defense_supported(&x)) act = side_hold_defense;
         if (act == NULL || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
         r[3] = action;
         r[4] = target;

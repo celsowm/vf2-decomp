@@ -213,9 +213,15 @@ static int cm_pattern_pop(fr_ctx *x, cm_pattern *p)
     return 1;
 }
 
-/* Returns nonzero for the match that jumps to 0x1c5c8 (cursor sync).
- * The no-match route returns through the BAL link to the normal RET. */
-static int cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
+/* A match may consume all three cursors, or only the two history
+ * cursors; a miss returns through the caller's BAL link. */
+typedef enum cm_pattern_result {
+    CM_PATTERN_MISS,
+    CM_PATTERN_REQUEST,
+    CM_PATTERN_FOLLOW_UP
+} cm_pattern_result;
+
+static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
 {
     const uint32_t task = FR_G(x, 13);
     const uint32_t initial_sp = x->cpu->registers[1];
@@ -229,13 +235,14 @@ static int cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
         (!release && !((FR_G(x, 7) == 0x00510980u &&
                         (FR_G(x, 0) == 1u || FR_G(x, 0) == 2u) && FR_G(x, 4) == 0x346b8u) ||
                        (FR_G(x, 7) == 0x00512980u &&
-                        FR_G(x, 0) == 4u && FR_G(x, 4) == 0x36004u))) ||
+                        (((FR_G(x, 0) == 1u || FR_G(x, 0) == 4u) && FR_G(x, 4) == 0x36004u) ||
+                         (FR_G(x, 0) == 1u && FR_G(x, 4) == 0x36220u))))) ||
         fr_ldob(x, 0x00500054u) != 2u || fr_ldob(x, 0x00500030u) != 9u ||
         initial_sp < VF2_WORK_RAM_BASE ||
         initial_sp > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - 0x180u ||
         (!release && fr_ld(x, cm_g7(x, 0x121cu)) != 0u)) {
         fr_unsupported(x);
-        return 0;
+        return CM_PATTERN_MISS;
     }
 
     FR_G(x, 14) = release ? 0x1c3c8u :
@@ -294,7 +301,7 @@ static int cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
             const uint32_t sp = x->cpu->registers[1];
             if (sp - p.base_sp >= 320u) {
                 fr_unsupported(x);
-                return 0;
+                return CM_PATTERN_MISS;
             }
             x->cpu->registers[1] = sp + 32u;
             if (target == 0x1ca54u) {
@@ -393,15 +400,39 @@ static int cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
             FR_G(x, 4) = fr_ld(x, initial_sp + 16u);
             x->cpu->registers[1] = initial_sp;
             fr_n(x, 7u);
-            return 0;
+            return CM_PATTERN_MISS;
+        case 0x1cac4u:
+            /* Jump to a shared command sequence without a new alternative. */
+            FR_G(x, 4) = cm_pattern_operand(x, pointer + 1u, 4u);
+            fr_n(x, 12u);
+            break;
+        case 0x1caf4u: {
+            /* Delay the rest of this pattern until the scripted frame. */
+            const uint32_t slot = cm_pattern_operand(x, pointer + 1u, 2u);
+            const uint32_t delay = fr_ldos(x, cm_g7(x, slot)) + fr_ldib(x, pointer + 3u);
+            const uint32_t next_frame = fr_ldos(x, cm_g7(x, 0x1aau)) + 1u;
+
+            FR_G(x, 4) = pointer + 4u;
+            fr_cmpo(x, next_frame, delay);
+            fr_n(x, 11u);
+            if (next_frame < delay) {
+                fr_stos(x, cm_g7(x, 0x120eu), delay);
+                fr_st(x, cm_g7(x, 0x1218u), FR_G(x, 4));
+                fr_n(x, 3u);
+                return CM_PATTERN_REQUEST;
+            }
+            break;
+        }
         case 0x1ce7cu: {
             const uint32_t d = fr_ldob(x, cm_ring(x, p.cursor, 1u));
-            fr_n(x, 3u);
-            if ((d & ((1u << (r->r6 & 31u)) | (1u << (r->r7 & 31u)))) != 0u) {
-                fr_unsupported(x);
-                return 0;
+            uint32_t alternative = 1u;
+
+            fr_n(x, 2u);
+            if (!fr_bit(x, r->r6, d)) {
+                fr_n(x, 1u);
+                alternative = fr_bit(x, r->r7, d) ? 5u : 9u;
             }
-            FR_G(x, 4) = cm_pattern_operand(x, pointer + 9u, 4u);
+            FR_G(x, 4) = cm_pattern_operand(x, pointer + alternative, 4u);
             fr_n(x, 12u);
             break;
         }
@@ -425,15 +456,21 @@ static int cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
             fr_st(x, cm_g7(x, CM_REQUEST), cm_pattern_operand(x, pointer + 1u, 4u));
             fr_stos(x, cm_g7(x, 0x120eu), 0u);
             fr_n(x, 11u);
-            return 1;
+            return CM_PATTERN_REQUEST;
+        case 0x1c950u:
+            /* Queue the action while preserving the follow-up timer and
+             * primary cursor; only the two history cursors consume it. */
+            fr_st(x, cm_g7(x, CM_REQUEST), cm_pattern_operand(x, pointer + 1u, 4u));
+            fr_n(x, 9u);
+            return CM_PATTERN_FOLLOW_UP;
         default:
             fr_unsupported(x);
-            return 0;
+            return CM_PATTERN_MISS;
         }
-        if (reject && !cm_pattern_pop(x, &p)) return 0;
+        if (reject && !cm_pattern_pop(x, &p)) return CM_PATTERN_MISS;
     }
     fr_unsupported(x);
-    return 0;
+    return CM_PATTERN_MISS;
 }
 
 /* bal 0x1c5fc (g0 = 0 for the newest record, 1 while replaying): track a
@@ -1065,7 +1102,9 @@ other:
             fr_unsupported(x);
             return 0;
         }
-        *exit = cm_walk_pattern(x, r, 0) ? CM_EXIT_CURSORS : CM_EXIT_RET;
+        const cm_pattern_result result = cm_walk_pattern(x, r, 0);
+        *exit = result == CM_PATTERN_FOLLOW_UP ? CM_EXIT_TWO :
+                result == CM_PATTERN_REQUEST ? CM_EXIT_CURSORS : CM_EXIT_RET;
         return 0;
     }
     fr_n(x, 1u);
@@ -1087,8 +1126,9 @@ other:
     }
     FR_G(x, 0) = 0u;
     fr_n(x, 1u);
-    if (cm_walk_pattern(x, r, 1)) {
-        *exit = CM_EXIT_CURSORS;
+    const cm_pattern_result release_result = cm_walk_pattern(x, r, 1);
+    if (release_result != CM_PATTERN_MISS) {
+        *exit = release_result == CM_PATTERN_FOLLOW_UP ? CM_EXIT_TWO : CM_EXIT_CURSORS;
         return 0;
     }
     fr_n(x, 1u);  /* back to 0x1c488 */
