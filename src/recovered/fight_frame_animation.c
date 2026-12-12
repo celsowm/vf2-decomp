@@ -206,8 +206,22 @@ vf2_status fr_active_animation_restart(vf2_model2a *machine, vf2_i960_cpu *cpu)
     const uint32_t counter = fr_ldos(&x, player + 0x1aau);
     const uint32_t duration = fr_ldos(&x, player + 0x800u);
     const uint32_t successor = fr_ldos(&x, player + 0x802u);
-    if (x.status != VF2_OK || !action || !counter || counter <= duration || successor != 0xffffu)
-        return VF2_ERROR_UNSUPPORTED;
+    if (x.status != VF2_OK || !action) return VF2_ERROR_UNSUPPORTED;
+    if (counter <= 1u && counter <= duration) {
+        r[14] = action;
+        r[3] = counter;
+        r[4] = duration;
+        if (counter == 0u) {
+            fr_cmpo(&x, 0u, counter);
+            fr_n(&x, 5u);
+            cpu->ip = 0x1abecu;
+            return fr_active_animation_restart(machine, cpu);
+        }
+        fr_cmpo(&x, counter, duration);
+        fr_n(&x, 7u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0x27ce0u, 0x1abf8u);
+    }
+    if (counter <= duration || successor != 0xffffu) return VF2_ERROR_UNSUPPORTED;
     r[14] = action;
     r[3] = counter;
     r[4] = duration;
