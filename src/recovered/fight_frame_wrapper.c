@@ -957,7 +957,7 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         const uint32_t target = fr_ld(&x, 0x1b80cu + 8u * index);
         if (x.status != VF2_OK || (target != 0x149ecu && target != 0x149b8u && target != 0x14b54u &&
                                          target != 0x14be4u && target != 0x14dc4u &&
-                                         target != 0x14c74u && target != 0x14d10u &&
+                                         target != 0x14c74u && target != 0x14d10u && target != 0x14dacu &&
                                          !(target == 0x157dcu && grapple_wait_supported(&x, player))))
             return VF2_ERROR_UNSUPPORTED;
         r[14] = request;
@@ -968,6 +968,18 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x149ecu) return action_ordinary(&x, player);
         if (target == 0x14b54u || target == 0x14be4u)
             return action_direction(&x, player, target == 0x14be4u);
+        if (target == 0x14dacu) {
+            r[13] = fr_ldos(&x, player + 0x1aau);
+            r[14] = fr_ldos(&x, player + 0x800u);
+            fr_cmpo(&x, r[13], r[14]);
+            fr_n(&x, 3u);
+            if (r[13] >= r[14]) {
+                r[15] = 0u;
+                fr_st(&x, player + 0x19cu, 0u);
+                fr_n(&x, 2u);
+            }
+            return action_return(&x);
+        }
         if (target == 0x14dc4u) return action_timed_advance(&x, player, target);
         if (target == 0x14c74u || target == 0x14d10u)
             return action_sync_select(&x, player, target == 0x14d10u);

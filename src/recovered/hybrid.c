@@ -2189,6 +2189,7 @@ static void player_tail_28780(
     uint32_t g2 = player_tail_ld(context, scratch + UINT32_C(0x780));
     uint32_t g1 = 60u;
     uint32_t g5 = globals[5];
+    const int final_key = context->cpu->ip == 0x28848u;
     uint32_t r12 = 0u;
     uint32_t flags = 0u;
 
@@ -2218,14 +2219,13 @@ static void player_tail_28780(
                 ++g3;
                 player_tail_cmpo(context, 5u, type);
                 context->steps += 3u; /* ldob, addo, cmpobe 5 */
-                player_tail_st(context, g5, player_tail_ld(context, g2));
-                if (type == 5u) {
-                    g2 += count << 2u;
-                    context->steps += 5u; /* 0x287c8 */
-                } else {
-                    g2 += (count + (count << 1u)) << 2u;
-                    context->steps += 7u; /* 0x287ac */
-                }
+                const uint32_t stride = type == 5u ? 4u : 12u;
+                const uint32_t next = g2 + count * stride;
+                /* The end-pose sibling copies the last key of the run. */
+                player_tail_st(context, g5, player_tail_ld(context,
+                    final_key ? next - stride : g2));
+                g2 = next;
+                context->steps += type == 5u ? 5u : 7u;
             }
         }
         ++g4;

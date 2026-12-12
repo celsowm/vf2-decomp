@@ -578,7 +578,7 @@ static unsigned curve_base_depth(const vf2_i960_cpu *cpu)
     const unsigned base = (caller == 0x3ae08u || caller == 0x3aec4u) ? 3u :
         (caller == 0x14400u && cpu->local_frame_depth >= 4u &&
          cpu->local_frames[3].registers[2] == 0x1abf8u) ? 4u : 0u;
-    if (base == 0u || cpu->local_frame_depth > base + 2u ||
+    if (base == 0u || cpu->local_frame_depth > base + 3u ||
         (cpu->local_frame_depth > base && cpu->local_frames[base].registers[2] != 0x27d04u))
         return 0u;
     return base;
@@ -594,7 +594,11 @@ int fr_replay_curve_address(const vf2_i960_cpu *cpu)
                     cpu->ip == 0x2826cu || cpu->ip == 0x28270u || cpu->ip == 0x28274u ||
                     cpu->ip == 0x28338u;
     case 2u: return (cpu->ip == 0x28918u && cpu->local_frames[base + 1u].registers[2] == 0x28274u) ||
-                    (cpu->ip == 0x28780u && cpu->local_frames[base + 1u].registers[2] == 0x2826cu);
+                    (cpu->ip == 0x28780u && cpu->local_frames[base + 1u].registers[2] == 0x2826cu) ||
+                    (cpu->ip == 0x2776cu && cpu->local_frames[base + 1u].registers[2] == 0x28338u);
+    case 3u: return cpu->ip == 0x28848u &&
+                    cpu->local_frames[base + 1u].registers[2] == 0x28338u &&
+                    cpu->local_frames[base + 2u].registers[2] == 0x2779cu;
     default: return 0;
     }
 }
@@ -608,7 +612,7 @@ uint32_t fr_replay_curve_diagnostic_return(const vf2_i960_cpu *cpu)
     if (depth == 1u && (cpu->ip == 0x28184u || cpu->ip == 0x28274u || cpu->ip == 0x28338u)) return 0x27d04u;
     if (depth == 2u) {
         const uint32_t caller = cpu->local_frames[base + 1u].registers[2];
-        if (cpu->ip == 0x2776cu && caller == 0x28338u) return 0x28338u;
+        if ((cpu->ip == 0x2776cu || cpu->ip == 0x2779cu) && caller == 0x28338u) return 0x28338u;
         if (cpu->ip == 0x28780u && caller == 0x2826cu) return 0x2826cu;
         if (cpu->ip == 0x28918u && caller == 0x28274u) return 0x28274u;
     }
@@ -679,7 +683,30 @@ vf2_status fr_replay_curve_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
         break;
     case 0x28274u: case 0x28338u:
         return fr_active_animation_apply(machine, cpu);
-    case 0x28780u:
+    case 0x2776cu:
+        r[5] = fr_ldob(&x, player + 0xbe4u);
+        fr_cmpo(&x, 1u, r[5]);
+        fr_n(&x, 2u);
+        if (r[5] == 1u) {
+            fr_stob(&x, player + 0xbe5u, r[3]);
+            r[3] = 0u;
+            fr_stob(&x, player + 0xbddu, 0u);
+            fr_stob(&x, player + 0xbe4u, 0u);
+            fr_n(&x, 5u);
+            return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
+        }
+        r[5] = fr_ld(&x, player + 0x1a4u);
+        r[6] = fr_ld(&x, player + 0xbd8u);
+        r[7] = fr_ldos(&x, player + 0xbe0u);
+        r[15] = fr_ld(&x, 0x500068u);
+        fr_n(&x, 7u);
+        if (fr_bit(&x, 20u, r[15])) {
+            FR_G(&x, 6) >>= 1;
+            fr_n(&x, 1u);
+        }
+        FR_G(&x, 5) = 0x50e0f0u;
+        return x.status == VF2_OK ? vf2_i960_cpu_enter_procedure(cpu, 0x28848u, 0x2779cu) : x.status;
+    case 0x28780u: case 0x28848u:
         return fr_active_curve_unpack(machine, cpu);
     case 0x28918u:
         return vf2_stage_two_active_animation_curve(machine, cpu);
