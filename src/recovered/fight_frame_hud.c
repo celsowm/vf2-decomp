@@ -1612,7 +1612,7 @@ static void banner_marker_right_2c90c(fr_ctx *x)
 }
 
 /* 0x2c9b4: frame, win-marker slots and initial clock/scores. */
-static void round_banner_frame_2c9b4(fr_ctx *x)
+void fr_round_banner_frame_2c9b4(fr_ctx *x)
 {
     uint32_t markers = 0u;
     uint32_t rate = 0u;
@@ -1661,7 +1661,7 @@ static void round_banner_frame_2c9b4(fr_ctx *x)
     banner_glyph(x, UINT32_C(0x01000242), UINT32_C(0x02a67e0c), 0u);
 }
 
-static void round_banner_names_2cc8c(fr_ctx *x)
+void fr_round_banner_names_2cc8c(fr_ctx *x)
 {
     G(7) = fr_ld(x, UINT32_C(0x00500804));
     G(8) = fr_ld(x, UINT32_C(0x00500808));
@@ -1691,8 +1691,8 @@ void fr_round_banner_2ccd0(fr_ctx *x)
     uint32_t round = 0u;
     uint32_t side = 0u;
 
-    fr_call(x, UINT32_C(0x0002c9b4), round_banner_frame_2c9b4);
-    fr_call(x, UINT32_C(0x0002cc8c), round_banner_names_2cc8c);
+    fr_call(x, UINT32_C(0x0002c9b4), fr_round_banner_frame_2c9b4);
+    fr_call(x, UINT32_C(0x0002cc8c), fr_round_banner_names_2cc8c);
     banner_fill(x, UINT32_C(0x01001192), 45u, 7u);
     banner_fill(x, UINT32_C(0x01000a0e), 49u, 7u);
     banner_fill(x, UINT32_C(0x01001100), 60u, 8u);

@@ -153,7 +153,10 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
         WORD(player + 0xbd8u, 0x5207c8u);
     }
     if (c->entry == 0x2b260u) {
-        BYTE(0x500030u, c->condition <= 3u ? 7u : 17u);
+        BYTE(0x500030u, c->condition == 0u ? 3u : c->condition <= 3u ? 7u : 17u);
+        WORD(0x50016cu, 0x510080u);
+        WORD(0x500070u, c->buttons);
+        BYTE(0x500052u, c->previews);
         WORD(0x500048u, c->condition | 17u << 16);
         BYTE(0x50004cu, c->winner);
         BYTE(0x50004du, c->winner);
@@ -718,6 +721,9 @@ int main(int argc, char **argv)
         {0x1ab74u, 0, 0, 0, 0, 48, 0, 0, 0},   /* below duration */
         {0x1ab74u, 0, 0, 0, 0, 49, 0, 0, 0},   /* exactly at last key */
         {0x1ab74u, 0, 0, 0, 0, 50, 0, 0, 0},   /* hold last key */
+        {0x2b260u, 0, 0, 0, 0, 0, 4321, 0, 2},  /* opening displays saved time */
+        {0x2b260u, 0, 0, 0, 0, 0, 0, 2, 1},     /* opening without player clock */
+        {0x2b260u, 1, 0, 0, 0, 0, 0, 0, 1},     /* round banner follows opening */
         {0x2b260u, 2, 0, 0, 0, 0, 0, 0, 0},     /* countdown-only HUD */
         {0x2b260u, 3, 0, 0, 0, 0, 0, 0, 0},     /* ready graphic */
         {0x2b260u, 8, 1, 0, 0, 0, 0, 0, 0},     /* ring-out result */

@@ -589,6 +589,38 @@ static void step_display_counter(fr_ctx *x)
 }
 
 
+/* The opening frame draws the same panels as the round banner, but
+ * starts the clock from the saved time rather than drawing round text. */
+static void display_opening(fr_ctx *x)
+{
+    x->cpu->ip = 0x2c96cu;
+    fr_call(x, 0x2c9b4u, fr_round_banner_frame_2c9b4);
+    x->cpu->ip = 0x2c970u;
+    fr_call(x, 0x2cc8cu, fr_round_banner_names_2cc8c);
+
+    const uint32_t side = fr_ldob(x, 0x50004cu);
+    fr_cmpo(x, 1u, side);
+    fr_n(x, 2u);
+    if (side <= 1u) {
+        const uint32_t stage = fr_ldob(x, 0x500054u);
+        fr_cmpo(x, 11u, stage);
+        fr_n(x, 2u);
+        if (stage < 11u) {
+            FR_G(x, 0) = fr_ld(x, 0x500070u);
+            FR_G(x, 9) = 0x10015f4u;
+            fr_n(x, 2u);
+            x->cpu->ip = 0x2c99cu;
+            fr_call(x, 0x2cba0u, fight_clock_time);
+            FR_G(x, 9) = 0x1001758u;
+            FR_G(x, 0) = 0x2a6ba92u;
+            fr_n(x, 2u);
+            x->cpu->ip = 0x2c9b0u;
+            fr_call(x, 0x8f1cu, fr_put_block_8f1c);
+        }
+    }
+    step_display_counter(x);
+}
+
 static void display_ready(fr_ctx *x)
 {
     FR_G(x, 9) = 0x01000a20u;
@@ -685,6 +717,12 @@ vf2_status fr_active_display_mode(vf2_model2a *machine, vf2_i960_cpu *cpu)
     mode = fr_ldob(&x, MODE_INDEX);
     handler = fr_ld(&x, MODE_HANDLERS + 4u * mode);
     switch (handler) {
+    case 0x2c968u:
+    case ROUND_BANNER_HANDLER:
+        body = (fr_ldob(&x, fr_ld(&x, 0x50016cu) + 0x3351u) & 0x40u) == 0u ?
+                   (handler == ROUND_BANNER_HANDLER ? fr_round_banner_2ccd0 : display_opening) :
+                   NULL;
+        break;
     case 0x2ce24u: case 0x2cfa0u: body = step_display_counter; break;
     case 0x2ce28u: body = display_ready; break;
     case 0x2ce40u: body = clear_fight_panels; break;
