@@ -255,6 +255,7 @@ vf2_status vf2_stage_two_fighter_late(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status vf2_stage_two_active_animation_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status vf2_stage_two_active_animation_curve(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_animation_apply(vf2_model2a *machine, vf2_i960_cpu *cpu);
+vf2_status fr_active_display_hud(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status vf2_stage_two_player_semantic_leaf(vf2_model2a *m, vf2_i960_cpu *cpu);
 int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_round_dispatch_a6c0(vf2_model2a *m, vf2_i960_cpu *cpu);

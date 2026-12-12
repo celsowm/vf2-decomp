@@ -157,6 +157,40 @@ static void stage_load_screen_2db04(fr_ctx *x)
     fr_n(x, 7u); /* Load/test, branch, then the shared decrement body. */
 }
 
+/* The active HUD uses the same life-bar, timer and text routines. Stop
+ * before the event queue and mode dispatch rather than interpreting
+ * the HUD along with those still-unported bodies. */
+vf2_status fr_active_display_hud(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    uint32_t runtime, task_word;
+    vf2_status status;
+
+    if (!machine || !cpu || cpu->ip != DISPLAY_TASK_ENTRY ||
+        cpu->local_frame_depth != 2u)
+        return VF2_ERROR_UNSUPPORTED;
+    runtime = fr_ld(&x, RUNTIME_FLAGS);
+    task_word = fr_ld(&x, G(13));
+    if (x.status != VF2_OK || (runtime & (1u << 5u)) != 0u ||
+        (task_word & ((1u << 30u) | PRE_EVENT_BITS)) != 0u)
+        return VF2_ERROR_UNSUPPORTED;
+
+    cpu->registers[15] = runtime;
+    cpu->registers[3] = task_word;
+    fr_cc(&x, VF2_I960_COMPARE_NONE);
+    fr_n(&x, 4u);
+    status = fr_display_hud_run(machine, cpu, task_word);
+    if (status != VF2_OK)
+        return status;
+    /* The print call at 0x2b230 leaves the caller's architectural RIP. */
+    cpu->registers[2] = 0x2b234u;
+    cpu->registers[3] = task_word & ~(1u << 28u);
+    fr_cc(&x, VF2_I960_COMPARE_NONE);
+    fr_n(&x, 3u);
+    cpu->ip = 0x2b25cu;
+    return VF2_OK;
+}
+
 vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
                                         vf2_i960_cpu *cpu)
 {
