@@ -918,6 +918,7 @@ vf2_status execute_frame_buffer_gate(
     uint32_t flags = 0u;
     uint32_t first = 0u;
     uint32_t second = 0u;
+    uint64_t count = UINT64_C(9);
     vf2_status status = VF2_OK;
 
     if (cpu->local_frame_depth == 0u) {
@@ -941,15 +942,36 @@ vf2_status execute_frame_buffer_gate(
     if (status == VF2_OK) {
         status = vf2_model2a_read_u32(machine, cpu->registers[24], &second);
     }
-    if (status != VF2_OK ||
-        (first & (UINT32_C(1) << 5u)) != 0u ||
-        (second & (UINT32_C(1) << 5u)) != 0u) {
-        return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
+    if (status != VF2_OK) {
+        return status;
     }
-    /* The last bit test (0x110d8 BBC 5) found the bit clear. */
-    cpu->compare_result = VF2_I960_COMPARE_NONE;
-    cpu->arithmetic_control &= ~UINT32_C(7);
-    status = finish_recovered_procedure(machine, cpu, UINT64_C(9));
+    if ((first & (UINT32_C(1) << 5u)) != 0u ||
+        (second & (UINT32_C(1) << 5u)) != 0u) {
+        /* 0x110dc: r3 = 31 + 17 = 0x30; and with 0x500704;
+         * cmpibe 0, r3 sets the condition and both ways reach the ret. */
+        uint32_t mask = 0u;
+
+        count = UINT64_C(11);
+        if ((first & (UINT32_C(1) << 5u)) == 0u) {
+            count = UINT64_C(13);
+        }
+        status = vf2_model2a_read_u32(machine, UINT32_C(0x00500704), &mask);
+        if (status != VF2_OK) {
+            return status;
+        }
+        mask &= UINT32_C(0x30);
+        cpu->compare_result = mask == 0u
+            ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_LESS;
+        cpu->arithmetic_control =
+            (cpu->arithmetic_control & ~UINT32_C(7)) |
+            (mask == 0u ? UINT32_C(2) : UINT32_C(4));
+        status = finish_recovered_procedure(machine, cpu, count);
+    } else {
+        /* The last bit test (0x110d8 BBC 5) found the bit clear. */
+        cpu->compare_result = VF2_I960_COMPARE_NONE;
+        cpu->arithmetic_control &= ~UINT32_C(7);
+        status = finish_recovered_procedure(machine, cpu, count);
+    }
     if (status != VF2_OK) {
         return status;
     }
@@ -958,7 +980,7 @@ vf2_status execute_frame_buffer_gate(
     report->entry_address = VF2_FRAME_BUFFER_GATE_ENTRY;
     report->exit_address = cpu->ip;
     report->iterations = UINT64_C(2);
-    report->recovered_instruction_count = UINT64_C(9);
+    report->recovered_instruction_count = count;
     report->recovered_procedure_returns = UINT64_C(1);
     report->cpu_poststate_applied = 1;
     return VF2_OK;
@@ -22348,7 +22370,29 @@ vf2_status execute_player_update_gate(
             return status;
         }
         if (state != 0u) {
-            return VF2_ERROR_UNSUPPORTED;
+            /* A stage is loaded: the scroll update runs in full. */
+            const uint64_t start_instructions = cpu->executed_instructions;
+            const uint64_t start_calls = cpu->procedure_calls;
+
+            if (!fr_stage_scroll_supported(machine)) {
+                return VF2_ERROR_UNSUPPORTED;
+            }
+            status = fr_stage_scroll_entered(machine, cpu);
+            if (status != VF2_OK) {
+                return status;
+            }
+            report->kind = VF2_HYBRID_BRIDGE_PLAYER_UPDATE_GATE;
+            report->entry_address = VF2_PLAYER_UPDATE_GATE_ENTRY;
+            report->exit_address = cpu->ip;
+            report->iterations = UINT64_C(32);
+            report->recovered_instruction_count =
+                cpu->executed_instructions - start_instructions;
+            report->recovered_procedure_calls =
+                cpu->procedure_calls - start_calls;
+            report->recovered_procedure_returns =
+                report->recovered_procedure_calls + UINT64_C(1);
+            report->cpu_poststate_applied = 1;
+            return VF2_OK;
         }
         recovered_instruction_count = UINT64_C(5);
     }
@@ -23835,86 +23879,148 @@ vf2_status execute_main_frame_timer_call(
     return VF2_OK;
 }
 
+static void interrupt_set_compare(vf2_i960_cpu *cpu, uint32_t src1,
+                                  uint32_t src2)
+{
+    uint32_t bits = 2u;
+
+    cpu->compare_result = VF2_I960_COMPARE_EQUAL;
+    if (src1 < src2) {
+        cpu->compare_result = VF2_I960_COMPARE_LESS;
+        bits = 4u;
+    } else if (src1 > src2) {
+        cpu->compare_result = VF2_I960_COMPARE_GREATER;
+        bits = 1u;
+    }
+    cpu->arithmetic_control = (cpu->arithmetic_control & ~UINT32_C(7)) | bits;
+}
+
+/* 0xc0c / 0xc3c: when a fighter's 0x69c byte differs from its 0x69d copy
+ * (the round setup sets them to 0 and 99), copy it over and load g0/g1
+ * with the fighter's 0x04/0x1b0 bytes; a 0x1b1 state of 8 would then call
+ * 0x8e0, which is not translated. `check` only reports whether that
+ * call would happen. */
+static vf2_status interrupt_fighter_compare(
+    vf2_model2a *machine,
+    vf2_i960_cpu *cpu,
+    uint32_t slot,
+    int check,
+    int *calls_8e0
+)
+{
+    uint32_t fighter = 0u;
+    uint8_t current = 0u;
+    uint8_t shown = 0u;
+    uint8_t value = 0u;
+    vf2_status status = vf2_model2a_read_u32(machine, slot, &fighter);
+
+    if (status == VF2_OK) {
+        status = vf2_model2a_read(
+            machine, fighter + UINT32_C(0x069c), &current, 1u
+        );
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_read(
+            machine, fighter + UINT32_C(0x069d), &shown, 1u
+        );
+    }
+    if (status == VF2_OK && current != shown) {
+        status = vf2_model2a_read(
+            machine, fighter + UINT32_C(0x01b1), &value, 1u
+        );
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    if (check) {
+        *calls_8e0 = *calls_8e0 || (current != shown && value == 8u);
+        return VF2_OK;
+    }
+    cpu->registers[3] = fighter;
+    cpu->registers[13] = current;
+    cpu->registers[14] = shown;
+    cpu->executed_instructions += UINT64_C(4);
+    interrupt_set_compare(cpu, current, shown);
+    if (current == shown) {
+        return VF2_OK;
+    }
+    status = vf2_model2a_write(
+        machine, fighter + UINT32_C(0x069d), &current, 1u
+    );
+    if (status == VF2_OK) {
+        cpu->registers[15] = (uint32_t)(int32_t)(int8_t)current;
+        status = vf2_model2a_read(
+            machine, fighter + UINT32_C(0x0004), &value, 1u
+        );
+    }
+    if (status == VF2_OK) {
+        cpu->registers[16] = value;
+        status = vf2_model2a_read(
+            machine, fighter + UINT32_C(0x01b0), &value, 1u
+        );
+    }
+    if (status == VF2_OK) {
+        cpu->registers[17] = value;
+        status = vf2_model2a_read(
+            machine, fighter + UINT32_C(0x01b1), &value, 1u
+        );
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    cpu->registers[3] = value;
+    cpu->executed_instructions += UINT64_C(6);
+    interrupt_set_compare(cpu, 8u, value);
+    return VF2_OK;
+}
+
 static vf2_status execute_interrupt_fighter_compare_prefix(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu
 )
 {
     vf2_status status = VF2_OK;
-    uint8_t value = 0u;
+    int calls_8e0 = 0;
 
     if (machine == NULL || cpu == NULL || cpu->ip != UINT32_C(0x00000c0c)) {
         return VF2_ERROR_UNSUPPORTED;
     }
-
-    status = vf2_model2a_read_u32(
-        machine, UINT32_C(0x00500804), &cpu->registers[3]
+    status = interrupt_fighter_compare(
+        machine, cpu, UINT32_C(0x00500804), 1, &calls_8e0
     );
     if (status == VF2_OK) {
-        status = vf2_model2a_read(
-            machine, cpu->registers[3] + UINT32_C(0x069c),
-            &value, sizeof(value)
+        status = interrupt_fighter_compare(
+            machine, cpu, UINT32_C(0x00500808), 1, &calls_8e0
         );
     }
     if (status == VF2_OK) {
-        cpu->registers[13] = (uint32_t)value;
-        status = vf2_model2a_read(
-            machine, cpu->registers[3] + UINT32_C(0x069d),
-            &value, sizeof(value)
+        status = vf2_model2a_read_u32(
+            machine, UINT32_C(0x00508000), &cpu->registers[15]
         );
     }
     if (status != VF2_OK) {
         return status;
     }
-    cpu->registers[14] = (uint32_t)value;
-    cpu->executed_instructions += UINT64_C(3);
-
-    ++cpu->executed_instructions;
-    if (cpu->registers[13] != cpu->registers[14]) {
+    if (calls_8e0 || (cpu->registers[15] & (UINT32_C(1) << 13u)) != 0u) {
         return VF2_ERROR_UNSUPPORTED;
     }
-    cpu->compare_result = VF2_I960_COMPARE_EQUAL;
-    cpu->arithmetic_control =
-        (cpu->arithmetic_control & ~UINT32_C(7)) | UINT32_C(2);
-
-    status = vf2_model2a_read_u32(
-        machine, UINT32_C(0x00500808), &cpu->registers[3]
+    status = interrupt_fighter_compare(
+        machine, cpu, UINT32_C(0x00500804), 0, &calls_8e0
     );
     if (status == VF2_OK) {
-        status = vf2_model2a_read(
-            machine, cpu->registers[3] + UINT32_C(0x069c),
-            &value, sizeof(value)
+        status = interrupt_fighter_compare(
+            machine, cpu, UINT32_C(0x00500808), 0, &calls_8e0
         );
     }
     if (status == VF2_OK) {
-        cpu->registers[13] = (uint32_t)value;
-        status = vf2_model2a_read(
-            machine, cpu->registers[3] + UINT32_C(0x069d),
-            &value, sizeof(value)
+        status = vf2_model2a_read_u32(
+            machine, UINT32_C(0x00508000), &cpu->registers[15]
         );
     }
-    if (status != VF2_OK) {
-        return status;
-    }
-    cpu->registers[14] = (uint32_t)value;
-    cpu->executed_instructions += UINT64_C(4);
-    if (cpu->registers[13] != cpu->registers[14]) {
-        return VF2_ERROR_UNSUPPORTED;
-    }
-    cpu->compare_result = VF2_I960_COMPARE_EQUAL;
-    cpu->arithmetic_control =
-        (cpu->arithmetic_control & ~UINT32_C(7)) | UINT32_C(2);
-
-    status = vf2_model2a_read_u32(
-        machine, UINT32_C(0x00508000), &cpu->registers[15]
-    );
     if (status != VF2_OK) {
         return status;
     }
     cpu->executed_instructions += UINT64_C(2);
-    if ((cpu->registers[15] & (UINT32_C(1) << 13u)) != 0u) {
-        return VF2_ERROR_UNSUPPORTED;
-    }
     cpu->compare_result = VF2_I960_COMPARE_NONE;
     cpu->arithmetic_control &= ~UINT32_C(7);
     cpu->ip = UINT32_C(0x00000c78);

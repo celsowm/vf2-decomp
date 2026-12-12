@@ -138,6 +138,9 @@ add_library(vf2_core STATIC
     src/recovered/fight_frame_body.c
     src/recovered/fight_frame_osage.c
     src/recovered/fight_frame_round.c
+    src/recovered/fight_frame_key.c
+    src/recovered/fight_frame_command.c
+    src/recovered/fight_frame_scroll.c
     src/recovered/task_registry.c
     src/recovered/runtime_interrupts.c
     src/recovered/scheduler.c

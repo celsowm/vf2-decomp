@@ -32,6 +32,8 @@
 #define VF2_TASK_OBJECT_HANDLER2_ENTRY UINT32_C(0x0006cb08)
 #define VF2_TASK_GAME_DISP_ENTRY UINT32_C(0x0002b1bc)
 #define VF2_TASK_COLI_ENTRY UINT32_C(0x000221e8)
+#define VF2_TASK_KEY_ENTRY UINT32_C(0x0001b9ac)
+#define VF2_TASK_KEY_BODY UINT32_C(0x0001b9dc)
 #define VF2_COLI_BITMASK_ENTRY UINT32_C(0x00022298)
 #define VF2_COLI_BITMASK_RETURN_FIRST UINT32_C(0x00022214)
 #define VF2_COLI_BITMASK_RETURN_SECOND UINT32_C(0x00022220)
@@ -24840,6 +24842,8 @@ static int hybrid_second_scheduler_task_supported(uint32_t entry_address)
     case VF2_TASK_OSAGE_ENTRY:
     case VF2_TASK_OBJECT_ENTRY:
     case VF2_TASK_GAME_DISP_ENTRY:
+    case VF2_TASK_KEY_ENTRY:
+    case VF2_TASK_KEY_BODY:
         return 1;
     case VF2_TASK_COLI_ENTRY:
         /* Measured warm-boot selection: the PUNCH-driven phase-11 terminal
@@ -33844,6 +33848,8 @@ const char *vf2_hybrid_task_kind_name(vf2_hybrid_task_kind kind)
         return "fa_game_disp";
     case VF2_HYBRID_TASK_COLI:
         return "fa_coli";
+    case VF2_HYBRID_TASK_KEY:
+        return "fa_key";
     case VF2_HYBRID_TASK_NONE:
     default:
         return "none";

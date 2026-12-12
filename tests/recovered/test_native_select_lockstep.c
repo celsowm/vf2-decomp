@@ -15,8 +15,9 @@
  * It then follows the select screen for about 64 more frames (7667
  * blocks / 3.34M instructions) until the select timer reaches zero and
  * the handler forces a pick and the fight starts; the run then follows
- * the first two fight frames, including both hair tasks, and the round
- * setup that the next frame's dispatcher starts, up to that frame's
+ * the first two fight frames, including both hair tasks, the round
+ * setup that the next frame's dispatcher starts and the round's opening
+ * frames (9860 blocks / 7.1M instructions), up to the fight start's
  * first fighter task.
  */
 
@@ -33,8 +34,8 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)7760u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3695389)
+#define EXPECTED_TIMER_BLOCKS ((size_t)9860u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(7101745)
 #define SCHEDULER_STEP UINT32_C(0x0000a010)
 #define SECOND_SCHEDULER UINT32_C(0x00010d54)
 
@@ -139,13 +140,18 @@ int main(int argc, char **argv)
      * next 0x9ff8 cluster the frame dispatcher (0xa6c0) runs the round
      * setup (selector 9 phase 2, 0xd94c, about 225k instructions:
      * descriptors, round sounds, stage data load), translated in
-     * fight_frame_round.c. The run ends at the scheduler that follows,
-     * whose first task is now the round-start fighter routine 0x1b9ac,
+     * fight_frame_round.c. The following frames run the key task
+     * (0x1b9ac), the stage scroll and the texture uploads, whose word
+     * decoder pauses at a frame boundary and resumes on the next frame,
+     * and the dispatcher's later phases: the round start (4), the waits
+     * (5 and 7), the "ready" call (6) and the fight start (8), which
+     * starts the 0x3d06c/0x3d0e4 fighter tasks. The run ends at the
+     * scheduler that follows, whose first runnable task is now 0x3d06c,
      * which is not translated yet and must refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
-        &state, UINT32_MAX, 9000u, &report);
+        &state, UINT32_MAX, 12000u, &report);
     printf("native-select-lockstep: second fight frame stop after %zu blocks, "
            "%llu instructions, ref=0x%x native=0x%x\n",
            report.blocks_compared,
@@ -172,17 +178,17 @@ int main(int argc, char **argv)
         uint8_t selector = 0u;
         uint8_t phase = 0u;
 
-        /* The round setup steps the timer once more (0xf0d8) and moves
-         * selector 9 on to phase 3. */
+        /* The fight start steps the timer once more (0xf0d8) and moves
+         * selector 9 on to phase 9. */
         CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500024),
                                    &timer) == VF2_OK);
-        CHECK(timer == UINT32_MAX);
+        CHECK(timer == UINT32_C(0xfffffffe));
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x0050002a),
                                &selector, sizeof(selector)) == VF2_OK);
         CHECK(selector == UINT8_C(9));
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
                                &phase, sizeof(phase)) == VF2_OK);
-        CHECK(phase == UINT8_C(3));
+        CHECK(phase == UINT8_C(9));
     }
 
     vf2_model2a_shutdown(&reference_machine);

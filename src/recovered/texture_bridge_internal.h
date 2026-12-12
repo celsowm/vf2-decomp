@@ -14,6 +14,7 @@
 #define VF2_TEXTURE_BYTE_RUN_EXIT UINT32_C(0x0004c878)
 #define VF2_TEXTURE_WORD_RUN_ENTRY UINT32_C(0x0004cce8)
 #define VF2_TEXTURE_WORD_DECODE_ENTRY UINT32_C(0x0004cc28)
+#define VF2_TEXTURE_WORD_CONTINUE_ENTRY UINT32_C(0x0004cc88)
 #define VF2_TEXTURE_WORD_PREPARE_ENTRY UINT32_C(0x0004cb64)
 #define VF2_TEXTURE_WORD_PREPARE_EXIT UINT32_C(0x0004cc28)
 #define VF2_TEXTURE_WORD_PREPARE_TIMER_RETURN UINT32_C(0x0004cbb0)
@@ -281,6 +282,10 @@ vf2_status execute_texture_byte_decode(vf2_model2a *machine, vf2_i960_cpu *cpu, 
 vf2_status execute_texture_word_run(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
 vf2_status execute_texture_word_prepare(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
 vf2_status execute_texture_word_decode(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
+vf2_status execute_texture_word_continue(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
+vf2_status execute_texture_child_yield_return(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
+vf2_status texture_context_save(vf2_model2a *machine, vf2_i960_cpu *cpu, uint64_t *instructions);
+vf2_status texture_context_restore(vf2_model2a *machine, vf2_i960_cpu *cpu, uint64_t *instructions);
 vf2_status execute_texture_symbol_table_build(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
 vf2_status execute_texture_pair_table_build(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
 vf2_status execute_texture_tree_dispatch(vf2_model2a *machine, vf2_i960_cpu *cpu, vf2_hybrid_bridge_report *report);
@@ -398,5 +403,8 @@ vf2_status execute_interrupt_initial_cluster(vf2_model2a *machine, vf2_i960_cpu 
  * the check reads only; the run starts at 0xa6c0's entry. */
 int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_round_dispatch_a6c0(vf2_model2a *m, vf2_i960_cpu *cpu);
+int fr_stage_scroll_supported(vf2_model2a *m);
+/* 0x24534 with its frame entered: runs the scroll update and its ret. */
+vf2_status fr_stage_scroll_entered(vf2_model2a *m, vf2_i960_cpu *cpu);
 
 #endif

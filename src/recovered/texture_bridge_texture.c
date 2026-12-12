@@ -663,23 +663,62 @@ vf2_status execute_texture_upload_dispatch(
             if (pending_index == UINT32_C(2)) {
                 status = execute_pending_texture_palette_upload(machine);
             } else {
-                status = vf2_i960_cpu_enter_procedure(
-                    cpu, UINT32_C(0x000008e0), UINT32_C(0x0004bae4)
-                );
-                if (status == VF2_OK) {
-                    cpu->registers[VF2_I960_G0_REGISTER] = argument0;
-                    cpu->registers[VF2_I960_G0_REGISTER + 1u] = argument1;
-                    status = execute_pending_texture_tile_upload(machine, cpu);
+                /* 0x4bab8: lda 0x7d; cmpdeco/bl busy loop (125 rounds);
+                 * mov 0,r15; stis; ldos; ldos; addo 16,sp; stq g0..g3 into
+                 * the reserved slot; call 0x8e0; ldq; subo 16,sp;
+                 * call 0x754; ret. The prefix compares cost three
+                 * instructions per queue checked. */
+                const uint32_t slot = cpu->registers[1];
+                uint32_t saved_index = 0u;
+
+                cpu->executed_instructions +=
+                    UINT64_C(3) * (uint64_t)(pending_index + 1u) +
+                    UINT64_C(1) + UINT64_C(250) + UINT64_C(6);
+                cpu->registers[15] = 0u;
+                cpu->registers[VF2_I960_G0_REGISTER] = argument0;
+                cpu->registers[VF2_I960_G0_REGISTER + 1u] = argument1;
+                cpu->registers[1] = slot + UINT32_C(16);
+                for (saved_index = 0u;
+                     status == VF2_OK && saved_index < 4u;
+                     ++saved_index) {
+                    status = vf2_model2a_write_u32(
+                        machine,
+                        slot + saved_index * 4u,
+                        cpu->registers[VF2_I960_G0_REGISTER + saved_index]
+                    );
                 }
                 if (status == VF2_OK) {
+                    cpu->executed_instructions += UINT64_C(1);
+                    status = vf2_i960_cpu_enter_procedure(
+                        cpu, UINT32_C(0x000008e0), UINT32_C(0x0004bae4)
+                    );
+                }
+                if (status == VF2_OK) {
+                    status = execute_pending_texture_tile_upload(machine, cpu);
+                }
+                for (saved_index = 0u;
+                     status == VF2_OK && saved_index < 4u;
+                     ++saved_index) {
+                    status = vf2_model2a_read_u32(
+                        machine,
+                        slot + saved_index * 4u,
+                        &cpu->registers[VF2_I960_G0_REGISTER + saved_index]
+                    );
+                }
+                if (status == VF2_OK) {
+                    cpu->registers[1] = slot;
+                    cpu->executed_instructions += UINT64_C(3);
                     status = vf2_i960_cpu_enter_procedure(
                         cpu, UINT32_C(0x00000754), UINT32_C(0x0004baf4)
                     );
                 }
                 if (status == VF2_OK) {
-                    cpu->registers[VF2_I960_G0_REGISTER] = argument0;
-                    cpu->registers[VF2_I960_G0_REGISTER + 1u] = argument1;
                     status = execute_pending_texture_secondary_upload(machine, cpu);
+                }
+                if (status == VF2_OK) {
+                    /* 0x754 ends in 0x7f0's cmpinco with g2 == r5 == 0. */
+                    cpu->compare_result = VF2_I960_COMPARE_EQUAL;
+                    cpu->executed_instructions += UINT64_C(1);
                 }
             }
         }
@@ -761,21 +800,151 @@ vf2_status execute_texture_upload_dispatch(
     return VF2_OK;
 }
 
+/* The orchestrator's three child calls (0x4beb8 -> 0x4c180,
+ * 0x4bef0 -> 0x4cb64, 0x4bf28 -> 0x4cd18) can yield: the child returns
+ * with 0x550080 set, and the orchestrator yields too (0x4bebc, 0x4bef4,
+ * 0x4bf2c): 0x55000c = 1, the call's address at 0x55007c, registers saved
+ * at 0x550010 (0x4add0), return. */
+static uint32_t texture_child_call_target(uint32_t call_site)
+{
+    switch (call_site) {
+    case UINT32_C(0x0004beb8):
+        return UINT32_C(0x0004c180);
+    case UINT32_C(0x0004bef0):
+        return UINT32_C(0x0004cb64);
+    case UINT32_C(0x0004bf28):
+        return UINT32_C(0x0004cd18);
+    default:
+        return 0u;
+    }
+}
+
+vf2_status execute_texture_child_yield_return(
+    vf2_model2a *machine,
+    vf2_i960_cpu *cpu,
+    vf2_hybrid_bridge_report *report
+)
+{
+    const uint32_t entry = cpu->ip;
+    const uint32_t call_site = entry - 4u;
+    uint32_t child_busy = 0u;
+    uint64_t instructions = 0u;
+    vf2_status status = VF2_OK;
+
+    if (cpu->local_frame_depth == 0u ||
+        texture_child_call_target(call_site) == 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    status = vf2_model2a_read_u32(
+        machine, UINT32_C(0x00550080), &child_busy
+    );
+    if (status != VF2_OK || child_busy == 0u) {
+        return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
+    }
+    status = vf2_model2a_write_u32(machine, UINT32_C(0x0055000c), 1u);
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(
+            machine, UINT32_C(0x0055007c), call_site
+        );
+    }
+    cpu->registers[VF2_I960_G0_REGISTER] = UINT32_C(0x00550010);
+    instructions = UINT64_C(2 + 6);
+    if (status == VF2_OK) {
+        status = texture_context_save(machine, cpu, &instructions);
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    cpu->arithmetic_control =
+        (cpu->arithmetic_control & ~UINT32_C(7)) | UINT32_C(4);
+    cpu->compare_result = VF2_I960_COMPARE_LESS;
+    instructions += UINT64_C(1);
+    cpu->executed_instructions += instructions;
+    status = vf2_i960_cpu_return_procedure(cpu, machine);
+    if (status != VF2_OK) {
+        return status;
+    }
+    report->kind = VF2_HYBRID_BRIDGE_TEXTURE_ORCHESTRATOR_ENTRY_GATE;
+    report->entry_address = entry;
+    report->exit_address = cpu->ip;
+    report->iterations = UINT64_C(27);
+    report->bytes_written = 4u * 29u;
+    report->recovered_instruction_count = instructions;
+    report->recovered_procedure_returns = UINT64_C(1);
+    report->cpu_poststate_applied = 1;
+    return VF2_OK;
+}
+
+/* 0x4bd00 with 0x55000c set: clear it and restore the orchestrator from
+ * 0x550010 (0x4aeac), which branches to the saved child call; the call is
+ * taken here too, so the child (which resumes the same way) runs next. */
+static vf2_status texture_orchestrator_resume(
+    vf2_model2a *machine,
+    vf2_i960_cpu *cpu,
+    vf2_hybrid_bridge_report *report
+)
+{
+    uint32_t call_site = 0u;
+    uint32_t target = 0u;
+    uint64_t instructions = UINT64_C(2 + 4);
+    vf2_status status = vf2_model2a_read_u32(
+        machine, UINT32_C(0x00550010) + UINT32_C(108), &call_site
+    );
+
+    if (status != VF2_OK) {
+        return status;
+    }
+    target = texture_child_call_target(call_site);
+    if (target == 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    status = vf2_model2a_write_u32(machine, UINT32_C(0x0055000c), 0u);
+    cpu->registers[VF2_I960_G0_REGISTER] = UINT32_C(0x00550010);
+    if (status == VF2_OK) {
+        status = texture_context_restore(machine, cpu, &instructions);
+    }
+    if (status == VF2_OK) {
+        status = vf2_i960_cpu_enter_procedure(
+            cpu, target, call_site + 4u
+        );
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    cpu->arithmetic_control =
+        (cpu->arithmetic_control & ~UINT32_C(7)) | UINT32_C(4);
+    cpu->compare_result = VF2_I960_COMPARE_LESS;
+    instructions += UINT64_C(1);
+    cpu->executed_instructions += instructions;
+    report->kind = VF2_HYBRID_BRIDGE_TEXTURE_ORCHESTRATOR_ENTRY_GATE;
+    report->entry_address = VF2_TEXTURE_ORCHESTRATOR_ENTRY_GATE;
+    report->exit_address = cpu->ip;
+    report->iterations = UINT64_C(27);
+    report->changed_values = UINT64_C(1);
+    report->bytes_written = 4u;
+    report->recovered_instruction_count = instructions;
+    report->recovered_procedure_calls = UINT64_C(1);
+    report->cpu_poststate_applied = 1;
+    return VF2_OK;
+}
+
 vf2_status execute_texture_orchestrator_entry_gate(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu,
     vf2_hybrid_bridge_report *report
 )
 {
+    uint32_t busy = 0u;
     vf2_status status = vf2_model2a_read_u32(
-        machine, UINT32_C(0x0055000c),
-        &cpu->registers[VF2_I960_G0_REGISTER]
+        machine, UINT32_C(0x0055000c), &busy
     );
-    if (status != VF2_OK ||
-        cpu->registers[VF2_I960_G0_REGISTER] != 0u ||
-        cpu->local_frame_depth == 0u) {
+    if (status != VF2_OK || cpu->local_frame_depth == 0u) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
     }
+    if (busy != 0u) {
+        return texture_orchestrator_resume(machine, cpu, report);
+    }
+    cpu->registers[VF2_I960_G0_REGISTER] = busy;
     cpu->ip = VF2_TEXTURE_STATUS_DISPATCH_ENTRY;
     cpu->executed_instructions += UINT64_C(2);
 
@@ -1593,6 +1762,45 @@ vf2_status execute_texture_word_prepare(
         status = vf2_model2a_read_u32(
             machine, VF2_TEXTURE_ACTIVE_FLAGS, &flags
         );
+    }
+    if (status == VF2_OK && child_state != 0u) {
+        /* 0x4cbb0 with 0x550080 set: clear it and restore the decoder
+         * from 0x550084 (0x4aeac), which branches to its saved row loop
+         * entry 0x4cc88. */
+        uint32_t resume = 0u;
+        uint64_t instructions = UINT64_C(2 + 4);
+
+        status = vf2_model2a_read_u32(
+            machine, UINT32_C(0x00550084) + UINT32_C(108), &resume
+        );
+        if (status != VF2_OK || resume != VF2_TEXTURE_WORD_CONTINUE_ENTRY) {
+            return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
+        }
+        status = vf2_model2a_write_u32(machine, UINT32_C(0x00550080), 0u);
+        cpu->registers[VF2_I960_G0_REGISTER] = UINT32_C(0x00550084);
+        if (status == VF2_OK) {
+            status = texture_context_restore(machine, cpu, &instructions);
+        }
+        if (status != VF2_OK) {
+            return status;
+        }
+        cpu->arithmetic_control =
+            (cpu->arithmetic_control & ~UINT32_C(7)) | UINT32_C(4);
+        cpu->compare_result = VF2_I960_COMPARE_LESS;
+        cpu->executed_instructions += instructions;
+        report->kind = VF2_HYBRID_BRIDGE_TEXTURE_WORD_PREPARE;
+        report->entry_address = VF2_TEXTURE_WORD_PREPARE_ENTRY;
+        report->exit_address = cpu->ip;
+        report->iterations = UINT64_C(1);
+        report->bytes_written = timer_report.bytes_written + 4u;
+        report->recovered_instruction_count =
+            wrapper_instructions + timer_report.recovered_instruction_count +
+            instructions - UINT64_C(10);
+        report->recovered_procedure_calls = UINT64_C(1);
+        report->recovered_procedure_returns =
+            timer_report.recovered_procedure_returns;
+        report->cpu_poststate_applied = 1;
+        return VF2_OK;
     }
     if (status != VF2_OK || child_state != 0u ||
         (flags & (UINT32_C(1) << 1u)) != 0u ||
@@ -2600,25 +2808,103 @@ vf2_status execute_texture_word_run(
     return VF2_OK;
 }
 
-vf2_status execute_texture_word_decode(
-    vf2_model2a *machine,
-    vf2_i960_cpu *cpu,
-    vf2_hybrid_bridge_report *report
+#define TW_G(n) cpu->registers[VF2_I960_G0_REGISTER + (n)]
+
+/* 0x4add0: save g1..g14 and r3..r15 at g0 (27 words, st + addo each);
+ * g0 ends past the block. */
+vf2_status texture_context_save(
+    vf2_model2a *machine, vf2_i960_cpu *cpu, uint64_t *instructions
 )
 {
+    uint32_t address = TW_G(0);
+    uint32_t i = 0u;
+    vf2_status status = VF2_OK;
+
+    for (i = 1u; status == VF2_OK && i <= 14u; ++i) {
+        status = vf2_model2a_write_u32(machine, address, TW_G(i));
+        address += 4u;
+    }
+    for (i = 3u; status == VF2_OK && i <= 15u; ++i) {
+        status = vf2_model2a_write_u32(machine, address, cpu->registers[i]);
+        address += 4u;
+    }
+    TW_G(0) = address;
+    *instructions += UINT64_C(54);
+    return status;
+}
+
+/* 0x4aeac: load g1..g14 and r3..r15 back from g0, then g0 from the word
+ * after them (the resume address) and bx to it. */
+vf2_status texture_context_restore(
+    vf2_model2a *machine, vf2_i960_cpu *cpu, uint64_t *instructions
+)
+{
+    uint32_t address = TW_G(0);
+    uint32_t values[28];
+    uint32_t i = 0u;
+    vf2_status status = VF2_OK;
+
+    for (i = 0u; status == VF2_OK && i < 28u; ++i) {
+        status = vf2_model2a_read_u32(machine, address + 4u * i, &values[i]);
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    for (i = 1u; i <= 14u; ++i) {
+        TW_G(i) = values[i - 1u];
+    }
+    for (i = 3u; i <= 15u; ++i) {
+        cpu->registers[i] = values[14u + (i - 3u)];
+    }
+    TW_G(0) = values[27];
+    cpu->ip = values[27];
+    *instructions += UINT64_C(56);
+    return VF2_OK;
+}
+
+static void tw_set_cc(vf2_i960_cpu *cpu, vf2_i960_compare_result result)
+{
+    uint32_t bits = 0u;
+
+    if (result == VF2_I960_COMPARE_LESS) {
+        bits = 4u;
+    } else if (result == VF2_I960_COMPARE_EQUAL) {
+        bits = 2u;
+    } else if (result == VF2_I960_COMPARE_GREATER) {
+        bits = 1u;
+    }
+    cpu->compare_result = result;
+    cpu->arithmetic_control =
+        (cpu->arithmetic_control & ~UINT32_C(7)) | bits;
+}
+
+/* 0x4cc38..0x4cd10: the row loop of the word decoder, on the guest
+ * registers. Rows of `height` (0x55c322) halfwords go 0x800 bytes apart,
+ * one halfword per word slot (r10), r11 the next row, r12 the rows left,
+ * r9 the source, g2 the current value and r8 the escape word. An escape is
+ * followed by a run word: its high byte, doubled, is written (low byte)
+ * times, once for a run of 0; a run may pass the end of the row, which
+ * then ends. Before each row (except the row a resume enters at 0x4cc88)
+ * a set frame state (0x500000, which also sets 0x50006d) or frame wait
+ * byte (0x50008c) yields: 0x550080 = 1, resume address 0x4cc88 at
+ * 0x5500f0, registers saved at 0x550084 (0x4add0), return. */
+static vf2_status texture_word_rows(
+    vf2_model2a *machine,
+    vf2_i960_cpu *cpu,
+    vf2_hybrid_bridge_report *report,
+    int check_first_row,
+    uint64_t instructions
+)
+{
+    const uint64_t start_calls = cpu->procedure_calls;
     uint8_t frame_state = 0u;
     uint8_t frame_wait = 0u;
-    uint16_t width_value = 0u;
-    uint16_t height_value = 0u;
-    uint16_t current_value = 0u;
-    uint32_t source = cpu->registers[9];
-    uint32_t row_destination = cpu->registers[11];
-    uint32_t rows = 0u;
-    uint64_t instructions = 0u;
+    uint16_t height = 0u;
     uint64_t output_values = 0u;
     uint64_t encoded_runs = 0u;
-    uint16_t last_encoded = (uint16_t)cpu->registers[17];
-    uint16_t last_high_byte = (uint16_t)cpu->registers[20];
+    uint64_t rows_done = 0u;
+    int check = check_first_row;
+    int yielded = 0;
     vf2_status status = VF2_OK;
 
     if (cpu->local_frame_depth == 0u) {
@@ -2633,102 +2919,153 @@ vf2_status execute_texture_word_decode(
         );
     }
     if (status == VF2_OK) {
-        status = read_u16(machine, UINT32_C(0x0055c320), &width_value);
-    }
-    if (status == VF2_OK) {
-        status = read_u16(machine, UINT32_C(0x0055c322), &height_value);
+        status = read_u16(machine, UINT32_C(0x0055c322), &height);
     }
     if (status != VF2_OK) {
         return status;
     }
-    if (frame_state != 0u || frame_wait != 0u || width_value == 0u ||
-        height_value == 0u || width_value > UINT16_C(2048) ||
-        height_value > UINT16_C(2048)) {
+    /* Nothing changes the two bytes while the loop runs, so a row past the
+     * first yields only if the first would have. Keep the row count and
+     * height to what a texture can hold. */
+    if (!(check && (frame_state != 0u || frame_wait != 0u)) &&
+        (height == 0u || height > UINT16_C(2048) ||
+         cpu->registers[12] == 0u || cpu->registers[12] > 2048u)) {
         return VF2_ERROR_UNSUPPORTED;
     }
 
-    status = read_u16(machine, source, &current_value);
-    if (status != VF2_OK) {
-        return status;
-    }
-    source += UINT32_C(2);
-    instructions += UINT64_C(3);
-    rows = width_value;
+    for (;;) {
+        int32_t remaining = 0;
 
-    while (rows != 0u) {
-        uint32_t destination = row_destination;
-        int32_t remaining = (int32_t)height_value;
+        if (check) {
+            TW_G(0) = frame_state;
+            instructions += UINT64_C(2);
+            if (frame_state != 0u) {
+                const uint8_t one = 1u;
 
-        instructions += UINT64_C(7);
-        row_destination += UINT32_C(0x800);
-        while (remaining > 0) {
+                TW_G(0) = 1u;
+                status = vf2_model2a_write(
+                    machine, UINT32_C(0x0050006d), &one, sizeof(one)
+                );
+                instructions += UINT64_C(2);
+                yielded = 1;
+                break;
+            }
+            TW_G(0) = frame_wait;
+            instructions += UINT64_C(2);
+            if (frame_wait != 0u) {
+                instructions += UINT64_C(1);
+                yielded = 1;
+                break;
+            }
+        }
+        check = 1;
+        cpu->registers[10] = cpu->registers[11];
+        cpu->registers[11] += UINT32_C(0x800);
+        cpu->registers[13] = height;
+        instructions += UINT64_C(3);
+        remaining = (int32_t)cpu->registers[13];
+        do {
+            uint16_t value = 0u;
+
             instructions += UINT64_C(3);
             --remaining;
-            if (current_value == (uint16_t)cpu->registers[8]) {
-                uint16_t encoded = 0u;
-                uint32_t run_length = 0u;
-                uint16_t repeated = 0u;
+            if (TW_G(2) == cpu->registers[8]) {
+                uint32_t written = 0u;
 
-                status = read_u16(machine, source, &encoded);
+                status = read_u16(machine, cpu->registers[9], &value);
                 if (status != VF2_OK) {
                     return status;
                 }
-                source += UINT32_C(2);
+                cpu->registers[9] += 2u;
                 ++remaining;
-                repeated = (uint16_t)(((uint16_t)(encoded >> 8u)) |
-                                      ((uint16_t)(encoded >> 8u) << 8u));
-                last_encoded = encoded;
-                last_high_byte = (uint16_t)(encoded & UINT16_C(0xff00));
-                run_length = (uint32_t)((uint16_t)(encoded ^
-                    ((uint16_t)(encoded >> 8u) << 8u)));
-                if (run_length == 0u || run_length > (uint32_t)remaining) {
+                TW_G(1) = value;
+                TW_G(2) = TW_G(1) >> 8u;
+                TW_G(4) = TW_G(2) << 8u;
+                TW_G(2) |= TW_G(4);
+                TW_G(3) = TW_G(1) ^ TW_G(4);
+                remaining -= (int32_t)TW_G(3);
+                instructions += UINT64_C(8);
+                written = TW_G(3) == 0u ? 1u : TW_G(3);
+                if (written > 0x10000u) {
                     return VF2_ERROR_UNSUPPORTED;
                 }
-                remaining -= (int32_t)run_length;
-                instructions += UINT64_C(8);
-                while (run_length != 0u) {
-                    status = write_u16(machine, destination, repeated);
+                while (written != 0u) {
+                    status = write_u16(
+                        machine, cpu->registers[10], (uint16_t)TW_G(2)
+                    );
                     if (status != VF2_OK) {
                         return status;
                     }
-                    destination += UINT32_C(4);
-                    --run_length;
+                    cpu->registers[10] += 4u;
+                    --written;
                     ++output_values;
                     instructions += UINT64_C(4);
                 }
+                TW_G(3) = TW_G(3) == 0u ? UINT32_C(0xffffffff) : 0u;
                 ++encoded_runs;
-                status = read_u16(machine, source, &current_value);
+                status = read_u16(machine, cpu->registers[9], &value);
                 if (status != VF2_OK) {
                     return status;
                 }
-                source += UINT32_C(2);
+                TW_G(2) = value;
+                cpu->registers[9] += 2u;
                 instructions += UINT64_C(4);
             } else {
-                status = write_u16(machine, destination, current_value);
+                status = write_u16(
+                    machine, cpu->registers[10], (uint16_t)TW_G(2)
+                );
                 if (status != VF2_OK) {
                     return status;
                 }
-                destination += UINT32_C(4);
-                status = read_u16(machine, source, &current_value);
+                cpu->registers[10] += 4u;
+                status = read_u16(machine, cpu->registers[9], &value);
                 if (status != VF2_OK) {
                     return status;
                 }
-                source += UINT32_C(2);
+                TW_G(2) = value;
+                cpu->registers[9] += 2u;
                 ++output_values;
                 instructions += UINT64_C(6);
             }
-        }
-        --rows;
+        } while (remaining > 0);
+        cpu->registers[13] = (uint32_t)remaining;
+        ++rows_done;
         instructions += UINT64_C(2);
+        {
+            const uint32_t old = cpu->registers[12];
+
+            cpu->registers[12] = old - 1u;
+            if (!(1u < old)) {
+                tw_set_cc(cpu, old == 1u ? VF2_I960_COMPARE_EQUAL
+                                         : VF2_I960_COMPARE_GREATER);
+                break;
+            }
+        }
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    if (yielded) {
+        /* 0x4cc60: mov 1, g0; st 0x550080; lda 0x4cc88; st 0x5500f0;
+         * lda 0x550084, g0; b 0x4add0. */
+        status = vf2_model2a_write_u32(machine, UINT32_C(0x00550080), 1u);
+        if (status == VF2_OK) {
+            status = vf2_model2a_write_u32(
+                machine, UINT32_C(0x005500f0), UINT32_C(0x0004cc88)
+            );
+        }
+        TW_G(0) = UINT32_C(0x00550084);
+        instructions += UINT64_C(6);
+        if (status == VF2_OK) {
+            status = texture_context_save(machine, cpu, &instructions);
+        }
+        if (status != VF2_OK) {
+            return status;
+        }
+        /* The last compare was cmpobne/cmpobe 0 against a nonzero byte. */
+        tw_set_cc(cpu, VF2_I960_COMPARE_LESS);
     }
     instructions += UINT64_C(1);
-
-    cpu->registers[16] = 0u;
-    cpu->registers[17] = last_encoded;
-    cpu->registers[18] = current_value;
-    cpu->registers[19] = 0u;
-    cpu->registers[20] = last_high_byte;
-    set_equal_condition(cpu);
     cpu->executed_instructions += instructions;
     status = vf2_i960_cpu_return_procedure(cpu, machine);
     if (status != VF2_OK) {
@@ -2739,13 +3076,66 @@ vf2_status execute_texture_word_decode(
     report->entry_address = VF2_TEXTURE_WORD_DECODE_ENTRY;
     report->exit_address = cpu->ip;
     report->iterations = output_values;
-    report->rows = width_value;
+    report->rows = (uint32_t)rows_done;
     report->changed_values = encoded_runs;
     report->bytes_written = (size_t)output_values * 2u;
     report->recovered_instruction_count = instructions;
+    report->recovered_procedure_calls = cpu->procedure_calls - start_calls;
     report->recovered_procedure_returns = UINT64_C(1);
     report->cpu_poststate_applied = 1;
     return VF2_OK;
+}
+
+/* 0x4cc28: ldos g2, (r9); addo 2, r9; ldos r12, 0x55c320 (the row count),
+ * then the row loop. */
+vf2_status execute_texture_word_decode(
+    vf2_model2a *machine,
+    vf2_i960_cpu *cpu,
+    vf2_hybrid_bridge_report *report
+)
+{
+    uint16_t current = 0u;
+    uint16_t rows = 0u;
+    vf2_status status = VF2_OK;
+
+    if (cpu->local_frame_depth == 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    status = read_u16(machine, cpu->registers[9], &current);
+    if (status == VF2_OK) {
+        status = read_u16(machine, UINT32_C(0x0055c320), &rows);
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    {
+        /* Keep the guest registers if the row loop refuses. */
+        const uint32_t g2 = TW_G(2);
+        const uint32_t r9 = cpu->registers[9];
+        const uint32_t r12 = cpu->registers[12];
+
+        TW_G(2) = current;
+        cpu->registers[9] += 2u;
+        cpu->registers[12] = rows;
+        status = texture_word_rows(machine, cpu, report, 1, UINT64_C(3));
+        if (status == VF2_ERROR_UNSUPPORTED) {
+            TW_G(2) = g2;
+            cpu->registers[9] = r9;
+            cpu->registers[12] = r12;
+        }
+    }
+    return status;
+}
+
+/* 0x4cc88: the row loop entered by a resume, without the first row's
+ * frame check. */
+vf2_status execute_texture_word_continue(
+    vf2_model2a *machine,
+    vf2_i960_cpu *cpu,
+    vf2_hybrid_bridge_report *report
+)
+{
+    return texture_word_rows(machine, cpu, report, 0, UINT64_C(0));
 }
 
 vf2_status execute_texture_tree(
