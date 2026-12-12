@@ -21,7 +21,7 @@ progress toward running the **complete game natively**.
 | HUD / game_disp | 9 | F1 starting state, in-fight HUD, results screen |
 | fighter / game logic | 8 | combat, physics, hitboxes, damage, AI, ring-out |
 | geometry / rendering | 7 | TGP firmware execution, polygon rasterization, framebuffer |
-| audio | 5 | SCSP FM/DSP emulation, ADSR envelope, full PCM streaming |
+| audio | 7 | gameplay sound triggers, SCSP DSP, hardware-accurate ADSR timing (command path done in C) |
 | complete game flow | 5 | match state machine (start fight / fight / end / results) |
 | fully playable match | 2 | needs every other bar ≥ 9/10 |
 
