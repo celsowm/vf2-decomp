@@ -783,6 +783,82 @@ done:
     vf2_i960_snapshot_destroy(&initial);
 }
 
+/* Start at the original Stage 2 opening, never with a modified fighter.
+ * Seed only the native device's affine registers from the booted fixture.
+ * Reject interpreter calls so a successful route cannot hide a fallback. */
+static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
+                                          vf2_i960_cpu *native_cpu,
+                                          vf2_tgp_lle devices[2], unsigned route)
+{
+    static vf2_tgp_fighter_device fighter_device;
+    static vf2_tgp tables;
+    vf2_i960_snapshot opening;
+    vf2_native_runtime_state state;
+    uint64_t interpreted_before;
+    const char *const name = route == 0u ? "idle" : route == 1u ? "kick" : "advance-kick";
+    unsigned frame = 0u;
+    unsigned results = 0u;
+    uint8_t phase = 0u, last_phase = 0u, stage = 0u;
+    vf2_status status = VF2_OK;
+
+    vf2_i960_snapshot_init(&opening);
+    CHECK(vf2_i960_snapshot_capture(&opening, reference_cpu, &reference_machine) == VF2_OK);
+    CHECK(vf2_native_runtime_initialize(&state, 4u) == VF2_OK);
+    if (failures != 0) goto done;
+    vf2_tgp_lle_detach(&native_machine);
+    CHECK(vf2_tgp_initialize(&tables, devices[0].tables, devices[0].tables_size, NULL, 0u)
+          == VF2_OK);
+    CHECK(vf2_tgp_fighter_attach(&fighter_device, &native_machine, &tables) == VF2_OK);
+    if (failures != 0) goto restore;
+    memcpy(fighter_device.affine.stack, devices[0].data + 0x3a0u, sizeof(fighter_device.affine.stack));
+    memcpy(fighter_device.affine.units, devices[0].data + 0x220u, sizeof(fighter_device.affine.units));
+    memcpy(fighter_device.affine.inner, devices[0].data + 0x40u, sizeof(fighter_device.affine.inner));
+    fighter_device.affine.depth = (devices[0].data[0x3fu] - 0x1a0u) / 12u;
+    fighter_device.affine.motion_cursor = devices[0].data[0x3du] % VF2_TGP_AFFINE_MOTION_WORDS;
+
+    interpreted_before = native_cpu->interpreted_instructions;
+    native_cpu->forbid_interpreter = 1;
+    state.split_stage_two_wrapper = 1;
+    for (unsigned blocks = 0u; blocks < 550000u && frame < 2400u; ++blocks) {
+        if (native_cpu->ip == PHASE16_RETURN) {
+            uint32_t buttons = 0u;
+            if (route == 1u && frame % 20u < 6u) buttons = VF2_PLATFORM_BUTTON_KICK;
+            if (route == 2u) {
+                if (frame % 40u < 10u) buttons = VF2_PLATFORM_BUTTON_RIGHT;
+                else if (frame % 40u < 18u) buttons = VF2_PLATFORM_BUTTON_KICK;
+            }
+            ++frame;
+            CHECK(vf2_model2a_read(&native_machine, 0x500054u, &stage, 1u) == VF2_OK);
+            CHECK(vf2_model2a_read(&native_machine, 0x500030u, &phase, 1u) == VF2_OK);
+            if (phase == 17u && last_phase != phase) ++results;
+            if (stage != 2u || failures != 0) break;
+            last_phase = phase;
+            CHECK(vf2_model2a_set_input(&native_machine, buttons) == VF2_OK);
+        }
+        status = vf2_native_runtime_step(&native_machine, native_cpu, &state, NULL);
+        if (status != VF2_OK || fighter_device.error != VF2_OK) break;
+    }
+    if (stage != 3u || status != VF2_OK || fighter_device.error != VF2_OK) {
+        fprintf(stderr, "strict Stage 2: route=%s frame=%u ip=%x phase=%u status=%d tgp=%d\n",
+                name, frame, native_cpu->ip, phase,
+                (int)status, (int)fighter_device.error);
+    }
+    CHECK(status == VF2_OK && fighter_device.error == VF2_OK);
+    CHECK(stage == 3u && results >= 2u);
+    CHECK(native_cpu->interpreted_instructions == interpreted_before);
+    if (failures == 0) {
+        printf("strict Stage 2: %s reaches Stage 3 after %u frames, zero interpreter instructions\n",
+               name, frame);
+    }
+
+restore:
+    vf2_tgp_fighter_detach(&fighter_device);
+    CHECK(vf2_i960_snapshot_restore(&opening, native_cpu, &native_machine) == VF2_OK);
+    CHECK(vf2_tgp_lle_attach(&devices[1], &native_machine) == VF2_OK);
+done:
+    vf2_i960_snapshot_destroy(&opening);
+}
+
 /* The short no-device test above has a stale sphere table. This independent
  * diagnostic enables the tool-only TGP after stage-2 initialization, using
  * the booted device from fighter select. The CPU reached this checkpoint
@@ -823,6 +899,9 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
         CHECK(vf2_tgp_lle_attach(&device[i], machines[i]) == VF2_OK);
         if (failures != 0) goto cleanup_tgp;
     }
+    for (unsigned route = 0u; route < 3u && failures == 0; ++route)
+        check_stage_two_strict_route(reference_cpu, native_cpu, device, route);
+    if (failures != 0) goto cleanup_tgp;
     for (frame = 0u; frame < 240u; ++frame) {
         CHECK(vf2_model2a_read(&native_machine, UINT32_C(0x00500030),
                                &phase, sizeof(phase)) == VF2_OK);

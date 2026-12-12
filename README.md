@@ -22,6 +22,15 @@ Areas already recovered natively include the boot and phase corridors, model2rec
 
 The project is still a clean-room recovery and validation effort, not a complete playable port. Character/arena selection, the complete match state machine, fighter physics and combat, ring-out behavior, CPU decision logic, and substantial geometry, audio and hardware behavior remain open. Full TGP firmware execution, polygon rasterization, tile/video timing and SCSP DSP behavior remain explicitly outside the bounded hardware model (FM synthesis is proven absent from the sound driver).
 
+The ROM-backed `vf2_native_select_lockstep_differential` test includes three
+strict routes from the Stage 2 opening to the Stage 3 entry: idle, timed
+kicks, and advancing before kicking. All run the round, replay, and result flow using recovered C and
+the native TGP device, with i960 interpreter calls disabled. This is a
+checkpoint-based gameplay regression, not a cold-boot or interactive host
+qualification. The reference fixture is generated locally by
+[`scripts/fight_fixtures.sh`](scripts/fight_fixtures.sh); the repository does
+not distribute it.
+
 The plan to a playable native Windows build is in [`docs/NATIVE_WINDOWS_PLAN.md`](docs/NATIVE_WINDOWS_PLAN.md).
 
 For release-by-release history see [`CHANGELOG.md`](CHANGELOG.md); for the current recovery frontier see [`docs/UNCOVERED_BRANCHES.md`](docs/UNCOVERED_BRANCHES.md).
