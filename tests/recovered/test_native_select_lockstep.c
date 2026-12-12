@@ -34,9 +34,10 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)19191u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20724770)
-#define FRAME_DISPATCHER UINT32_C(0x0000a6c0)
+#define EXPECTED_TIMER_BLOCKS ((size_t)19197u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20760034)
+#define COLI_TASK UINT32_C(0x000221e8)
+#define COLI_POLY UINT32_C(0x00023524)
 
 static int failures = 0;
 
@@ -169,9 +170,10 @@ int main(int argc, char **argv)
      * 0x3af9c, which drive the pose engine on the interpreter bridge like
      * the replay task), and phase 17 (0xf85c) waits for the countdown,
      * stops them and goes back to phase 4 with the round counter at 2.
-     * The run ends in that 0x9ff8 cluster: the round start (0xdb98) of
-     * the second round re-places the fighters, which is not translated
-     * yet and must refuse. */
+     * The second round's start (0xdb98) puts both fighters back and
+     * starts the camera's round-start sweep (0x219d8, mode 15). The run
+     * ends at the collision task (0x221e8), whose live body (0x23524)
+     * the hybrid bridge does not cover yet and must refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
@@ -195,16 +197,16 @@ int main(int argc, char **argv)
     CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
-    CHECK(report.final_reference_address == FINAL_CLUSTER);
-    CHECK(report.final_native_address == FRAME_DISPATCHER);
+    CHECK(report.final_reference_address == COLI_TASK);
+    CHECK(report.final_native_address == COLI_POLY);
     {
         uint32_t replay = 0u;
         uint32_t flags = 0u;
         uint8_t selector = 0u;
         uint8_t phase = 0u;
 
-        /* Phase 15 stopped the replay task; phase 17 left selector 9
-         * in phase 4 of the second round. */
+        /* Phase 15 stopped the replay task; the second round's start
+         * left selector 9 in phase 5. */
         CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500860),
                                    &replay) == VF2_OK);
         CHECK(vf2_model2a_read_u32(&reference_machine, replay, &flags) ==
@@ -215,7 +217,7 @@ int main(int argc, char **argv)
         CHECK(selector == UINT8_C(9));
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
                                &phase, sizeof(phase)) == VF2_OK);
-        CHECK(phase == UINT8_C(4));
+        CHECK(phase == UINT8_C(5));
         {
             uint8_t round = 0u;
 
