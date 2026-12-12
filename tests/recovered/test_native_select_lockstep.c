@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "tgp_lle.h"
+#include "tgp_collision_pose_oracle.h"
 #include "vf2/hybrid/frame_wait.h"
 #include "vf2/i960/executor.h"
 #include "vf2/i960/snapshot.h"
@@ -370,6 +371,7 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
     vf2_i960_snapshot initial;
     vf2_i960_snapshot collision;
     vf2_hybrid_frame_wait_state wait;
+    vf2_test_tgp_collision_oracle pose_probe;
     const vf2_native_runtime_state saved_state = *state;
     vf2_native_differential_report report;
     unsigned frame = 0u;
@@ -389,6 +391,7 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
     CHECK(vf2_model2a_write_u32(&reference_machine, opponent + 0x18u,
                                 UINT32_C(0x3e4ccccd)) == VF2_OK);
     CHECK(vf2_hybrid_frame_wait_initialize(&wait, 4u) == VF2_OK);
+    CHECK(vf2_test_tgp_collision_oracle_start(&pose_probe, &device[0]) == VF2_OK);
 
     for (unsigned step = 0u; failures == 0 && step < 4000000u; ++step) {
         vf2_hybrid_frame_wait_report wait_report;
@@ -406,6 +409,16 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
             ++frame;
         }
         CHECK(vf2_i960_step(reference_cpu, &reference_machine, NULL) == VF2_OK);
+    }
+    vf2_test_tgp_collision_oracle_finish(&pose_probe);
+    CHECK(pose_probe.comparison == VF2_OK);
+    CHECK(pose_probe.area_tables >= 27u && pose_probe.area_tables == pose_probe.relative_tables);
+    CHECK(pose_probe.points[0] == 30u * (pose_probe.area_tables + 1u));
+    CHECK(pose_probe.points[1] == 30u * (pose_probe.area_tables + 1u));
+    if (failures == 0) {
+        printf("stage-two TGP collision pose: %zu/%zu points and %zu relative/area tables "
+               "match (0x38/0x39/0x3e/0x3a)\n", pose_probe.points[0],
+               pose_probe.points[1], pose_probe.area_tables);
     }
     CHECK(frame == 28u && reference_cpu->ip == 0x221e8u);
     CHECK(vf2_model2a_read_u32(&reference_machine, opponent + 0x1acu, &health) == VF2_OK);

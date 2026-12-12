@@ -73,6 +73,7 @@ add_library(vf2_core STATIC
     src/hardware/scsp.c
     src/hardware/sound_board.c
     src/hardware/tgp.c
+    src/hardware/tgp_collision_pose.c
     src/m68k/decoder.c
     src/m68k/stepper.c
     src/i960/decoder.c
@@ -1262,6 +1263,7 @@ if(VF2_BUILD_TESTS)
 
     add_executable(vf2_native_select_lockstep_tests
         tests/recovered/test_native_select_lockstep.c
+        tests/recovered/tgp_collision_pose_oracle.c
         tools/vf2i960/tgp_lle.c)
     target_include_directories(vf2_native_select_lockstep_tests PRIVATE tools/vf2i960)
     target_link_libraries(vf2_native_select_lockstep_tests PRIVATE vf2_core)

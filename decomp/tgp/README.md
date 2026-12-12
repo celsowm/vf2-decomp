@@ -52,3 +52,21 @@ assigned guessed lengths.
 `vf2_game_attach_graphics` and the paired frame APIs provide the game-facing
 software lifecycle. They intentionally stop at geometry submission; the
 unrecovered match and fighter state machines are not synthesized here.
+
+### Native fighter collision subcommands
+
+`vf2_tgp_collision_pose` covers `0x38` (select a 30-point fighter table),
+`0x39` (transform an affine pose point and retain its previous position),
+`0x3e` (express both world-space histories in the fighters' horizontal
+collision frame) and `0x3a` (generate candidate masks for pairs of swept
+spheres). Point transforms use the current 3×4 matrix supplied by the caller.
+Relative transforms use the game's lookup table and the observed binary32
+operation ordering. Candidate masks represent inclusive overlap on all three
+axes after quantization to 64 bins, not confirmed hits.
+
+The ROM-backed stage-two differential test seeds the previous positions from
+its checkpoint and supplies the reference device's current matrix at each
+point command. It compares the resulting pose histories, relative coordinates
+and candidate masks against the separate test-only device. This is not yet
+the playable path: matrix command state, attack contact selection (`0x3b`)
+and gameplay-device integration still need verification.
