@@ -26745,22 +26745,26 @@ static vf2_status coli_225cc_body(
     uint32_t *g0_out
 );
 
-/* Shape measured at the stage-two Pai kick. No instruction fallback:
- * this guard only admits the independently compared live damage path. */
-static bool coli_stage_two_kick(vf2_model2a *m, uint32_t attacker, uint32_t defender)
+/* Independent lockstep witnesses for the two Stage 2 damage routes.
+ * The resolver declines any other live profile before writing. */
+static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t defender)
 {
     uint8_t stage = 0u, phase = 0u, scan = 0u, hp_scale = 0u;
     uint16_t move = 0u, hp = 0u;
     uint32_t state = 0u;
 
-    return attacker == 0x00510980u && defender == 0x00512980u &&
-           hybrid_read_u8(m, 0x00500054u, &stage) == VF2_OK && stage == 2u &&
-           hybrid_read_u8(m, 0x00500030u, &phase) == VF2_OK && phase == 9u &&
-           hybrid_read_u16(m, attacker + 0x1a8u, &move) == VF2_OK && move == 0x02e2u &&
-           hybrid_read_u8(m, attacker + 0x821u, &scan) == VF2_OK && scan == 0u &&
-           hybrid_read_u8(m, attacker + 0x822u, &hp_scale) == VF2_OK && hp_scale == 30u &&
-           vf2_model2a_read_u32(m, defender + 0x1a4u, &state) == VF2_OK && state == 0x103u &&
-           hybrid_read_u16(m, defender + 0x1acu, &hp) == VF2_OK && hp > 45u && hp <= 176u;
+    if (hybrid_read_u8(m, 0x00500054u, &stage) != VF2_OK || stage != 2u ||
+        hybrid_read_u8(m, 0x00500030u, &phase) != VF2_OK || phase != 9u ||
+        !((attacker == 0x00510980u && defender == 0x00512980u) ||
+          (attacker == 0x00512980u && defender == 0x00510980u)) ||
+        hybrid_read_u16(m, attacker + 0x1a8u, &move) != VF2_OK ||
+        hybrid_read_u8(m, attacker + 0x821u, &scan) != VF2_OK || scan != 0u ||
+        hybrid_read_u8(m, attacker + 0x822u, &hp_scale) != VF2_OK || hp_scale != 30u ||
+        vf2_model2a_read_u32(m, defender + 0x1a4u, &state) != VF2_OK ||
+        hybrid_read_u16(m, defender + 0x1acu, &hp) != VF2_OK || hp <= 45u || hp > 176u)
+        return false;
+    return (attacker == 0x00510980u && move == 0x02e2u && state == 0x103u) ||
+           (attacker == 0x00512980u && move == 0x0201u && state == 0x5u);
 }
 
 /* Body-only recovery of 0x225cc compact sibling (v0304).
@@ -28787,7 +28791,7 @@ static vf2_status coli_225cc_long_body(
         return VF2_ERROR_INVALID_ARGUMENT;
     }
 
-    measured_stage_two = coli_stage_two_kick(machine, g7, g8);
+    measured_stage_two = coli_stage_two_contact(machine, g7, g8);
 
     /* Flags region 0x225f0. v0323: early-exit at 0x230a0 is inserted
      * before the warm fail-closed so the +2 +4 accounting is unchanged. */
@@ -29864,9 +29868,17 @@ bit13_skip:
                 flags_g8 != UINT32_C(0x0001a808) &&
                 flags_g8 != UINT32_C(0x0001b008) &&
                 flags_g8 != UINT32_C(0x0001e008)) {
-                return VF2_ERROR_UNSUPPORTED;
+                if (!measured_stage_two)
+                    return VF2_ERROR_UNSUPPORTED;
+                body += UINT64_C(2); /* read the defender's action flags and test bit 0 */
+                if (flags_g8 & 1u) {
+                    r11 += (r11 >> 3u) + 1u;
+                    r8 = 34u;
+                    g0 = 0x23d74u;
+                    body += UINT64_C(5);
+                }
             }
-            body += UINT64_C(1); /* bbc 8 taken */
+            body += UINT64_C(1); /* bbc 8 */
         }
 coli_22bc0_common:
         if (vf2_model2a_read_u32(
@@ -30783,6 +30795,11 @@ coli_22bc0_common:
         body += UINT64_C(1); /* b 0x230b8 */
     }
 
+    if (measured_stage_two && g7 == 0x00512980u && r8 == 34u) {
+        /* The live quick-strike route shares the generic join but takes
+         * one fewer instruction before the final return. */
+        --body;
+    }
     if (bit16_scan4_path != 0) {
         /* v0451: the measured shared 0x22d8c -> 0x22e24 witness is
          * seven instructions shorter than the generic composition's
@@ -30934,7 +30951,7 @@ vf2_status vf2_hybrid_coli_stage_two_hit_execute(vf2_model2a *machine,
                                                  vf2_i960_cpu *cpu)
 {
     if (machine == NULL || cpu == NULL || cpu->ip != VF2_COLI_225CC_ENTRY ||
-        !coli_stage_two_kick(machine, cpu->registers[23], cpu->registers[24]))
+        !coli_stage_two_contact(machine, cpu->registers[23], cpu->registers[24]))
         return VF2_ERROR_UNSUPPORTED;
     return vf2_hybrid_coli_225cc_execute(machine, cpu);
 }

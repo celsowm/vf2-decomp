@@ -233,6 +233,7 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
     const uint32_t task = FR_G(x, 13);
     const uint32_t initial_sp = x->cpu->registers[1];
     const uint32_t phase = fr_ldob(x, 0x00500030u);
+    const uint32_t pattern_input = FR_G(x, 0) & 0xffu;
     uint32_t i = 0u;
     cm_pattern p;
 
@@ -241,15 +242,17 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
             !((FR_G(x, 7) == 0x00512980u && FR_G(x, 4) == 0x36004u) ||
               (FR_G(x, 7) == 0x00510980u && FR_G(x, 4) == 0x346b8u)))) ||
         (entry == CM_PATTERN_PRESS && !((FR_G(x, 7) == 0x00510980u &&
-                        (FR_G(x, 0) == 1u || FR_G(x, 0) == 2u) && FR_G(x, 4) == 0x346b8u) ||
+                        (pattern_input == 1u || pattern_input == 2u) && FR_G(x, 4) == 0x346b8u) ||
                        (FR_G(x, 7) == 0x00512980u &&
-                        (((FR_G(x, 0) == 1u || FR_G(x, 0) == 2u || FR_G(x, 0) == 4u) && FR_G(x, 4) == 0x36004u) ||
-                         (FR_G(x, 0) == 1u && (FR_G(x, 4) == 0x36220u || FR_G(x, 4) == 0x3624eu)) ||
-                         (FR_G(x, 0) == 2u && (FR_G(x, 4) == 0x362b0u || FR_G(x, 4) == 0x364e1u)))))) ||
+                        (((pattern_input == 1u || pattern_input == 2u || pattern_input == 4u) && FR_G(x, 4) == 0x36004u) ||
+                         (pattern_input == 1u && (FR_G(x, 4) == 0x36220u || FR_G(x, 4) == 0x3624eu)) ||
+                         (pattern_input == 2u && (FR_G(x, 4) == 0x362b0u || FR_G(x, 4) == 0x364e1u)))))) ||
         fr_ldob(x, 0x00500054u) != 2u || (phase != 9u && phase != 13u) ||
         initial_sp < VF2_WORK_RAM_BASE ||
         initial_sp > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - 0x180u ||
-        (entry == CM_PATTERN_PRESS && fr_ld(x, cm_g7(x, 0x121cu)) != 0u)) {
+        (entry == CM_PATTERN_PRESS &&
+         ((FR_G(x, 0) > 0xffu && (FR_G(x, 0) & ~0xffu) != 0x500u) ||
+          fr_ld(x, cm_g7(x, 0x121cu)) != 0u))) {
         fr_unsupported(x);
         return CM_PATTERN_MISS;
     }
@@ -1135,8 +1138,9 @@ other:
     if (g0 != 0u) {
         fr_n(x, 2u);
         if (fr_bit(x, 4u, fr_ld(x, FR_G(x, 7)))) {
-            fr_unsupported(x);
-            return 0;
+            /* Hit-stun uses the same input table with a separate selector. */
+            FR_G(x, 0) += 0x500u;
+            fr_n(x, 2u);
         }
         const cm_pattern_result result = cm_walk_pattern(x, r, CM_PATTERN_PRESS);
         *exit = result == CM_PATTERN_FOLLOW_UP ? CM_EXIT_TWO :
