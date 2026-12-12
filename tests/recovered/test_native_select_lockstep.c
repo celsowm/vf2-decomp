@@ -39,7 +39,9 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_FIGHT_BLOCKS ((size_t)19207u)
+/* Texture selection, placement and setup now compare at separate native
+ * boundaries. The original instruction total is unchanged. */
+#define EXPECTED_FIGHT_BLOCKS ((size_t)19243u)
 #define EXPECTED_FIGHT_INSTRUCTIONS UINT64_C(20784188)
 #define DISPLAY_TASK UINT32_C(0x0002b1f8)
 #define DISPLAY_RETURN UINT32_C(0x00010dcc)
