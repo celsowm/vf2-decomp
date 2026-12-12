@@ -112,6 +112,14 @@ void fr_stage_disp_20064(fr_ctx *x);
 void fr_sub_30e74(fr_ctx *x);
 void fr_sub_30eac(fr_ctx *x);
 void fr_sub_31408(fr_ctx *x);
+
+/* fight_frame_extras.c */
+void fr_mirror_disp_20400(fr_ctx *x);
+void fr_mirror_rob_disp_20488(fr_ctx *x);
+void fr_name_char_disp_21864(fr_ctx *x);
+void fr_name_char_kage_disp_21904(fr_ctx *x);
+void fr_sub_56ee0(fr_ctx *x);
+void fr_hat_off_disp_62fac(fr_ctx *x);
 void fr_make_kage_matrix_2173c(fr_ctx *x);
 void fr_calc_effect_matrix_1e52c(fr_ctx *x);
 void fr_rob_area_check_19ebc(fr_ctx *x);
