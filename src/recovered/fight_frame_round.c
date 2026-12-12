@@ -2540,6 +2540,56 @@ static int words_list_ok(fr_ctx *x, uint32_t list)
     return 0;
 }
 
+/* With the end-of-match flag set the wait itself is recovered. Only
+ * refuse paths that actually reach the unported match-end arm of 0xf208.
+ * Phase 16 reloads the countdown before entering the wait. */
+static int match_end_wait_supported(fr_ctx *x, uint32_t phase)
+{
+    if (phase == 16u && fr_ldob(x, UINT32_C(0x00500065)) == 2u) {
+        return 0; /* phase 16 takes the direct branch to 0xf208 */
+    }
+    if ((fr_ld(x, UINT32_C(0x00508000)) & 4u) == 0u &&
+        fr_ldob(x, UINT32_C(0x00500054)) != 11u) {
+        const uint32_t input = fr_ld(x, UINT32_C(0x00500704));
+        const uint32_t own = fr_ldob(x, UINT32_C(0x0050004c));
+
+        if ((own != 1u && (input & (1u << 4u)) != 0u) ||
+            (own != 0u && (input & (1u << 5u)) != 0u)) {
+            return 0;
+        }
+    }
+    if (phase == 17u && (int32_t)fr_ld(x, UINT32_C(0x00500024)) <= 0) {
+        const uint32_t left = fr_ld(x, UINT32_C(0x00500804));
+        const uint32_t right = fr_ld(x, UINT32_C(0x00500808));
+        const uint32_t pending_left = fr_ldos(x, left + 0x770u);
+        const uint32_t pending_right = fr_ldos(x, right + 0x770u);
+
+        if ((pending_left | pending_right) == 0u) {
+            return 0;
+        }
+    }
+    return x->status == VF2_OK;
+}
+
+/* Called before any final-cluster mutation, as that block includes
+ * the selector-9 dispatcher and would otherwise partially commit on
+ * a known unsupported end-of-match branch. */
+vf2_status fr_round_match_end_preflight(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {m, cpu, VF2_OK};
+    const uint32_t phase = fr_ldob(&x, RD_PHASE);
+
+    if (x.status != VF2_OK || (phase != 16u && phase != 17u)) {
+        return x.status;
+    }
+    if ((fr_ld(&x, RD_FLAGS) & 2u) != 0u &&
+        (fr_ld(&x, UINT32_C(0x00508000)) & (1u << 5u)) == 0u &&
+        !match_end_wait_supported(&x, phase)) {
+        return x.status == VF2_OK ? VF2_ERROR_UNSUPPORTED : x.status;
+    }
+    return x.status;
+}
+
 int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     /* The walk sets condition codes; keep them off the real cpu. */
@@ -2580,12 +2630,10 @@ int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
             return 0;
         }
     } else if (phase == 16u || phase == 17u) {
-        /* 0xf208 with 0x500068 bit 1 set (the end of the match) is not
-         * translated. Every path of these two phases that reaches it
-         * (side 2, a start input, the end of the countdown) refuses. */
         if (fr_ld(&x, UINT32_C(0x0000cfbc) + 4u * phase) !=
                 (phase == 16u ? RD_NEXT_ROUND : RD_NEXT_ROUND_WAIT) ||
-            (fr_ld(&x, RD_FLAGS) & 2u) != 0u) {
+            ((fr_ld(&x, RD_FLAGS) & 2u) != 0u &&
+             !match_end_wait_supported(&x, phase))) {
             return 0;
         }
     } else if (phase == 14u) {

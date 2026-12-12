@@ -15,7 +15,7 @@
  * It then follows the timer's forced pick, the first round and replay,
  * and the start of round two through the first frame of its camera
  * script and its round banner. It follows the voice queue and the
- * remainder of the round up to the next-round dispatcher.
+ * remainder of the round through phases 16 and 17 to the match end.
  */
 
 #include <stdio.h>
@@ -42,6 +42,10 @@
 #define NEXT_ROUND_ENTRY UINT32_C(0x00009ff8)
 #define NEXT_ROUND_BLOCKS ((size_t)5704u)
 #define NEXT_ROUND_INSTRUCTIONS UINT64_C(8351185)
+#define PHASE16_RETURN UINT32_C(0x0000a010)
+#define PHASE16_INSTRUCTIONS UINT64_C(414)
+#define MATCH_END_WAIT_BLOCKS ((size_t)5369u)
+#define MATCH_END_WAIT_INSTRUCTIONS UINT64_C(9459308)
 #define DISPLAY_DIGITS UINT32_C(0x005000a2)
 #define DISPLAY_COUNTER UINT32_C(0x0050004a)
 #define DISPLAY_EVENT_BITS ((UINT32_C(1) << 13u) | (UINT32_C(1) << 16u))
@@ -402,6 +406,55 @@ int main(int argc, char **argv)
         CHECK(vf2_model2a_read_u32(&reference_machine, sound_task + 0x78u,
                                    &wr) == VF2_OK);
         CHECK(rd == wr);
+
+        /* On the match-ending route, phase 16 starts the wait instead
+         * of immediately taking the unrecovered 0xf23c branch. */
+        CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500068),
+                                   &word) == VF2_OK);
+        CHECK((word & 2u) != 0u);
+        status = vf2_native_differential_run_until(
+            &reference_machine, &reference_cpu, &native_machine, &native_cpu,
+            &state, PHASE16_RETURN, 1u, &report);
+        CHECK(status == VF2_OK && report.reached_stop && report.diff.equal);
+        CHECK(report.blocks_compared == 1u);
+        CHECK(report.reference_instructions_executed == PHASE16_INSTRUCTIONS);
+        CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
+                               &phase, sizeof(phase)) == VF2_OK);
+        CHECK(phase == 17u);
+
+        status = vf2_native_differential_run_until_after(
+            &reference_machine, &reference_cpu, &native_machine, &native_cpu,
+            &state, NEXT_ROUND_ENTRY, MATCH_END_WAIT_BLOCKS, 7000u, &report);
+        printf("native-select-lockstep: match-end wait, %zu blocks / %llu "
+               "instructions to ref=0x%x native=0x%x\n",
+               report.blocks_compared,
+               (unsigned long long)report.reference_instructions_executed,
+               (unsigned)report.final_reference_address,
+               (unsigned)report.final_native_address);
+        CHECK(status == VF2_OK && report.reached_stop && report.diff.equal);
+        CHECK(report.blocks_compared == MATCH_END_WAIT_BLOCKS);
+        CHECK(report.reference_instructions_executed == MATCH_END_WAIT_INSTRUCTIONS);
+        CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
+                               &phase, sizeof(phase)) == VF2_OK);
+        CHECK(phase == 17u);
+        CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500024),
+                                   &word) == VF2_OK);
+        CHECK((int32_t)word <= 0);
+
+        /* The real end-of-match branch is still a boundary, and should
+         * refuse before the composite final cluster mutates CPU or RAM. */
+        {
+            const uint64_t before = native_cpu.executed_instructions;
+            const size_t blocks = state.blocks_executed;
+
+            CHECK(vf2_native_runtime_step(&native_machine, &native_cpu, &state,
+                                          NULL) == VF2_ERROR_UNSUPPORTED);
+            CHECK(vf2_i960_compare_live_state(&reference_cpu, &reference_machine,
+                                              &native_cpu, &native_machine,
+                                              &diff) == VF2_OK && diff.equal);
+            CHECK(native_cpu.executed_instructions == before);
+            CHECK(state.blocks_executed == blocks);
+        }
     }
 
 cleanup:
@@ -415,6 +468,6 @@ cleanup:
                 failures);
         return 1;
     }
-    printf("native-select-lockstep: equal through the round-two lifecycle to the next-round dispatcher\n");
+    printf("native-select-lockstep: equal through the phase-17 wait to the match-end boundary\n");
     return 0;
 }

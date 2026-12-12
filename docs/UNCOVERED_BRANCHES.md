@@ -46,9 +46,24 @@ instructions** and verifies that a misaligned cursor refuses without
 mutation. It runs **5,704 more native blocks / 8,351,185 instructions**
 through the second round to the selector-9 phase-16 cluster entry
 (`0x9ff8`). Both original voice slots are clear and the cursors agree.
-This proves queue behavior, not audible playback. The following
-cluster currently reports a bounds error while executing its
-dispatcher (`0xa6c0`).
+This proves queue behavior, not audible playback.
+
+## End-of-match wait (phases 16 and 17)
+
+With `0x500068` bit 1 set, the old gate rejected every phase-16/17
+frame, even when the original went into the recovered wait at
+`0xf85c`. At the natural second-round finish this surfaced as a
+bounds error after the composite frame block had already advanced to
+its dispatcher. The gate now distinguishes a live wait from a path
+that actually takes the unrecovered `0xf23c` arm of `0xf208`: the
+direct branch for side 2, a qualifying start input, or a finished
+countdown with both fighter fields at `+0x770` clear (phase 17).
+
+The ROM differential crosses phase 16 in **414 instructions**, then
+checks **5,369 more blocks / 9,459,308 instructions** through phase
+17. The first unported match-end branch refuses at the `0x9ff8`
+cluster entry before altering CPU or RAM. The original proceeds from
+`0xf23c` into the operator statistics update at `0x6d8b4`.
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 

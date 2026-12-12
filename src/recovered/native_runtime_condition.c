@@ -6,6 +6,7 @@
 #include "vf2/recovered/event_ring.h"
 #include "vf2/recovered/fight_display_task.h"
 #include "vf2/recovered/state_leaves.h"
+#include "fight_frame_internal.h"
 #define vf2_native_runtime_step vf2_native_runtime_step_condition_impl
 #include "native_runtime_condition_impl.c"
 #undef vf2_native_runtime_step
@@ -808,6 +809,12 @@ vf2_status vf2_native_runtime_step(
         status = read_frame_selector(machine, &selector);
         if (status != VF2_OK) {
             return status;
+        }
+        if (selector == UINT8_C(9)) {
+            status = fr_round_match_end_preflight(machine, cpu);
+            if (status != VF2_OK) {
+                return status;
+            }
         }
     }
     if (selector != UINT8_C(2)) {
