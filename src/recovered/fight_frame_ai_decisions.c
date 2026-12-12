@@ -795,7 +795,7 @@ static void side_write_phrase(fr_ctx *x)
             fr_stob(x, state + 0xa2u, ++phrase);
             command = fr_ldob(x, state + 0x9eu + phrase);
             fr_cmpo(x, 127u, command);
-            fr_n(x, 11u);
+            fr_n(x, 10u);
             if (command != 127u) {
                 fr_stob(x, state + 0x9eu, command);
                 fr_stob(x, state + 0xabu, 0u);
