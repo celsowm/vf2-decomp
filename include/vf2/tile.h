@@ -102,4 +102,13 @@ vf2_status vf2_tile_render_layer(
     uint32_t *out
 );
 
+/* Overlay the fight HUD's foreground tiles in normal scroll mode, keeping
+ * pen zero transparent. Color uses the Model 2 BGR555 channel order with
+ * linear expansion (the video-board translation/gamma tables are not applied). */
+vf2_status vf2_tile_composite_fight_hud(
+    const uint8_t *tile_ram, size_t tile_size,
+    const uint8_t *palette_ram, size_t palette_size,
+    uint32_t *pixels, size_t width, size_t height
+);
+
 #endif

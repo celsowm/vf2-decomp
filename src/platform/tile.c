@@ -190,3 +190,56 @@ vf2_status vf2_tile_render_row_rgb(
     }
     return VF2_OK;
 }
+
+static uint16_t tile_word(const uint8_t *bytes, size_t word)
+{
+    return (uint16_t)(bytes[word * 2u] | ((uint16_t)bytes[word * 2u + 1u] << 8u));
+}
+
+/* The fight HUD uses the foreground category of the first tile plane.
+ * Unlike the ROM font diagnostic, this reads live writable character RAM
+ * and the name table's overlapping character/color fields. */
+vf2_status vf2_tile_composite_fight_hud(
+    const uint8_t *tile_ram, size_t tile_size,
+    const uint8_t *palette_ram, size_t palette_size,
+    uint32_t *pixels, size_t width, size_t height)
+{
+    if (!tile_ram || !palette_ram || !pixels || width == 0u || height == 0u ||
+        width > 512u || height > 512u)
+        return VF2_ERROR_INVALID_ARGUMENT;
+    if (tile_size < 0x100000u || palette_size < 0x2000u)
+        return VF2_ERROR_OUT_OF_BOUNDS;
+
+    const uint16_t vscroll = tile_word(tile_ram, 0x5004u);
+    const uint16_t hscroll = tile_word(tile_ram, 0x5000u);
+    /* Window-paired and scanline-scroll modes need their own compositor. */
+    if ((vscroll & 0xe000u) || (hscroll & 0x8000u)) return VF2_OK;
+
+    for (size_t y = 0u; y < height; ++y) {
+        const size_t sy = (y + (vscroll & 511u)) & 511u;
+        for (size_t x = 0u; x < width;) {
+            const size_t sx = (x + 512u - (hscroll & 511u)) & 511u;
+            const uint16_t name = tile_word(tile_ram, (sy >> 3u) * 64u + (sx >> 3u));
+            size_t run = 8u - (sx & 7u);
+            if (width - x < run) run = width - x;
+            if (name & 0x8000u) {
+                const size_t row = 0x80000u + 32u * (size_t)(name & 0x3fffu) + 4u * (sy & 7u);
+                const size_t bank = 16u * (size_t)((name >> 7u) & 255u);
+                for (size_t k = 0u; k < run; ++k) {
+                    const size_t px = (sx & 7u) + k;
+                    const uint8_t packed = tile_ram[row + ((px >> 1u) ^ 1u)];
+                    const unsigned pen = (px & 1u) ? packed & 15u : packed >> 4u;
+                    if (pen != 0u) {
+                        const uint16_t bgr = tile_word(palette_ram, bank + pen);
+                        const uint16_t rgb = (uint16_t)(((bgr & 31u) << 10u) |
+                                                       (bgr & 0x03e0u) |
+                                                       ((bgr >> 10u) & 31u));
+                        pixels[y * width + x + k] = 0xff000000u | vf2_tile_palette_rgb555(rgb);
+                    }
+                }
+            }
+            x += run;
+        }
+    }
+    return VF2_OK;
+}

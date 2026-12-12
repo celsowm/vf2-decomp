@@ -52,6 +52,33 @@ static void test_guards(void)
     CHECK(vf2_tile_palette_rgb555(0x801fu) == 0x0000ffu); /* blue */
 }
 
+static void test_fight_hud(void)
+{
+    static uint8_t tile[0x100000u], palette[0x2000u];
+    uint32_t pixels[8];
+    /* Name 0x8180: foreground, character 0x180, palette bank 3.
+     * The little-endian 16-bit bus packs the first two pixels in byte 1. */
+    tile[0] = 0x80u; tile[1] = 0x81u;
+    tile[0x83001u] = 0x10u;
+    tile[0x83000u] = 0x20u;
+    palette[2u * (48u + 1u)] = 0x1fu; /* red */
+    palette[2u * (48u + 2u) + 1u] = 0x7cu; /* blue */
+    for (unsigned i = 0u; i < 8u; ++i) pixels[i] = 0xff123456u;
+    CHECK(vf2_tile_composite_fight_hud(tile, sizeof(tile), palette, sizeof(palette),
+                                      pixels, 8u, 1u) == VF2_OK);
+    CHECK(pixels[0] == 0xffff0000u && pixels[1] == 0xff123456u);
+    CHECK(pixels[2] == 0xff0000ffu && pixels[3] == 0xff123456u);
+    tile[0xa000u] = 1u;
+    CHECK(vf2_tile_composite_fight_hud(tile, sizeof(tile), palette, sizeof(palette),
+                                      pixels, 8u, 1u) == VF2_OK);
+    CHECK(pixels[1] == 0xffff0000u && pixels[3] == 0xff0000ffu);
+    tile[0] = 0x80u; tile[1] = 0x01u; /* background category */
+    for (unsigned i = 0u; i < 8u; ++i) pixels[i] = 0xff123456u;
+    CHECK(vf2_tile_composite_fight_hud(tile, sizeof(tile), palette, sizeof(palette),
+                                      pixels, 8u, 1u) == VF2_OK);
+    CHECK(pixels[1] == 0xff123456u && pixels[3] == 0xff123456u);
+}
+
 static void test_font(const char *rom_dir)
 {
     uint8_t *main_data = NULL;
@@ -216,6 +243,7 @@ static void test_session_layer(const char *rom_dir, const char *snapshot)
 int main(int argc, char **argv)
 {
     test_guards();
+    test_fight_hud();
     if (argc >= 2) {
         test_font(argv[1]);
     }

@@ -201,6 +201,12 @@ vf2_status vf2_session_step(vf2_session *s, uint32_t input)
     st = vf2_game_read_pixels(
         &s->game, s->pixels, (size_t)VF2_SESSION_WIDTH * VF2_SESSION_HEIGHT
     );
+    if (st == VF2_OK && s->machine.geometry_function_ports)
+        st = vf2_tile_composite_fight_hud(
+            s->machine.tile_ram, s->machine.tile_ram_size,
+            s->machine.palette_ram, s->machine.palette_ram_size,
+            s->pixels, VF2_SESSION_WIDTH, VF2_SESSION_HEIGHT
+        );
     s->have_frame = (st == VF2_OK);
     return st;
 }

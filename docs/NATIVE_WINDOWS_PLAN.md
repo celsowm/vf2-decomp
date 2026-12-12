@@ -161,9 +161,12 @@ Status (2026-10-13), step 1 measured:
 
 The SDL host now has a checkpoint-based strict Stage 2 preview. It runs the
 recovered game and native TGP, with no i960 interpreter or uploaded firmware
-execution in the player. The live display-list backend shows flat-shaded
-polygons; texture, HUD composition, and the remaining gameplay actions are
-not fully qualified. It stops at the Stage 3 entry.
+execution in the player. The live display list currently has flat-shaded
+polygons; the first foreground tile plane overlays the live health, names,
+clock and round display. It does not yet reproduce texture, background
+tile layers or exact arcade color translation. The current input test is
+scripted; the intended stop at Stage 3 is distinct from a fail-closed stop
+on an unrecovered gameplay action.
 
 With your own supported ROM set in `roms/vf2`, build with
 `-DVF2_BUILD_HOST=ON -DVF2_BUILD_TESTS=ON -DVF2_ROM_DIR=roms/vf2`.
@@ -177,7 +180,12 @@ build/vf2_host --rom-dir roms/vf2 --snapshot out/stage-two.vf2snap --stage-two-s
 
 The fixture builder may execute the original program as an oracle. Keep the
 resulting snapshot and affine state local. The host rejects a stale seed
-whose motion-ring reader does not match the opening's writer. Use arrow
+whose motion-ring reader does not match the opening's writer. For a
+scripted run, add `--input-cycle` with a comma-separated list of input
+masks and `--frames` with a limit. The host prints the count of interpreted
+instructions at exit, which must stay at zero. See the [Model 2 palette
+reference](https://github.com/mamedev/mame/blob/master/src/mame/sega/model2.cpp)
+for the video-board color translation omitted by the preview. Use arrow
 keys and Z/X/C, or a configured gamepad; Esc exits. Use executable paths
 with `.exe` on Windows.
 
