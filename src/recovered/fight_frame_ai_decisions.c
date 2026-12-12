@@ -983,16 +983,28 @@ static int32_t side_defense_remaining(fr_ctx *x)
            (int32_t)fr_ldos(x, rival + 0x1aau);
 }
 
-static int side_hold_defense_supported(fr_ctx *x)
+/* The rank table dispatch updates r3 when it reads the flag word or
+ * queues a phrase; those values feed the next rank comparison. */
+static void side_rank_action(fr_ctx *x, uint32_t first_table, uint32_t variant,
+                             const uint32_t returns[4])
 {
-    const int32_t remaining = side_defense_remaining(x);
-    const uint32_t mode = fr_ld(x, 0x500068u);
-    const uint32_t rank = fr_ldob(x, ai(x) + 0xb2u);
-    const uint32_t flags = fr_ld(x, ai(x) + 0x40u);
-    const int32_t scale = (mode & (1u << 20u)) ? 2 : 1;
-
-    return x->status == VF2_OK &&
-           (remaining >= 26 * scale || (rank != 1u && rank != 2u && (flags & 1u) == 0u));
+    const uint32_t state = ai(x);
+    uint32_t selector = fr_ldob(x, state + 0xb2u);
+    fr_n(x, 1u);
+    for (unsigned i = 0u; i < 4u; ++i) {
+        if (i < 3u) {
+            fr_cmpo(x, i, selector);
+            fr_n(x, 1u);
+            if (selector != i) continue;
+        }
+        selector = fr_ld(x, state + 0x40u);
+        if (side_take_new_action(x)) {
+            const uint32_t table = first_table + 0x40u * i;
+            const uint32_t character = fr_ldob(x, state + 0xafu) & 15u;
+            selector = fr_ldob(x, table + 4u * character + variant);
+            side_queue_action(x, table, 4u, variant, returns[i]);
+        }
+    }
 }
 
 static void side_hold_defense(fr_ctx *x)
@@ -1013,15 +1025,18 @@ static void side_hold_defense(fr_ctx *x)
         near = (fr_ld(x, own(x) + 0x1a4u) & 8u) != 0u;
         fr_n(x, 2u);
     }
-    const uint32_t rank = fr_ldob(x, ai(x) + 0xb2u);
     const float distance = fr_f(fr_ld(x, own(x) + 0x5f4u));
     const int close = distance < fr_f(0x3fb33333u);
-
-    fr_n(x, near ? 9u - (unsigned)close : 10u - 2u * (unsigned)close);
-    if (rank == 0u)
-        fr_n(x, 2u);
-    fr_n(x, 4u);
-    fr_cc(x, VF2_I960_COMPARE_NONE);
+    uint32_t variant = fr_ldos(x, ai(x) + 0x80u) & (near ? 1u : 3u);
+    static const uint32_t near_returns[] = {0x416c0u, 0x41744u, 0x417c8u, 0x41848u};
+    static const uint32_t far_returns[] = {0x4148cu, 0x41510u, 0x41594u, 0x41614u};
+    fr_n(x, 6u);
+    if (!close) {
+        variant = (variant & 1u) + 2u;
+        fr_n(x, near ? 1u : 2u);
+    }
+    side_rank_action(x, near ? 0x3ca94u : 0x3cb94u,
+                     variant, near ? near_returns : far_returns);
 }
 
 /* Choose a delayed defense from the rank/pressure tables. A high
@@ -1050,23 +1065,9 @@ static void side_delay_action(fr_ctx *x)
     }
 
     const uint32_t variant = fr_ldos(x, state + 0x80u) & 3u;
-    uint32_t selector = fr_ldob(x, state + 0xb2u);
     static const uint32_t returns[] = {0x41fd8u, 0x4205cu, 0x420e0u, 0x42160u};
-    fr_n(x, 3u);
-    for (unsigned i = 0u; i < 4u; ++i) {
-        if (i < 3u) {
-            fr_cmpo(x, i, selector);
-            fr_n(x, 1u);
-            if (selector != i) continue;
-        }
-        selector = fr_ld(x, state + 0x40u);
-        if (side_take_new_action(x)) {
-            const uint32_t table = 0x3ce74u + 0x40u * i;
-            const uint32_t character = fr_ldob(x, state + 0xafu) & 15u;
-            selector = fr_ldob(x, table + 4u * character + variant);
-            side_queue_action(x, table, 4u, variant, returns[i]);
-        }
-    }
+    fr_n(x, 2u);
+    side_rank_action(x, 0x3ce74u, variant, returns);
 }
 
 /* Steps on the measured branch to the common distance gate at 0x41a24.
@@ -1212,7 +1213,7 @@ vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x41f28u) act = side_delay_action;
         if (target == 0x41878u && side_reaction_decline_steps(&x)) act = side_reaction_decline;
         if (target == 0x41878u && side_close_reaction_supported(&x)) act = side_close_reaction;
-        if (target == 0x41398u && side_hold_defense_supported(&x)) act = side_hold_defense;
+        if (target == 0x41398u) act = side_hold_defense;
         if (act == NULL || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
         r[3] = action;
         r[4] = target;
