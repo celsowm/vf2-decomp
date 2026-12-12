@@ -1123,22 +1123,37 @@ static unsigned side_reaction_gate_steps(fr_ctx *x)
     return motion <= 15 ? steps : 0u;
 }
 
-/* The middle distance can decline without changing its input phrase. */
-static unsigned side_reaction_decline_steps(fr_ctx *x)
+/* At mid-range or farther the AI preserves its running phrase unless
+ * the appropriate reaction is fresh. The nearer declining edge returns
+ * without touching the random stream. */
+static int side_distant_reaction_supported(fr_ctx *x)
 {
-    const uint32_t id = fr_ldob(x, ai(x) + 0xafu) & 15u;
     const float distance = fr_f(fr_ld(x, own(x) + 0x5f4u));
-    const float threshold = fr_f(fr_ld(x, 0x4369cu + 4u * id));
-    if (!(distance > 2.0f && distance <= 4.0f && distance < threshold))
-        return 0u;
-    const unsigned steps = side_reaction_gate_steps(x);
-    return steps ? steps + 12u : 0u;
+    return distance > 2.0f && side_reaction_gate_steps(x) != 0u;
 }
 
-static void side_reaction_decline(fr_ctx *x)
+static void side_distant_reaction(fr_ctx *x)
 {
-    fr_n(x, side_reaction_decline_steps(x));
-    fr_cc(x, VF2_I960_COMPARE_LESS);
+    const uint32_t state = ai(x);
+    const uint32_t distance = fr_ld(x, own(x) + 0x5f4u);
+    const int far = fr_f(distance) > 4.0f;
+    const unsigned steps = side_reaction_gate_steps(x);
+    if (!far) {
+        const uint32_t id = fr_ldob(x, state + 0xafu) & 15u;
+        const uint32_t threshold = fr_ld(x, 0x4369cu + 4u * id);
+        fr_cmpr(x, distance, threshold);
+        fr_n(x, steps + 12u);
+        if (x->cpu->compare_result == VF2_I960_COMPARE_LESS) return;
+    } else {
+        fr_n(x, steps + 7u);
+    }
+
+    const uint32_t flags = fr_ld(x, state + 0x40u);
+    fr_n(x, 2u);
+    if (fr_bit(x, far ? 6u : 7u, flags)) return;
+    fr_n(x, 1u);
+    if (side_take_new_action(x))
+        side_queue_action(x, 0x3cd74u, 4u, far ? 3u : 0u, far ? 0x41c0cu : 0x41b7cu);
 }
 
 static int side_close_reaction_supported(fr_ctx *x)
@@ -1218,7 +1233,7 @@ vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x42fbcu) act = side_start_close_or_default;
         if (target == 0x41da4u) act = side_defense_table;
         if (target == 0x41f28u) act = side_delay_action;
-        if (target == 0x41878u && side_reaction_decline_steps(&x)) act = side_reaction_decline;
+        if (target == 0x41878u && side_distant_reaction_supported(&x)) act = side_distant_reaction;
         if (target == 0x41878u && side_close_reaction_supported(&x)) act = side_close_reaction;
         if (target == 0x41398u) act = side_hold_defense;
         if (act == NULL || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;

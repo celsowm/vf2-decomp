@@ -1225,6 +1225,11 @@ static int grapple_grounded(fr_ctx *x, uint32_t player)
     return timer <= 0 || timer <= extension;
 }
 
+static int grapple_reaction_tag(uint32_t tag)
+{
+    return tag <= 9u && tag != 2u;
+}
+
 static int grapple_wait_supported(fr_ctx *x, uint32_t player)
 {
     const uint32_t phase = fr_ldob(x, player + 0x1b2u);
@@ -1234,10 +1239,10 @@ static int grapple_wait_supported(fr_ctx *x, uint32_t player)
         if (phase < 2u && (!(flags & 1u) || (flags & 32u) ||
             (int32_t)fr_ldis(x, player + 0x1acu) <= 0))
             return x->status == VF2_OK;
-        return (!grapple_grounded(x, player) || tag == 0u) && x->status == VF2_OK;
+        return (!grapple_grounded(x, player) || grapple_reaction_tag(tag)) && x->status == VF2_OK;
     }
     if (phase == 3u)
-        return tag == 0u && x->status == VF2_OK;
+        return grapple_reaction_tag(tag) && x->status == VF2_OK;
     return (phase == 4u || phase == 5u) && x->status == VF2_OK;
 }
 
@@ -1388,20 +1393,23 @@ static vf2_status grapple_wait(fr_ctx *x, uint32_t player)
     }
     r[10] = fr_ldob(x, player + 0x19eu);
     fr_cmpo(x, 0u, r[10]);
-    r[13] = 40u;
-    r[14] = fr_ldos(x, player + 0x1aeu);
-    fr_cmpo(x, r[13], r[14]);
-    fr_n(x, 5u);
-    if (r[14] < 40u) goto select_pose;
-    r[14] = fr_ldob(x, player + 0x1b1u);
-    fr_cmpo(x, 8u, r[14]);
     fr_n(x, 2u);
-    if (r[14] == 8u) {
-        r[13] = 60u;
+    if (r[10] == 0u) {
+        r[13] = 40u;
         r[14] = fr_ldos(x, player + 0x1aeu);
         fr_cmpo(x, r[13], r[14]);
         fr_n(x, 3u);
-        if (r[14] < 60u) goto select_pose;
+        if (r[14] < 40u) goto select_pose;
+        r[14] = fr_ldob(x, player + 0x1b1u);
+        fr_cmpo(x, 8u, r[14]);
+        fr_n(x, 2u);
+        if (r[14] == 8u) {
+            r[13] = 60u;
+            r[14] = fr_ldos(x, player + 0x1aeu);
+            fr_cmpo(x, r[13], r[14]);
+            fr_n(x, 3u);
+            if (r[14] < 60u) goto select_pose;
+        }
     }
     r[15] = fr_ld(x, player) & ~(1u << 29u);
     fr_st(x, player, r[15]);
@@ -1412,17 +1420,55 @@ static vf2_status grapple_wait(fr_ctx *x, uint32_t player)
     r[15] = r[14] & ~(1u << 6u);
     fr_st(x, player, r[15]);
     fr_n(x, 9u);
-    /* The default tag is admitted. Special directional/counter tags
-     * keep their unsupported entry until their selection is recovered. */
+    const uint32_t selectors = FR_G(x, 6);
     static const uint8_t early_tags[] = {3u, 4u, 5u, 7u, 6u, 9u, 8u};
-    for (unsigned i = 0u; i < sizeof(early_tags); ++i) fr_cmpo(x, early_tags[i], r[10]);
-    fr_n(x, 7u);
+    static const uint8_t table[][4] = {
+        {0x7au, 0x80u, 0x7eu, 0x7cu}, {0x72u, 0x78u, 0x76u, 0x74u},
+        {0x6au, 0x70u, 0x6eu, 0x6cu}, {0u, 0u, 0u, 0u}, {0u, 0u, 0u, 0u},
+        {0x82u, 0x88u, 0x86u, 0x84u}, {0x8au, 0x90u, 0x8eu, 0x8cu}
+    };
+    for (unsigned i = 0u; i < sizeof(early_tags); ++i) {
+        fr_cmpo(x, early_tags[i], r[10]);
+        fr_n(x, 1u);
+        if (r[10] != early_tags[i]) continue;
+
+        const int direction = fr_bit(x, 0u, r[6]);
+        fr_n(x, 1u);
+        if (i == 3u || i == 4u) {
+            if (direction != (i == 3u)) {
+                fr_n(x, 1u);
+                goto default_pose;
+            }
+            r[3] = 0x40200000u;
+            r[13] = fr_ld(x, player + (i == 3u ? 0x5f8u : 0x5fcu));
+            fr_cmpi(x, r[13], r[3]);
+            fr_n(x, 3u);
+            if ((int32_t)r[13] < (int32_t)r[3]) goto default_pose;
+            const uint32_t offset = i == 3u ? 0x62u : 0x66u;
+            FR_G(x, 0) = fr_ldos(x, selectors + offset);
+            fr_n(x, 2u);
+            if (fr_bit(x, 11u, r[7])) {
+                FR_G(x, 0) = fr_ldos(x, selectors + offset + 2u);
+                fr_n(x, 2u);
+            }
+        } else {
+            const unsigned axis = direction ? 2u : 0u;
+            FR_G(x, 0) = fr_ldos(x, selectors + table[i][axis]);
+            fr_n(x, 2u);
+            if (fr_bit(x, 11u, r[7])) {
+                FR_G(x, 0) = fr_ldos(x, selectors + table[i][axis + 1u]);
+                fr_n(x, 2u);
+            }
+        }
+        goto enter_pose;
+    }
     grapple_recovery_distances(x, player);
     r[10] = fr_ldob(x, player + 0x19eu);
     static const uint8_t boundary_tags[] = {11u, 12u, 2u, 10u};
     for (unsigned i = 0u; i < sizeof(boundary_tags); ++i) fr_cmpo(x, boundary_tags[i], r[10]);
     fr_n(x, 6u);
-    const uint32_t selectors = FR_G(x, 6);
+default_pose:
+    ;
     const int alternate_side = fr_bit(x, 11u, r[7]);
     fr_n(x, 1u);
     if (!alternate_side) {
@@ -1437,6 +1483,7 @@ static vf2_status grapple_wait(fr_ctx *x, uint32_t player)
             fr_n(x, 1u);
         }
     }
+enter_pose:
     return action_enter(x, 0x19ef8u, 0x15d9cu);
 
 select_pose:
