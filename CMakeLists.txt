@@ -127,6 +127,15 @@ add_library(vf2_core STATIC
     src/recovered/state_leaves.c
     src/recovered/event_ring.c
     src/recovered/fight_display_task.c
+    src/recovered/fight_frame_core.c
+    src/recovered/fight_frame_camera.c
+    src/recovered/fight_frame_stage.c
+    src/recovered/fight_frame_matrix.c
+    src/recovered/fight_frame_rob.c
+    src/recovered/fight_frame_extras.c
+    src/recovered/fight_frame_robdisp.c
+    src/recovered/fight_frame_script.c
+    src/recovered/fight_frame_body.c
     src/recovered/task_registry.c
     src/recovered/runtime_interrupts.c
     src/recovered/scheduler.c

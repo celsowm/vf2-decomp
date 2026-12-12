@@ -1,6 +1,7 @@
 #include "vf2/native_runtime.h"
 #include "recovery_internal.h"
 #include "texture_bridge_internal.h"
+#include "fight_frame_internal.h"
 #include "vf2/recovered.h"
 
 #include <string.h>
@@ -5686,6 +5687,33 @@ execute_recurring_camera_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
             return status;
         }
         status = VF2_OK;
+    }
+
+    /* A fight frame (camera script mode 16) runs the translated body when
+     * every branch it takes is ported; the check writes nothing. */
+    {
+        fr_ctx check;
+        check.m = machine;
+        check.cpu = cpu;
+        check.status = VF2_OK;
+        if (fr_camera_control_supported(&check)) {
+            status = fr_run_entered(machine, cpu, fr_camera_control_1d458);
+            if (status == VF2_OK && cpu->ip != VF2_NATIVE_SCHEDULER_RETURN) {
+                status = VF2_ERROR_UNSUPPORTED;
+            }
+            if (status != VF2_OK) {
+                return status;
+            }
+            report->kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+            report->task_kind = VF2_HYBRID_TASK_CAMERA;
+            report->exit_address = cpu->ip;
+            report->recovered_instruction_count =
+                cpu->executed_instructions - start_instructions;
+            report->recovered_procedure_calls = cpu->procedure_calls - start_calls;
+            report->recovered_procedure_returns =
+                cpu->procedure_returns - start_returns;
+            return VF2_OK;
+        }
     }
 
     status = vf2_model2a_read_u32(machine, UINT32_C(0x00500804), &fighter0);
