@@ -2971,13 +2971,20 @@ int main(void)
 
         /* 90-class with a zero second byte (S2b primer truth: head
            = payload 0, second = ring byte 2 = 0): base 0x10 stored
-           (0x00 + 0x10), then the 0x866 beq-trap into the 80 body
-           mid-instruction. Mode unread, packet held. */
+           (0x00 + 0x10), then the 0x868 beq to 0x10e2, the 80 body
+           after its head (a real instruction boundary). Mode
+           unread; the 80 body's voice scan finds nothing and the
+           packet is consumed. */
         EXPECT_TRUE(vf2_sound_board_initialize(&board, audio_rom, sizeof(audio_rom),
                                    sample_rom, sizeof(sample_rom)) == VF2_OK);
         memset(audio_rom, 0, sizeof(audio_rom));
         test_boot_rom(audio_rom);
         audio_rom[0xc6a6u] = 0x77u;
+        /* 80-body LOW walk, select 0: row table at 0x607400 with a
+           first threshold of 0x7f, so the walk stops on row 0. */
+        audio_rom[0x53aau] = 0x00u; audio_rom[0x53abu] = 0x60u;
+        audio_rom[0x53acu] = 0x74u; audio_rom[0x53adu] = 0x00u;
+        audio_rom[0x7400u] = 0x7fu;
         descriptor = board.sound_ram + VF2_SOUND_COMMAND_DESCRIPTOR_BASE;
         descriptor[0] = 0x80u;
         descriptor[1] = 0u;
@@ -2988,22 +2995,23 @@ int main(void)
             EXPECT_TRUE(vf2_sound_board_emit_command(&board, packet) == VF2_OK);
         }
         EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &dispatch) ==
-                    VF2_ERROR_UNSUPPORTED);
-        EXPECT_TRUE(dispatch.handler_address == 0x858u);
+                    VF2_OK);
+        EXPECT_TRUE(dispatch.handler_address == 0x10e2u);
         EXPECT_TRUE(dispatch.channel == 0u);
         EXPECT_TRUE(dispatch.descriptors_matched == 1u);
         EXPECT_TRUE(board.sound_ram[VF2_SOUND_LOOKUP_CURRENT] == 0x10u);
         EXPECT_TRUE(board.sound_ram[VF2_SOUND_LOOKUP_MODE] == 0u);
-        EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 1u);
-        EXPECT_TRUE(dispatch.cursor_after == dispatch.cursor_before);
+        EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
+        EXPECT_TRUE(dispatch.cursor_after == dispatch.cursor_before + 4u);
 
         /* 90-class prefix (S2b primer truth: head = payload 0x05,
            second = ring byte 2 = 0x02). Base 0x15 (0x05 + 0x10),
            mode = ROM[0x60c6a6+2]. desc[2] = 3 is LOW (E1k):
            sel-3 synthetic row (th 0x7f, word 0x00ff), walk
            stops at e0, files $1516/$1518/$1515/$1511, runs the
-           E1m allocator (voice0 free), refuses at 0xfac,
-           packet held. */
+           E1m allocator (voice0 free) into the 0xa8c author. This
+           synthetic image has no 0x602676 pitch table, so the
+           author stops there out of bounds, packet held. */
         EXPECT_TRUE(vf2_sound_board_initialize(&board, audio_rom, sizeof(audio_rom),
                                    sample_rom, sizeof(sample_rom)) == VF2_OK);
         memset(audio_rom, 0, sizeof(audio_rom));
@@ -3024,7 +3032,7 @@ int main(void)
             EXPECT_TRUE(vf2_sound_board_emit_command(&board, packet) == VF2_OK);
         }
         EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &dispatch) ==
-                    VF2_ERROR_UNSUPPORTED);
+                    VF2_ERROR_OUT_OF_BOUNDS);
         EXPECT_TRUE(dispatch.handler_address == 0xfacu);
         EXPECT_TRUE(dispatch.channel == 3u);
         EXPECT_TRUE(dispatch.descriptors_matched == 1u);
@@ -3037,7 +3045,7 @@ int main(void)
         EXPECT_TRUE(board.sound_ram[0x2515u] == 0x00u);
         EXPECT_TRUE(board.sound_ram[VF2_SOUND_LOOKUP_CONTROL] == 0x00u);
         /* Allocator (E1m): init-staged cursor 0x2800, all voices
-           free -> voice0, cursor 0x2810, refuse at 0xfac. */
+           free -> voice0, cursor 0x2810, author at 0xfac. */
         EXPECT_TRUE(board.sound_ram[0x251au] == 0x00u);
         EXPECT_TRUE(board.sound_ram[0x251au + 1u] == 0x00u);
         EXPECT_TRUE(board.sound_ram[0x251au + 2u] == 0x28u);
@@ -3051,7 +3059,8 @@ int main(void)
            head never addresses). desc[2] = 15 is LOW (E1k):
            sel-15 synthetic row needs th >= 0x85 (0x7f would be
            skipped), so th 0xff; walk stops at e0, files, runs
-           the allocator, refuses at 0xfac, held. */
+           the allocator into the author, which stops at the
+           missing synthetic pitch table, held. */
         {
             static uint8_t big_rom[0x20000u];
             memset(big_rom, 0, sizeof(big_rom));
@@ -3074,7 +3083,7 @@ int main(void)
                 EXPECT_TRUE(vf2_sound_board_emit_command(&board, packet) == VF2_OK);
             }
             EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &dispatch) ==
-                        VF2_ERROR_UNSUPPORTED);
+                        VF2_ERROR_OUT_OF_BOUNDS);
             EXPECT_TRUE(dispatch.handler_address == 0xfacu);
             EXPECT_TRUE(dispatch.channel == 15u);
             EXPECT_TRUE(board.sound_ram[VF2_SOUND_LOOKUP_CURRENT] == 0x85u);
@@ -3121,12 +3130,15 @@ int main(void)
             EXPECT_TRUE(vf2_sound_board_emit_command(&board, packet) == VF2_OK);
         }
         EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &dispatch) ==
-                    VF2_ERROR_UNSUPPORTED);
+                    VF2_OK);
         /* S2d: the HIGH door falls through to Loop-B, which doors
            0xf12 here ($150e ch 3, $152e 0) into the E1o
-           allocator (voice0 free: cursor 0x2810, refuse at
-           0xfac). $1515 reads 0x00 from this synthetic image. */
-        EXPECT_TRUE(dispatch.handler_address == 0xfacu);
+           allocator (voice0 free: cursor 0x2810), then the 0xa8c
+           author and the engine. This synthetic image's zero
+           $5000 entry takes the 0xcb2 page copy (RAM 0 onto
+           itself) and the packet is consumed at 0xd90. $1515
+           reads 0x00 from this synthetic image. */
+        EXPECT_TRUE(dispatch.handler_address == 0xd90u);
         EXPECT_TRUE(dispatch.channel == 3u);
         EXPECT_TRUE(board.sound_ram[VF2_SOUND_LOOKUP_CURRENT] == 0x12u);
         EXPECT_TRUE(board.sound_ram[VF2_SOUND_LOOKUP_MODE] == 0x44u);
@@ -3141,8 +3153,8 @@ int main(void)
         EXPECT_TRUE(board.sound_ram[0x251au + 1u] == 0x00u);
         EXPECT_TRUE(board.sound_ram[0x251au + 2u] == 0x28u);
         EXPECT_TRUE(board.sound_ram[0x251au + 3u] == 0x10u);
-        EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 1u);
-        EXPECT_TRUE(dispatch.cursor_after == dispatch.cursor_before);
+        EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
+        EXPECT_TRUE(dispatch.cursor_after == dispatch.cursor_before + 4u);
 
         /* 90 HIGH 0x80 sentinel (S2c): same table with byte4 =
            0x80 -> $1511 = desc[6] = 0x55; desc[13] = 0x07 (nonzero)
@@ -3170,12 +3182,13 @@ int main(void)
             EXPECT_TRUE(vf2_sound_board_emit_command(&board, packet) == VF2_OK);
         }
         EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &dispatch) ==
-                    VF2_ERROR_UNSUPPORTED);
+                    VF2_OK);
         /* S2d: the HIGH door falls through to Loop-B, which doors
            0xf12 here ($150e ch 3, $152e 0) into the allocator
-           (cursor 0x2810, refuse at 0xfac). $1515 reads 0x00
-           from this synthetic image. */
-        EXPECT_TRUE(dispatch.handler_address == 0xfacu);
+           (cursor 0x2810), the author and the 0xcb2 page copy;
+           consumed at 0xd90. $1515 reads 0x00 from this
+           synthetic image. */
+        EXPECT_TRUE(dispatch.handler_address == 0xd90u);
         EXPECT_TRUE(board.sound_ram[0x2511u] == 0x55u);
         EXPECT_TRUE(board.sound_ram[0x250du] == 0x07u);
         EXPECT_TRUE(descriptor[13] == 0u);
@@ -3183,7 +3196,7 @@ int main(void)
         EXPECT_TRUE(board.sound_ram[0x251au + 1u] == 0x00u);
         EXPECT_TRUE(board.sound_ram[0x251au + 2u] == 0x28u);
         EXPECT_TRUE(board.sound_ram[0x251au + 3u] == 0x10u);
-        EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 1u);
+        EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
 
         /* 90 HIGH gate-hit (S2c): entry word 0x00ff -> 0x8b0 rts,
            head effects only, scan continues, packet consumed. */

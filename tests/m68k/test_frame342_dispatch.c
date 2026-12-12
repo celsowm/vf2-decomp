@@ -874,7 +874,6 @@ static void probe_frame342_chain(const uint8_t *rom, size_t rom_size,
           &board.scsp, board.sound_ram, sizeof(board.sound_ram)) == VF2_OK);
     CHECK(vf2_scsp_attach_sample_ram(
           &step_scsp, step_ram, sizeof(step_ram)) == VF2_OK);
-    board.allow_verified_90_allocator = 1u; /* this exact original 9E */
     memset(&bus, 0, sizeof(bus));
     bus.ram = step_ram;
     bus.ram_size = sizeof(step_ram);
@@ -1120,25 +1119,6 @@ static void isolate_command(size_t command,
 
     scsp_before = active_slots(&board.scsp);
     cls = board.sound_ram[VF2_SOUND_COMMAND_RING_BASE + cursor];
-    board.allow_verified_90_allocator = 0u;
-    /* Preserve the old FAC refusal as the mandatory default;
-     * then retry this one exact owner-ROM original command with
-     * the explicit 9E/slot0 opt-in. The reference 68000 is always
-     * run from the same untouched prestate. */
-    if (command == 0u) {
-        vf2_sound_dispatch_report refused = {0};
-        vf2_status refusal = vf2_sound_board_dispatch_next(
-            &board, &refused);
-        CHECK(refusal == VF2_ERROR_UNSUPPORTED);
-        CHECK(refused.handler_address == UINT32_C(0x0fac));
-        CHECK(active_slots(&board.scsp) == 0u);
-        memcpy(board.sound_ram, filed_ram, sizeof(filed_ram));
-        memcpy(&board.scsp, &filed_scsp, sizeof(filed_scsp));
-        board.sound_ram[VF2_SOUND_COMMAND_COUNT] = 1u;
-        board.sound_ram[VF2_SOUND_COMMAND_CURSOR] = 0u;
-        board.sound_ram[VF2_SOUND_COMMAND_CURSOR + 1u] = 0u;
-        board.allow_verified_90_allocator = 1u;
-    }
     memset(&report, 0, sizeof(report));
     c = vf2_sound_board_dispatch_next(&board, &report);
     scsp_c = active_slots(&board.scsp);

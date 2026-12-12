@@ -2968,6 +2968,14 @@ static vf2_status sound_board_voice_sub_11d0(
     return VF2_OK;
 }
 
+static vf2_status sound_board_run_80_body(
+    vf2_sound_board *board,
+    const uint8_t *descriptor,
+    uint16_t base,
+    uint8_t payload,
+    vf2_sound_dispatch_report *report
+);
+
 static vf2_status sound_board_dispatch_80(
     vf2_sound_board *board,
     const uint8_t *descriptor,
@@ -2994,6 +3002,26 @@ static vf2_status sound_board_dispatch_80(
     report->handler_address = UINT32_C(0x000010d0);
     report->channel = channel;
     board->sound_ram[VF2_SOUND_LOOKUP_CURRENT] = (uint8_t)base;
+    return sound_board_run_80_body(board, descriptor, base, payload,
+                                   report);
+}
+
+/* ROM 0x10e2 onward: the 80 body after its head. Two entries
+ * reach it: the 80 head falls through (base = (payload & 0x7f)
+ * + desc[4]), and the 90 head's byte2 == 0 branch at 0x868
+ * jumps here with base = payload + desc[4] (no mask) already
+ * filed at $150f. 0x10e2 is a real instruction boundary
+ * (move.b $2(a0),d3), not a mid-instruction trap. The body
+ * reads only $150f (base), d2 = payload (masked to 0x7f where
+ * used) and the descriptor. */
+static vf2_status sound_board_run_80_body(
+    vf2_sound_board *board,
+    const uint8_t *descriptor,
+    uint16_t base,
+    uint8_t payload,
+    vf2_sound_dispatch_report *report
+)
+{
     /* Split at 0x10e2 (`move.b desc[2],d3` / cmpi #$f0 / bcs):
      * the LOW arm (desc[2] < 0xf0) walks a 6-byte-entry row
      * table (0x1148 cmp.b/bls loop, stride 6, no silicon cap)
@@ -3748,7 +3776,16 @@ static vf2_status sound_board_run_sample_tail(
 
     d3 = (uint32_t)(read_be16(voice + VF2_SOUND_VOICE_SELECT) & UINT16_C(0x07ff)) *
         UINT32_C(20);
+    /* ROM 0xc2e indexes with d3.w, which is SIGNED: a product of
+       0x8000 or more (select 0x667 and up) sign-extends and lands
+       below address zero, in unmapped space, where the 68000 stops.
+       Refuse it rather than read the table past 0xd000. */
+    if (d3 >= UINT32_C(0x8000)) {
+        report->handler_address = UINT32_C(0x00000c2e);
+        return VF2_ERROR_UNSUPPORTED;
+    }
     entry = UINT32_C(0x5000) + d3;
+
     if (vf2_scsp_write_u16(&board->scsp, (uint32_t)slot + 8u,
                            (uint16_t)(((uint16_t)board->sound_ram[entry +
                                                                  0x10u]
@@ -3891,6 +3928,130 @@ static vf2_status sound_board_run_engine_keyon_ed8(
  * copy loop. The old illegal-EA MOVEM explanation was disproved
  * for 0xcb6; do not infer an illegal instruction here without an
  * independent original-ROM opcode/EA verification. */
+static vf2_status sound_b0_rd8(
+    vf2_sound_board *board, uint32_t address, uint8_t *value
+);
+
+/* One 16-bit bus write as the 68000 makes it: sound RAM takes the
+ * two bytes, the SCSP window takes a register word, anything else
+ * (ROM, the control window, unmapped space) is refused. */
+static vf2_status sound_engine_wr16(
+    vf2_sound_board *board, uint32_t address, uint16_t value
+)
+{
+    address &= UINT32_C(0x00ffffff);
+    if ((address & 1u) != 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    if (address + 2u <= VF2_SOUND_RAM_BYTES) {
+        board->sound_ram[address] = (uint8_t)(value >> 8u);
+        board->sound_ram[address + 1u] = (uint8_t)value;
+        return VF2_OK;
+    }
+    if (address >= VF2_SCSP_CPU_BASE &&
+        address + 2u <= VF2_SCSP_CPU_BASE + VF2_SCSP_REGISTER_BYTES) {
+        return vf2_scsp_write_u16(&board->scsp,
+                                  address - VF2_SCSP_CPU_BASE, value) ==
+            VF2_OK ? VF2_OK : VF2_ERROR_UNSUPPORTED;
+    }
+    return VF2_ERROR_UNSUPPORTED;
+}
+
+static int sound_engine_writable16(uint32_t address)
+{
+    address &= UINT32_C(0x00ffffff);
+    return (address + 2u <= VF2_SOUND_RAM_BYTES) ||
+        (address >= VF2_SCSP_CPU_BASE &&
+         address + 2u <= VF2_SCSP_CPU_BASE + VF2_SCSP_REGISTER_BYTES);
+}
+
+/* ROM 0xcb2..0xd72 and 0xdf8..0xeb8: 16 unrolled triplets of
+ * MOVEM.L (A0)+,D0-D7 / MOVEM.L D0-D7,(A2) / ADDA.W #$20,A2, then
+ * the seven-instruction tail (0xd72 or 0xeb8): D4 = the voice's
+ * slot word, stream[2] = A0, stream[6] = A2 (stream = $2000 +
+ * D4.W sign-extended), SCSP[D4] |= 0x18 (KEYONB+KEYONEX through
+ * the model), stream[0] = flag (0x80 or 0x81). A0 and A2 are any
+ * 68000 addresses: reads and writes go through the bus as the
+ * 68000 makes them, in the original read-32/write-32 order, so
+ * overlapping regions copy exactly as on silicon. Every address is
+ * checked before the first write; an odd A0/A2/stream address (an
+ * address error on the 68000) or an unmapped one refuses with the
+ * board untouched by the copy. D0-D7 are left holding the last
+ * block; the drain's MOVEM restores the ones it uses. */
+static vf2_status sound_board_run_engine_copy(
+    vf2_sound_board *board,
+    uint8_t *voice,
+    uint32_t source,
+    uint32_t destination,
+    uint8_t stream_flag
+)
+{
+    uint8_t block[32];
+    uint32_t a0 = source;
+    uint32_t a2 = destination;
+    uint32_t stream = 0u;
+    uint16_t d4 = read_be16(voice + VF2_SOUND_VOICE_SLOT);
+    uint32_t key_address = 0u;
+    uint8_t key = 0u;
+    size_t i = 0u;
+    size_t j = 0u;
+
+    if (((a0 | a2) & 1u) != 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    stream = (UINT32_C(0x2000) + (uint32_t)(int32_t)(int16_t)d4) &
+        UINT32_C(0x00ffffff);
+    key_address = (VF2_SCSP_CPU_BASE + (uint32_t)(int32_t)(int16_t)d4) &
+        UINT32_C(0x00ffffff);
+    if ((stream & 1u) != 0u || stream + 10u > VF2_SOUND_RAM_BYTES) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    /* Preflight: every source byte readable without side effects,
+     * every destination word writable, the key byte readable. */
+    for (i = 0u; i < 512u; ++i) {
+        uint8_t probe = 0u;
+        if (sound_b0_rd8(board, a0 + (uint32_t)i, &probe) != VF2_OK) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+    }
+    for (i = 0u; i < 512u; i += 2u) {
+        if (!sound_engine_writable16(a2 + (uint32_t)i)) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+    }
+    if (sound_b0_rd8(board, key_address, &key) != VF2_OK ||
+        key_address < VF2_SCSP_CPU_BASE ||
+        key_address >= VF2_SCSP_CPU_BASE + VF2_SCSP_REGISTER_BYTES) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    for (i = 0u; i < 16u; ++i) {
+        for (j = 0u; j < sizeof(block); ++j) {
+            (void)sound_b0_rd8(board, a0 + (uint32_t)j, &block[j]);
+        }
+        for (j = 0u; j < sizeof(block); j += 2u) {
+            if (sound_engine_wr16(
+                    board, a2 + (uint32_t)j,
+                    (uint16_t)(((uint16_t)block[j] << 8u) |
+                               block[j + 1u])) != VF2_OK) {
+                return VF2_ERROR_UNSUPPORTED;
+            }
+        }
+        a0 += 32u;
+        a2 += 32u;
+    }
+    write_be32(board->sound_ram + stream + 2u, a0);
+    write_be32(board->sound_ram + stream + 6u, a2);
+    if (sound_b0_rd8(board, key_address, &key) != VF2_OK ||
+        vf2_scsp_write_u8(&board->scsp, key_address - VF2_SCSP_CPU_BASE,
+                          (uint8_t)(key | 0x18u)) != VF2_OK) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    board->sound_ram[stream] = stream_flag;
+    /* The SCSP plays the uploaded page from sound RAM. */
+    return vf2_scsp_attach_sample_ram(&board->scsp, board->sound_ram,
+                                      VF2_SOUND_RAM_BYTES);
+}
+
 static vf2_status sound_board_run_engine_key_d92(
     vf2_sound_board *board,
     uint8_t *voice,
@@ -3960,52 +4121,19 @@ static vf2_status sound_board_run_engine_key_d92(
                (uint16_t)(rate + UINT16_C(0x0eba)));
     ram[stream + 0x01u] = 0x10u;
     report->handler_address = UINT32_C(0x00000df8);
-    /* The original 68000 now executes 16 MOVEM triplets at DF8,
-     * followed by the EB8 seven-instruction KEYON tail and RTS at
-     * ED6. Both exact fragments passed independent owner-ROM
-     * differentials (v0889/v0890). The opt-in path completes
-     * ONLY this measured arm; all other engine refusals stay.
-     * A0 comes from table+0 (C74), A2 from voice+0x0c (D9C).
-     * Preflight ALL addresses, slot and sample attachment before
-     * writing the first sample byte. Invalid state holds packet
-     * and preserves the old fail-closed 0xDF8 frontier. */
-    if (board->allow_verified_d92_copy != 0u) {
-        uint32_t source = read_be32(ram + table);
-        uint32_t destination = read_be32(voice + 0x0cu);
-        uint32_t slot_offset = (uint32_t)read_be16(voice);
-        size_t voice_offset = (size_t)(voice - (ram +
-                                                   VF2_SOUND_VOICE_TABLE_BASE));
-        size_t voice_index = voice_offset / VF2_SOUND_VOICE_BYTES;
-        vf2_status status;
-        if (board->sample_rom == NULL ||
-            board->scsp.sample_rom != board->sample_rom ||
-            board->scsp.sample_rom_size < board->sample_rom_size ||
-            voice_offset % VF2_SOUND_VOICE_BYTES != 0u ||
-            voice_index >= VF2_SOUND_VOICE_COUNT ||
-            slot_offset != (uint32_t)slot ||
-            slot_offset % VF2_SCSP_SLOT_BYTES != 0u ||
-            slot_offset >= VF2_SCSP_SLOT_COUNT * VF2_SCSP_SLOT_BYTES ||
-            source < VF2_SOUND_SAMPLE_ROM_BASE ||
-            ((source | destination) & UINT32_C(1)) != 0u ||
-            (uint64_t)(source - VF2_SOUND_SAMPLE_ROM_BASE) +
-                UINT64_C(512) > board->sample_rom_size ||
-            destination > VF2_SOUND_RAM_BYTES - UINT32_C(512)) {
-            return VF2_ERROR_UNSUPPORTED;
-        }
-        status = vf2_sound_board_copy_engine_page_512(
-            board, &source, &destination);
+    /* ROM 0xdf8..0xed6: the page copy and the 0xeb8 tail (stream
+     * flag 0x81). A0 = table+0 long (0xc74), A2 = voice+0x0c long
+     * (0xd9c). */
+    {
+        vf2_status status = sound_board_run_engine_copy(
+            board, voice, read_be32(ram + table),
+            read_be32(voice + 0x0cu), UINT8_C(0x81));
         if (status != VF2_OK) {
             return status;
         }
-        status = vf2_sound_board_finalize_engine_copy_eb8(
-            board, voice_index, source, destination);
-        if (status != VF2_OK) {
-            return status;
-        }
-        report->handler_address = UINT32_C(0x00000ed6);
-        return VF2_OK;
     }
-    return VF2_ERROR_UNSUPPORTED;
+    report->handler_address = UINT32_C(0x00000ed6);
+    return VF2_OK;
 }
 
 static vf2_status sound_board_run_engine_key(
@@ -4069,77 +4197,19 @@ static vf2_status sound_board_run_engine_key(
     write_be16(ram + stream + 0x1cu,
                (uint16_t)(rate + UINT16_C(0x0eba)));
     report->handler_address = UINT32_C(0x00000cb2);
-    /* Frame-342 original ROM: the exact 9E 0A 7F allocator leg
-     * reaches legal MOVEM copy 0xCB2..0xD72 after FAC->A8C.
-     * Original 0xC68 loads D5 from $5000[D3]+0; 0xC74
-     * MOVEA.L D5,A0 preserves that source, then 0xC76
-     * reloads D5 from table+4. A2 comes from voice+0x0C
-     * at original 0xC7C. Both original subroutines
-     * are now recovered as isolated differential C routines.
-     * Compose ONLY for that verified command; its two matching
-     * descriptors take voices 0x2800 (slot 0) and 0x2810 (slot
-     * 0x20). Other 90-class allocator cases keep the CB2 refusal.
-     * Preflight both 512-byte regions BEFORE any page transfer. */
-    if (board->allow_verified_90_allocator != 0u &&
-        report->command == UINT8_C(0x9e) &&
-        report->payload == UINT8_C(0x0a) &&
-        (slot & 1u) == 0u &&
-        voice >= ram + VF2_SOUND_VOICE_TABLE_BASE &&
-        voice < ram + VF2_SOUND_VOICE_TABLE_BASE +
-            VF2_SOUND_VOICE_COUNT * VF2_SOUND_VOICE_BYTES &&
-        ((size_t)(voice - (ram + VF2_SOUND_VOICE_TABLE_BASE)) %
-            VF2_SOUND_VOICE_BYTES) == 0u &&
-        board->sample_rom != NULL &&
-        board->scsp.sample_rom == board->sample_rom) {
-        uint16_t read_cursor = (uint16_t)(
-            read_be16(ram + VF2_SOUND_COMMAND_CURSOR) & UINT16_C(0x0fff));
-        if (read_cursor <= UINT16_C(0x0ffd) &&
-            ram[VF2_SOUND_COMMAND_RING_BASE + read_cursor] ==
-                UINT8_C(0x9e) &&
-            ram[VF2_SOUND_COMMAND_RING_BASE + read_cursor + 1u] ==
-                UINT8_C(0x0a) &&
-            ram[VF2_SOUND_COMMAND_RING_BASE + read_cursor + 2u] ==
-                UINT8_C(0x7f)) {
-            uint32_t source = read_be32(ram + table);
-            uint32_t destination = read_be32(voice + 0x0cu);
-            vf2_status status;
-            if (source < VF2_SOUND_SAMPLE_ROM_BASE ||
-                destination > VF2_SOUND_RAM_BYTES - UINT32_C(512) ||
-                ((source | destination) & UINT32_C(1)) != 0u ||
-                (uint64_t)(source - VF2_SOUND_SAMPLE_ROM_BASE) +
-                    UINT64_C(512) > board->sample_rom_size) {
-                return VF2_ERROR_UNSUPPORTED;
-            }
-            status = vf2_sound_board_copy_engine_page_512(
-                board, &source, &destination);
-            if (status != VF2_OK) {
-                return status;
-            }
-            status = vf2_sound_board_finalize_engine_copy_d72(
-                board,
-                (size_t)(voice - (ram + VF2_SOUND_VOICE_TABLE_BASE)) /
-                    VF2_SOUND_VOICE_BYTES,
-                source, destination);
-            if (status != VF2_OK) {
-                return status;
-            }
-            /* The original MC68000 MOVEM uploads the 512-byte page
-             * into SCSP-visible sound RAM, not directly to the ROM.
-             * Attach the owning board's current RAM before rendering.
-             * Out-of-range RAM reads still fall back to the ROM bank.
-             * Keep this scoped to the explicit verified-9E opt-in:
-             * generic board memcpy users must not inherit an unsafe
-             * self-pointer at initialization. */
-            status = vf2_scsp_attach_sample_ram(
-                &board->scsp, board->sound_ram, VF2_SOUND_RAM_BYTES);
-            if (status != VF2_OK) {
-                return status;
-            }
-            report->handler_address = UINT32_C(0x00000d90);
-            return VF2_OK;
+    /* ROM 0xcb2..0xd90: the page copy and the 0xd72 tail (stream
+     * flag 0x80). A0 = table+0 long (0xc68/0xc74 movea), A2 =
+     * voice+0x0c long (0xc82). */
+    {
+        vf2_status status = sound_board_run_engine_copy(
+            board, voice, read_be32(ram + table),
+            read_be32(voice + 0x0cu), UINT8_C(0x80));
+        if (status != VF2_OK) {
+            return status;
         }
     }
-    return VF2_ERROR_UNSUPPORTED;
+    report->handler_address = UINT32_C(0x00000d90);
+    return VF2_OK;
 }
 
 vf2_status vf2_sound_board_setup_author(
@@ -4408,12 +4478,10 @@ static vf2_status sound_board_run_loopb(
  * (write-back), then up to 32 records scanned for +2 == 0
  * (move.b/compare -- the cursor is RAM, not registers, so no
  * residue question exists at all). Found: cursor = found +
- * 0x10 (write-back), refuse at the 0xfac setup authoring (S3
- * territory: voice fill + volume math + engine). Allocator
- * arrivals can never enter it (E1n): d4 still holds the
- * walk's $1515 index (never reloaded), so the slot stores
- * would address-error on odd indices (ROM vector 2 blinks)
- * and mis-program slot-by-index on even ones. None-free
+ * 0x10 (write-back), then 0xfac bra 0xa8c into the setup
+ * author with a1 = the found voice. The author reloads d4 from
+ * the voice's slot byte at 0xa92, so the walk index that d4
+ * carries on arrival never reaches an SCSP store. None-free
  * (dbf exhausts): bra 0xf50 into the reaper (E1p). Wired into the 90-LOW walk end (E1m) and all
  * three Loop-B exits plus the setup-scan tail (E1o) -- every
  * ROM bra to 0xf12 now enters it. */
@@ -4438,54 +4506,31 @@ static vf2_status sound_board_run_allocator_0f12(
         ram[UINT32_C(0x251a) + 2u] = 0x28u;
         ram[UINT32_C(0x251a) + 3u] = 0x00u;
     }
+    /* ROM 0xf18-0xf38: 32 steps; every step re-checks the 0x2a00
+       sentinel (cmpa.l/bne at 0xf18), so a cursor that reaches it
+       mid-scan wraps to 0x2800 and is written back. */
     for (i = 0u; i < VF2_SOUND_VOICE_COUNT; ++i) {
-        uint32_t record = cursor + (uint32_t)i * 0x10u;
-        if (record + 2u >= VF2_SOUND_RAM_BYTES) {
-            return VF2_ERROR_OUT_OF_BOUNDS;
+        uint32_t record = 0u;
+        if (cursor == UINT32_C(0x2a00)) {
+            cursor = UINT32_C(0x2800);
+            write_be32(ram + UINT32_C(0x251a), cursor);
         }
-        if (ram[record + 2u] == 0u) {
-            uint32_t next = record + 0x10u;
-            if (next + 3u >= VF2_SOUND_RAM_BYTES) {
-                return VF2_ERROR_OUT_OF_BOUNDS;
-            }
-            ram[UINT32_C(0x251a)] = (uint8_t)(next >> 24u);
-            ram[UINT32_C(0x251a) + 1u] = (uint8_t)(next >> 16u);
-            ram[UINT32_C(0x251a) + 2u] = (uint8_t)(next >> 8u);
-            ram[UINT32_C(0x251a) + 3u] = (uint8_t)next;
-            report->handler_address = UINT32_C(0x00000fac);
-            /* Verified natural frame-342 9E 0A 7F: ROM BRA.W
-             * at FAC enters the A8C setup author, which reloads
-             * D4 from the voice's own slot word (MOVE.W (A1),D4
-             * at 0xA92), so no D4 residue reaches the SCSP
-             * stores. The two matching descriptors take voices
-             * 0x2800 and 0x2810. Odd slot words would
-             * address-error and stay refused, as do other
-             * commands and a missing audio/sample bank.
-             * Default-off keeps the fail-closed behavior. */
-            if (board->allow_verified_90_allocator != 0u &&
-                report->command == UINT8_C(0x9e) &&
-                report->payload == UINT8_C(0x0a) &&
-                (read_be16(ram + record) & 1u) == 0u &&
-                board->audio_rom != NULL &&
-                board->audio_rom_size >= UINT32_C(0x80000) &&
-                board->sample_rom != NULL &&
-                board->sample_rom_size >= UINT32_C(0x800000) &&
-                board->scsp.sample_rom == board->sample_rom &&
-                (read_be16(ram + VF2_SOUND_COMMAND_CURSOR) &
-                    UINT16_C(0x0fff)) <= UINT16_C(0x0ffd)) {
-                uint16_t ring_cursor = (uint16_t)(
-                    read_be16(ram + VF2_SOUND_COMMAND_CURSOR) &
-                    UINT16_C(0x0fff));
-                uint8_t *ring = ram + VF2_SOUND_COMMAND_RING_BASE;
-                if (ring[ring_cursor] == UINT8_C(0x9e) &&
-                    ring[ring_cursor + 1u] == UINT8_C(0x0a) &&
-                    ring[ring_cursor + 2u] == UINT8_C(0x7f)) {
-                    return sound_board_setup_author_at(
-                        board, descriptor, ram + record, report);
-                }
-            }
+        record = cursor & UINT32_C(0x00ffffff);
+        if (record + 0x10u > VF2_SOUND_RAM_BYTES) {
             return VF2_ERROR_UNSUPPORTED;
         }
+        if (ram[record + 2u] == 0u) {
+            /* ROM 0xf40-0xf4c: cursor = found + 0x10, then the
+               0xfac bra.w enters the 0xa8c setup author, which
+               reloads D4 from the voice's own slot word (move.w
+               (a1),d4 at 0xa92), so no D4 residue reaches the
+               SCSP stores. */
+            write_be32(ram + UINT32_C(0x251a), cursor + 0x10u);
+            report->handler_address = UINT32_C(0x00000fac);
+            return sound_board_setup_author_at(
+                board, descriptor, ram + record, report);
+        }
+        cursor += 0x10u;
     }
     /* ROM 0xf3c: dbf exhausts (no +2-free voice), bra 0xf50
        into the reaper (E1p). */
@@ -4604,10 +4649,15 @@ static vf2_status sound_board_dispatch_90(
        to $150f. */
     base_full = (uint16_t)((uint16_t)head + descriptor[4u]);
     board->sound_ram[VF2_SOUND_LOOKUP_CURRENT] = (uint8_t)base_full;
-    /* ROM 0x866: second == 0 continues into the 80 body
-       mid-instruction (0x10e4): trap on HW. */
+    /* ROM 0x866-0x868: second == 0 branches to 0x10e2, the 80
+       body after its head, with $150f = base as filed above and
+       d2 = payload. */
     if (second == 0u) {
-        return VF2_ERROR_UNSUPPORTED;
+        report->handler_address = UINT32_C(0x000010e2);
+        return sound_board_run_80_body(
+            board, descriptor,
+            (uint16_t)(board->sound_ram[VF2_SOUND_LOOKUP_CURRENT]),
+            payload, report);
     }
     /* ROM 0x86c mode table: `move.b (a1,d0.l)` with d0.l == second
        exactly (upper zero per the chain above -- no masking exists

@@ -215,8 +215,7 @@ static void usage(const char *p)
         "          [--audio-pre-event-snapshot <output.vf2snap>] (requires --oracle)\n"
         "          [--audio-pre-event-pc <original-i960-pc>] (checkpoint only on PC match)\n"
         "          [--audio-pre-event-word <u32>] (checkpoint only on matching command)\n"
-        "          [--verified-audio-copy] (owner-ROM D92 upload opt-in)\n"
-        "          [--verified-audio-90] (owner-ROM frame342 9E KEYON opt-in)\n"
+        "          [--verified-audio-copy] [--verified-audio-90] (accepted, no effect)\n"
         "          [--input-cycle <mask,mask,...>] (repeat deterministic controller inputs)\n"
         "       %s --selftest [--frames <n>]\n"
         "Keys: arrows, Z/X/C, Enter, 5=coin, F1=test, F2=service, P2 on IJKL/ASD;\n"
@@ -670,33 +669,11 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    if (verified_audio_copy) {
-        vf2_status audio_optin =
-            vf2_session_set_verified_d92_copy(session, 1);
-        if (audio_optin != VF2_OK) {
-            fprintf(stderr,
-                    "verified-audio-copy unavailable (%s); keeping "
-                    "all unrecovered routes disabled\n",
-                    vf2_status_string(audio_optin));
-        } else {
-            fprintf(stderr,
-                    "verified-audio-copy enabled: guarded D92->ED6 "
-                    "only; no synthetic hit packets\n");
-        }
-    }
-    if (verified_audio_90) {
-        vf2_status audio_optin =
-            vf2_session_set_verified_90_allocator(session, 1);
-        if (audio_optin != VF2_OK) {
-            fprintf(stderr,
-                    "verified-audio-90 unavailable (%s); "
-                    "keeping unverified routes disabled\n",
-                    vf2_status_string(audio_optin));
-        } else {
-            fprintf(stderr,
-                    "verified-audio-90 enabled: original frame342 "
-                    "9E0A7F FAC->CB2->D90 only; no injected event\n");
-        }
+    if (verified_audio_copy || verified_audio_90) {
+        fprintf(stderr,
+                "--verified-audio-copy/--verified-audio-90 are no longer "
+                "needed: the 0xCB2/0xDF8 page copies and the 90 "
+                "allocator always run\n");
     }
     if (audio_evidence_path != NULL) {
         audio_evidence = fopen(audio_evidence_path, "w");

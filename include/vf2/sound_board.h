@@ -246,18 +246,6 @@ typedef struct vf2_sound_board {
     size_t sample_rom_size;
     uint16_t control;
     vf2_scsp scsp;
-    /* Opt-in only: complete the ROM-verified D92->DF8->ED6
-     * 512-byte upload and KEYON directly inside dispatch_next
-     * when the mapped source, destination and slot pass guards.
-     * Default zero keeps unsupported engine legs fail-closed.
-     * NOT a claim of naturally triggered i960 gameplay SFX. */
-    uint8_t allow_verified_d92_copy;
-    /* Explicit opt-in ONLY for the owner-ROM-differentiated, frame-342
-     * original 9E 0A 7F dispatch through allocator FAC -> A8C
-     * with an idle slot-0 voice and full owner audio/sample bank.
-     * Default OFF preserves historical FAC refusal, including
-     * allocator arrivals with unverified D4/SCSP addressing. */
-    uint8_t allow_verified_90_allocator;
     /* EXPERIMENTAL, default OFF. For B0 payload selector 0x10
      * only: execute original sound-ROM 0x181C through the
      * bounded 68000 interpreter in a disposable RAM/SCSP clone.

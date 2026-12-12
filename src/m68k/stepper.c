@@ -2137,9 +2137,11 @@ vf2_status vf2_m68k_run(
                    (opcode & UINT16_C(0xfff8)) == UINT16_C(0x48c0)) {
             unsigned dreg = (unsigned)(opcode & 7u);
             if ((opcode & UINT16_C(0xfff8)) == UINT16_C(0x4880)) {
+                /* EXT.W: bit 7 of the byte fills bits 8-15; the
+                 * upper word is untouched. */
                 regs->d[dreg] = (regs->d[dreg] & UINT32_C(0xffff0000)) |
-                                (uint32_t)(int32_t)(int16_t)
-                                    (regs->d[dreg] & 0xffu);
+                                (uint32_t)(uint16_t)(int16_t)(int8_t)
+                                    (uint8_t)(regs->d[dreg] & 0xffu);
                 flags_logic(regs, 1u, regs->d[dreg]);
             } else {
                 regs->d[dreg] =

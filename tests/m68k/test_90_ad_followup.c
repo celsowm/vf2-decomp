@@ -59,14 +59,19 @@ static void test_ad90(uint8_t cmd,uint8_t payload,uint8_t third,
     vf2_status status;
     setup(cmd,payload,third,dmode,mode,row,word,loopb);
     status=vf2_sound_board_dispatch_next(&board,&report);
-    CHECK(status==VF2_ERROR_UNSUPPORTED);
-    CHECK(report.handler_address==UINT32_C(0xfac));
+    /* The allocator hands voice 0x2800 to the 0xa8c author; this
+     * fixture's zero $5000 entry takes the 0xcb2 page copy and the
+     * 0xd72 KEYON, and the drain consumes the packet at 0xd90. */
+    CHECK(status==VF2_OK);
+    CHECK(report.handler_address==UINT32_C(0xd90));
+    CHECK(report.handled==1);
+    CHECK(report.cursor_before==0u && report.cursor_after==4u);
+    CHECK(board.sound_ram[VF2_SOUND_COMMAND_COUNT]==0u);
+    CHECK(board.sound_ram[0x2000u]==0x80u);
     CHECK(report.descriptors_matched==1u);
     CHECK(report.channel==(uint8_t)(cmd&0x0fu));
     CHECK(report.selected_value==mode);
-    CHECK(report.handled==0);
-    CHECK(report.cursor_before==0u && report.cursor_after==0u);
-    CHECK(board.sound_ram[VF2_SOUND_COMMAND_COUNT]==1u);
+    CHECK(board.sound_ram[VF2_SOUND_VOICE_TABLE_BASE+2u]!=0u);
     CHECK(board.sound_ram[VF2_SOUND_LOOKUP_CURRENT]==payload);
     CHECK(board.sound_ram[VF2_SOUND_LOOKUP_MODE]==mode);
     CHECK(board.sound_ram[VF2_SOUND_LOOKUP_CONTROL]==0u);

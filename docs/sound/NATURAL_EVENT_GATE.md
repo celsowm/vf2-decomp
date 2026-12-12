@@ -226,8 +226,10 @@ python tools/python/audio_frame_evidence_report.py \
   out/precontact-audio-frames.jsonl
 ```
 
-The optional `--verified-audio-copy` switch only enables the
-previously validated native C `D92->DF8->ED6` sound-engine branch.
+The `--verified-audio-copy` switch is still accepted but no longer
+does anything: the native C now always runs both sound-engine page
+copies (`0xCB2` and `0xD92->DF8->ED6`) and the whole 90 key-on chain,
+checked against the original 68000 for every 80/90/E0 command.
 The tool **never injects** a command, forces an IRQ, or edits a
 snapshot. If none is observed, a valid capture is simply silent.
 

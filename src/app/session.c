@@ -405,36 +405,6 @@ vf2_status vf2_session_audio_status(const vf2_session *s)
     return s != NULL ? s->audio_status : VF2_ERROR_INVALID_ARGUMENT;
 }
 
-vf2_status vf2_session_set_verified_d92_copy(
-    vf2_session *s,
-    int enabled
-)
-{
-    if (s == NULL) {
-        return VF2_ERROR_INVALID_ARGUMENT;
-    }
-    if (!s->audio_ready || s->game.sound == NULL) {
-        return VF2_ERROR_UNSUPPORTED;
-    }
-    s->game.sound->allow_verified_d92_copy = enabled != 0 ? 1u : 0u;
-    return VF2_OK;
-}
-
-vf2_status vf2_session_set_verified_90_allocator(
-    vf2_session *s,
-    int enabled
-)
-{
-    if (s == NULL) {
-        return VF2_ERROR_INVALID_ARGUMENT;
-    }
-    if (!s->audio_ready || s->game.sound == NULL) {
-        return VF2_ERROR_UNSUPPORTED;
-    }
-    s->game.sound->allow_verified_90_allocator = enabled != 0 ? 1u : 0u;
-    return VF2_OK;
-}
-
 /* i960 sound-queue cells (v0746/v0825-8f: 16-entry ring at
  * 0x504020 stride 4, count/rcur/wcur, staged word, byte index)
  * and the Model 2A UART slot the drainer sends through. */
@@ -532,25 +502,15 @@ vf2_status vf2_session_pump_audio(
     /* Dispatch each newly filed entry at the board's read cursor.
      * dispatch_next already models the drain epilogue for entries
      * it completes: an OK return has consumed inside itself
-     * (count--, cursor += 4, handled = 1) -- the E1c key-on arm,
-     * gate-hits, unlisted classes and (E1r) the 0xf50 reaper-exhaust
-     * completion. Refused entries stop at their door, so the pump
-     * advances past those (the T3 consume-even-refused rule) --
-     * EXACTLY one cursor step per entry either way. The 0xcb2
-     * copy-loop door applies the full slot program before refusing
-     * (E1b fall-through shape, T2 round-1: handler + effects proven
-     * C==S) and counts as dispatched, as does an unsupported 0xdf8
-     * door with the opt-in disabled or invalid source/destination.
-     * With allow_verified_d92_copy explicitly enabled and mapped,
-     * the now-recovered DF8->ED6 copy+KEYON returns OK and the native
-     * drain epilogue retires the packet exactly once. The v0892
-     * owner-ROM differential pins count/cursor after the original
-     * 68000 RTS at ED6 and final drain exit 265C. Earlier doors
-     * count as refused. The pre-E1b 0xc68 pin is retired -- no
-     * path refuses there
-     * anymore. An unconditional advance here would double-advance
-     * on OK and silently skip the next filed entry (latent since
-     * T3; pinned by the E1r staged pump leg). */
+     * (count--, cursor += 4, handled = 1) -- every 90-class key-on
+     * (the 0xed8 arm and both 512-byte page copies, which end at
+     * 0xd90 and 0xed6), gate-hits, unlisted classes and the 0xf50
+     * reaper-exhaust completion. Refused entries stop at their door,
+     * so the pump advances past those (the T3 consume-even-refused
+     * rule) -- EXACTLY one cursor step per entry either way. An
+     * unconditional advance here would double-advance on OK and
+     * silently skip the next filed entry (pinned by the E1r staged
+     * pump leg through keyon_90_retired). */
     pending = report->entries_filed;
     while (pending > 0u) {
         vf2_sound_dispatch_report dispatch;
@@ -573,8 +533,7 @@ vf2_status vf2_session_pump_audio(
         }
         if (st == VF2_OK &&
             dispatch.handler_address == UINT32_C(0x0d90) &&
-            dispatch.handled && dispatch.command == UINT8_C(0x9e) &&
-            dispatch.payload == UINT8_C(0x0a)) {
+            dispatch.handled) {
             ++report->keyon_90_retired;
         }
         if (!dispatch.handled) {

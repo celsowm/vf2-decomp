@@ -237,10 +237,11 @@ static void leg_pump_equivalence(const char *rom, const char *snap)
 
     CHECK(pump.bytes_moved == 9u);
     CHECK(pump.entries_filed == 3u);
-    /* v0884: both AE 10 1F entries run the general A0 body; the
-     * 9E 0A 7F entry still refuses on the init-state board. */
-    CHECK(pump.entries_dispatched == 2u);
-    CHECK(pump.entries_refused == 1u);
+    /* Both AE 10 1F entries run the general A0 body and the
+     * 9E 0A 7F entry runs the whole 90 key-on chain. */
+    CHECK(pump.entries_dispatched == 3u);
+    CHECK(pump.entries_refused == 0u);
+    CHECK(pump.keyon_90_retired == 1u);
     CHECK(pump.drain_status == VF2_OK);
 
     CHECK(capture.uart_count == 9u);

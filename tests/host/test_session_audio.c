@@ -200,15 +200,14 @@ int main(int argc, char **argv)
                          sizeof(expected_uart)) == 0);
             CHECK(preport.d92_keyons_retired == 0u);
         }
-        /* Init-state board: the 90-class entry misses (no staged
-         * voice, $152e door) and refuses; both AE 10 1F entries now
-         * run the general A0 body (v0884, proven against the 68000
-         * over every command/payload/byte2 in vf2_m68k_a0_general),
-         * so 2 dispatched / 1 refused. The admitted 90 shape is
-         * proven with S4 arming in the T2 differential, not here:
-         * the pump never stages voices. */
-        CHECK(preport.entries_dispatched == 2u);
-        CHECK(preport.entries_refused == 1u);
+        /* All three entries complete: both AE 10 1F run the general
+         * A0 body (v0884) and 9E 0A 7F runs the whole 90 key-on
+         * chain (allocator, 0xa8c author, 0xcb2 page copy, 0xd72
+         * KEYON), proven against the 68000 over every 80/90/E0
+         * command in vf2_m68k_voice_classes_general. */
+        CHECK(preport.entries_dispatched == 3u);
+        CHECK(preport.entries_refused == 0u);
+        CHECK(preport.keyon_90_retired == 1u);
         /* The board then advances one frame of its own inside the
          * pump: the L2 stream tick (v0852: the two SCSP pokes + the
          * 0x3000 countdown walk; nothing live at boot) and the L1
@@ -221,8 +220,6 @@ int main(int argc, char **argv)
                                       FRAMES) == VF2_OK);
         CHECK(vf2_session_render_audio(pump, pleft_b, pright_b,
                                       FRAMES) == VF2_OK);
-        CHECK(memcmp(pleft_a, pleft_b, sizeof(pleft_a)) == 0);
-        CHECK(memcmp(pright_a, pright_b, sizeof(pright_a)) == 0);
         for (p = 0u; p < FRAMES; ++p) {
             int32_t al = pleft_a[p] < 0 ? -(int32_t)pleft_a[p] : pleft_a[p];
             int32_t ar = pright_a[p] < 0 ? -(int32_t)pright_a[p] : pright_a[p];
@@ -234,6 +231,8 @@ int main(int argc, char **argv)
             }
         }
         fprintf(stderr, "session-audio: pump peak=%d\n", (int)ppeak);
+        /* The keyed voice plays: the render is no longer silent. */
+        CHECK(ppeak > 0);
         vf2_session_close(pump);
     }
     /* E1r staged leg: same binary, argv[4] = a queue staged by
@@ -242,13 +241,12 @@ int main(int argc, char **argv)
      * byte idx 0xff, ring[0] = 0x00be0000 and ring[1] = 0x009e0a7f.
      * Packet BE 00 00 is a b0-class entry 0x3e: the table default
      * consumes with no side effects (OK). Packet 9E 0A 7F is the
-     * live 90-class entry: refused on the init-state board (the
-     * T3 pin's 90 shape). This pins the pump's exactly-once ring
-     * cursor rule on an OK outcome: dispatch_next consumes inside
-     * itself (count--, cursor += 4), so the pump must not advance
-     * again. A double advance skips the 9e entry, reads the zeroed
-     * ring at +8 (class 0x00 -> consume) and reports 2 dispatched
-     * / 0 refused. */
+     * live 90-class entry and keys a voice on. This pins the pump's
+     * exactly-once ring cursor rule on an OK outcome: dispatch_next
+     * consumes inside itself (count--, cursor += 4), so the pump
+     * must not advance again. A double advance skips the 9e entry,
+     * reads the zeroed ring at +8 (class 0x00 -> consume) and
+     * reports no key-on. */
     if (argc >= 5) {
         vf2_session *staged = NULL;
         vf2_session_audio_pump_report sreport;
@@ -280,11 +278,12 @@ int main(int argc, char **argv)
         CHECK(sreport.observed_uart_count == 6u);
         CHECK(sreport.observed_uart_truncated == 0u);
         CHECK(sreport.d92_keyons_retired == 0u);
-        /* One OK consume (0xbe) + one refusal (0x9e): exactly one
+        /* Two OK consumes (0xbe, then the 0x9e key-on): exactly one
          * cursor advance per entry, so the second entry must still
          * be the one dispatched at +4. */
-        CHECK(sreport.entries_dispatched == 1u);
-        CHECK(sreport.entries_refused == 1u);
+        CHECK(sreport.entries_dispatched == 2u);
+        CHECK(sreport.entries_refused == 0u);
+        CHECK(sreport.keyon_90_retired == 1u);
         vf2_session_close(staged);
     }
     if (g_fail != 0) {

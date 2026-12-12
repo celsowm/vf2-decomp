@@ -11,11 +11,16 @@
 /* Requires owner-local VF2 ROMs; original 68000 from 0x7a6
  * to 0xfac, then direct BRA to recovered voice author at
  * 0xa8c. No model writes are injected into the reference.
- * Does NOT claim gameplay reachability or audible SCSP key-on.
+ * The C dispatch runs the whole packet (allocator, 0xa8c author,
+ * sample tail and engine) and must leave RAM and SCSP exactly as a
+ * second, untouched 68000 run from 0x7a6 to the drain's 0x265c.
+ * Does NOT claim gameplay reachability.
  */
 static vf2_sound_board board;
 static uint8_t step_ram[VF2_SOUND_RAM_BYTES];
 static vf2_scsp step_scsp;
+static uint8_t full_ram[VF2_SOUND_RAM_BYTES];
+static vf2_scsp full_scsp;
 static const uint8_t *sample_bank;
 static size_t sample_bank_size;
 
@@ -140,21 +145,23 @@ static int run_case(const uint8_t *rom, size_t rom_size,
     }
     memcpy(step_ram, board.sound_ram, sizeof(step_ram));
     memcpy(&step_scsp, &board.scsp, sizeof(step_scsp));
+    memcpy(full_ram, board.sound_ram, sizeof(full_ram));
+    memcpy(&full_scsp, &board.scsp, sizeof(full_scsp));
     memset(&report, 0, sizeof(report));
     c = vf2_sound_board_dispatch_next(&board, &report);
-    if (c != VF2_ERROR_UNSUPPORTED ||
-        report.handler_address != UINT32_C(0xfac) ||
+    if (c != VF2_OK || report.handled != 1 ||
         report.selected_value != mode ||
         report.descriptors_matched != 1u ||
-        report.cursor_before != 0u || report.cursor_after != 0u ||
+        report.cursor_before != 0u || report.cursor_after != 4u ||
         board.sound_ram[VF2_SOUND_LOOKUP_CURRENT] != payload ||
         board.sound_ram[VF2_SOUND_LOOKUP_MODE] != mode ||
         board.sound_ram[VF2_SOUND_LOOKUP_WORD] != (uint8_t)(word >> 8u) ||
         board.sound_ram[VF2_SOUND_LOOKUP_WORD + 1u] != (uint8_t)word ||
         board.sound_ram[VF2_SOUND_LOOKUP_BYTE] != loopb ||
         be32(board.sound_ram + UINT32_C(0x251a)) != UINT32_C(0x2810)) {
-        fprintf(stderr, "A0 90 %02x: C did not reach known 0xfac boundary\n",
-                (unsigned)cmd);
+        fprintf(stderr, "A0 90 %02x: C did not complete the packet "
+                "(status=%d handler=%x)\n", (unsigned)cmd, (int)c,
+                (unsigned)report.handler_address);
         return 0;
     }
     memset(&bus, 0, sizeof(bus));
@@ -181,6 +188,58 @@ static int run_case(const uint8_t *rom, size_t rom_size,
                 (unsigned)regs.a[1], (unsigned)steps);
         return 0;
     }
+    {
+        /* Whole-packet reference: a fresh 68000 to the drain jump. */
+        vf2_m68k_bus full;
+        vf2_m68k_regs fregs;
+        uint32_t fsteps = 0u;
+        vf2_scsp cs = board.scsp;
+        vf2_scsp ss;
+        memset(&full, 0, sizeof(full));
+        full.ram = full_ram;
+        full.ram_size = sizeof(full_ram);
+        full.rom = rom;
+        full.rom_size = rom_size;
+        full.sample_rom = sample_bank;
+        full.sample_rom_size = sample_bank_size;
+        full.scsp = &full_scsp;
+        (void)vf2_scsp_attach_sample_ram(&full_scsp, full_ram,
+                                         sizeof(full_ram));
+        vf2_m68k_regs_reset(&fregs);
+        fregs.a[4] = UINT32_C(0x2506);
+        fregs.a[5] = UINT32_C(0x100000);
+        fregs.a[6] = UINT32_C(0x1000);
+        fregs.a[7] = UINT32_C(0x5000);
+        fregs.pc = UINT32_C(0x7a6);
+        s = vf2_m68k_run(&full, &fregs, UINT32_C(0x265c),
+                         0, 200000u, &fsteps);
+        if (s != VF2_OK || fregs.pc != UINT32_C(0x265c)) {
+            fprintf(stderr, "A0 90 %02x: original drain did not finish "
+                    "(status=%d pc=%x)\n", (unsigned)cmd, (int)s,
+                    (unsigned)fregs.pc);
+            return 0;
+        }
+        for (i = 0u; i < VF2_SOUND_RAM_BYTES; ++i) {
+            if ((i >= 0x4e00u && i < 0x5000u)) {
+                continue;
+            }
+            if (board.sound_ram[i] != full_ram[i]) {
+                fprintf(stderr, "A0 90 %02x: whole-packet RAM mismatch "
+                        "@%x C=%02x S=%02x\n", (unsigned)cmd,
+                        (unsigned)i, (unsigned)board.sound_ram[i],
+                        (unsigned)full_ram[i]);
+                return 0;
+            }
+        }
+        ss = full_scsp;
+        cs.sample_ram = NULL;
+        ss.sample_ram = NULL;
+        if (memcmp(&cs, &ss, sizeof(cs)) != 0) {
+            fprintf(stderr, "A0 90 %02x: whole-packet SCSP mismatch\n",
+                    (unsigned)cmd);
+            return 0;
+        }
+    }
     for (i = 0u; i < sizeof(filed)/sizeof(filed[0]); ++i) {
         if (board.sound_ram[filed[i]] != step_ram[filed[i]]) {
             fprintf(stderr, "A0 90 %02x: first C/68000 RAM mismatch @%x C=%02x S=%02x\n",
@@ -205,8 +264,9 @@ static int run_case(const uint8_t *rom, size_t rom_size,
                 (unsigned)cmd);
         return 0;
     }
-    printf("A0 90 %02x: original 0xfac->0xa8c, first voice +2=0x40; C held at 0xfac\n",
-           (unsigned)cmd);
+    printf("A0 90 %02x: original 0xfac->0xa8c, first voice +2=0x40; "
+           "C whole packet == 68000 to 0x265c (handler %x)\n",
+           (unsigned)cmd, (unsigned)report.handler_address);
     if (probe_engine) {
         /* Optional RESEARCH PROBE: original CPU only. Report its
          * next reached frontier, without promoting unobserved
