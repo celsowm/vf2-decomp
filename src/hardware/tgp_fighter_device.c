@@ -1,5 +1,6 @@
 #include "vf2/tgp_fighter_device.h"
 #include "vf2/tgp_scalar.h"
+#include "tgp_osage.h"
 
 #include <string.h>
 
@@ -35,6 +36,15 @@ static vf2_status run_command(vf2_tgp_fighter_device *device)
     const int words = reply_words(op);
     vf2_status status;
 
+    /* The osage packet reads an independent record stream and produces
+     * a variable-size queue, not a fixed scalar reply. */
+    if (op == 0x4au) {
+        status = vf2_tgp_osage_run(device, args[0]);
+        if (status != VF2_OK) return status;
+        device->pending = 0;
+        ++device->commands;
+        return VF2_OK;
+    }
     if (words < 0 || words > 12 ||
         (unsigned)words + device->reply_count > VF2_TGP_FIGHTER_MAX_REPLY)
         return VF2_ERROR_UNSUPPORTED;

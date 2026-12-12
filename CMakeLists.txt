@@ -74,6 +74,7 @@ add_library(vf2_core STATIC
     src/hardware/sound_board.c
     src/hardware/tgp.c
     src/hardware/tgp_affine.c
+    src/hardware/tgp_osage.c
     src/hardware/tgp_fighter_device.c
     src/hardware/tgp_scalar.c
     src/hardware/tgp_collision_pose.c
@@ -445,6 +446,10 @@ if(VF2_BUILD_TESTS)
     target_link_libraries(vf2_tgp_tests PRIVATE vf2_core)
     vf2_set_project_warnings(vf2_tgp_tests)
     add_test(NAME vf2_tgp COMMAND vf2_tgp_tests)
+    add_executable(vf2_tgp_osage_tests tests/hardware/test_tgp_osage.c tools/vf2i960/tgp_lle.c)
+    target_include_directories(vf2_tgp_osage_tests PRIVATE tools/vf2i960)
+    target_link_libraries(vf2_tgp_osage_tests PRIVATE vf2_core)
+    vf2_set_project_warnings(vf2_tgp_osage_tests)
 
     add_executable(vf2_scsp_tests tests/hardware/test_scsp.c)
     target_link_libraries(vf2_scsp_tests PRIVATE vf2_core)
@@ -1479,6 +1484,8 @@ if(VF2_BUILD_TESTS)
         add_test(NAME vf2_player_4505_live_differential COMMAND vf2_player_4505_live_tests "${VF2_ROM_DIR}")
         add_test(NAME vf2_player_4505_mask_family_differential COMMAND vf2_player_4505_live_tests "${VF2_ROM_DIR}" "--mask-family")
         add_test(NAME vf2_player_142c0_live_differential COMMAND vf2_player_142c0_live_tests "${VF2_ROM_DIR}")
+        add_test(NAME vf2_tgp_osage_differential COMMAND vf2_tgp_osage_tests "${VF2_ROM_DIR}")
+        set_tests_properties(vf2_tgp_osage_differential PROPERTIES SKIP_RETURN_CODE 77)
         add_test(NAME vf2_stage_two_result_pose_differential COMMAND vf2_stage_two_result_pose_tests "${VF2_ROM_DIR}")
         set_tests_properties(vf2_stage_two_result_pose_differential PROPERTIES SKIP_RETURN_CODE 77)
         add_test(NAME vf2_native_select_lockstep_differential COMMAND vf2_native_select_lockstep_tests "${VF2_ROM_DIR}")

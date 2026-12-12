@@ -6,7 +6,7 @@
 
 enum {
     VF2_TGP_FIGHTER_MAX_ARGS = 17,
-    VF2_TGP_FIGHTER_MAX_REPLY = 32
+    VF2_TGP_FIGHTER_MAX_REPLY = 4096
 };
 
 /* Native function-port and FIFO endpoint. This owns no ROM or machine;
