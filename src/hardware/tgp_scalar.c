@@ -79,7 +79,7 @@ vf2_status vf2_tgp_scalar_command(vf2_tgp *tgp, uint32_t opcode,
     float result;
 
     switch (opcode) {
-    case 0x17u: case 0x18u: case 0x1au: case 0x21u: case 0x22u: expected = 1u; break;
+    case 0x17u: case 0x18u: case 0x1au: case 0x21u: case 0x22u: case 0x26u: expected = 1u; break;
     case 0x13u: case 0x14u: case 0x15u: case 0x16u:
     case 0x24u: case 0x25u: case 0x27u: case 0x2du: expected = 2u; break;
     case 0x2eu: expected = 3u; break;
@@ -88,7 +88,7 @@ vf2_status vf2_tgp_scalar_command(vf2_tgp *tgp, uint32_t opcode,
     case 0x2bu: case 0x2fu: case 0x31u: expected = 4u; break;
     case 0x5eu: expected = 4u; out = 3u; break;
     case 0x63u: expected = 7u; out = 3u; break;
-    case 0x32u: expected = 6u; break;
+    case 0x2cu: case 0x32u: expected = 6u; break;
     default: return VF2_ERROR_UNSUPPORTED;
     }
     if (tgp == NULL || args == NULL || count != expected)
@@ -125,20 +125,22 @@ vf2_status vf2_tgp_scalar_command(vf2_tgp *tgp, uint32_t opcode,
         return table_angle(tgp, delta, reply);
     }
     case 0x1au:
-    case 0x2bu: case 0x2du: case 0x2eu: case 0x30u: {
+    case 0x2bu: case 0x2cu: case 0x2du: case 0x2eu: case 0x30u: {
         float squared = binary32(args[0]);
 
         if (opcode != 0x1au) {
-            const float x = opcode == 0x2bu
+            const int paired = opcode == 0x2bu || opcode == 0x2cu;
+            const float x = paired
                 ? binary32(args[1]) - binary32(args[0]) : squared;
-            const float y = opcode == 0x2bu
+            const float y = paired
                 ? binary32(args[3]) - binary32(args[2]) : binary32(args[1]);
             const volatile float xx = x * x, yy = y * y;
             const volatile float xy = xx + yy;
 
             squared = xy;
-            if (opcode == 0x2eu || opcode == 0x30u) {
-                const float z = binary32(args[2]);
+            if (opcode == 0x2cu || opcode == 0x2eu || opcode == 0x30u) {
+                const float z = opcode == 0x2cu
+                    ? binary32(args[5]) - binary32(args[4]) : binary32(args[2]);
                 const volatile float zz = z * z;
 
                 squared = xy + zz;
@@ -224,6 +226,17 @@ vf2_status vf2_tgp_scalar_command(vf2_tgp *tgp, uint32_t opcode,
             reply[2] = as_word(z0 - oz_c);
         }
         return VF2_OK;
+    }
+    case 0x26u: {
+        const float sine = binary32(args[0]);
+        const volatile float squared = sine * sine;
+        uint32_t vector[2] = {UINT32_C(0x3f800000), 0u};
+        float inverse;
+
+        status = vf2_tgp_table_sqrt(tgp, 1.0f - squared, &inverse, NULL);
+        if (status != VF2_OK) return status;
+        vector[1] = as_word(sine * inverse);
+        return table_angle(tgp, vector, reply);
     }
     case 0x27u: return table_angle(tgp, args, reply);
     case 0x32u: return evaluate_spline(args, reply);

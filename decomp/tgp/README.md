@@ -83,3 +83,10 @@ standalone playable mode yet: the frame test drives the diagnostic i960
 executors, not the normal portable game loop, and the command coverage is
 bounded by the measured fight paths. The native FIFO fails closed on an
 unsupported command.
+
+Set `VF2_STAGE_TWO_FULL_ROUND=1` when running
+`vf2_native_select_lockstep_differential` to include the longer fixture.
+It starts from the original active-round positions, keeps the CPU
+opponent enabled, and compares the hardware lanes through the round
+result (1,152 frames in the measured run). Both lanes still use the
+diagnostic i960 interpreter for their main-CPU side.

@@ -286,7 +286,8 @@ static void check_stage_two_active_opponent(vf2_i960_cpu *reference_cpu,
     vf2_i960_snapshot checkpoint;
     const vf2_native_runtime_state initial = *state;
     const unsigned frames = button == VF2_PLATFORM_BUTTON_PUNCH ? 12u :
-                            button == VF2_PLATFORM_BUTTON_UP ? 6u : 7u;
+                            button == VF2_PLATFORM_BUTTON_UP ? 6u :
+                            button == VF2_PLATFORM_BUTTON_KICK ? 3u : 7u;
     uint32_t fighter = 0u, opponent = 0u, opponent_task = 0u;
     uint32_t action = 0u;
     uint8_t phase = 0u;
@@ -346,6 +347,7 @@ static void check_stage_two_active_opponent(vf2_i960_cpu *reference_cpu,
                "enabled; %s matches the ROM\n", frames,
                button == VF2_PLATFORM_BUTTON_PUNCH ? "punch and CPU defense" :
                button == VF2_PLATFORM_BUTTON_UP ? "UP press and release" :
+               button == VF2_PLATFORM_BUTTON_KICK ? "KICK input matching" :
                button == VF2_PLATFORM_BUTTON_LEFT ? "LEFT movement and stop" :
                "RIGHT movement and stop");
     }
@@ -367,7 +369,7 @@ done:
  * interpreter. Thereafter the two machines execute independent device
  * calls: only the comparison lane uses the dumped TGP program. */
 static void check_stage_two_native_device(vf2_i960_cpu *reference_cpu, vf2_i960_cpu *native_cpu,
-                                           vf2_tgp_lle device[2])
+                                           vf2_tgp_lle device[2], int natural_round)
 {
     static vf2_tgp_fighter_device native;
     static vf2_tgp tables;
@@ -376,7 +378,8 @@ static void check_stage_two_native_device(vf2_i960_cpu *reference_cpu, vf2_i960_
     vf2_hybrid_frame_wait_state wait[2];
     uint32_t opponents[2] = {0u, 0u}, health[2] = {0u, 0u};
     unsigned frame = 0u;
-    int reached_contact = 0;
+    int reached_contact = 0, reached_result = 0;
+    const unsigned budget = natural_round ? 52000000u : 4000000u;
 
     vf2_tgp_lle_detach(&native_machine);
     CHECK(vf2_tgp_initialize(&tables, device[0].tables, device[0].tables_size,
@@ -394,11 +397,13 @@ static void check_stage_two_native_device(vf2_i960_cpu *reference_cpu, vf2_i960_
 
         CHECK(vf2_model2a_read_u32(machines[side], 0x00500804u, &player) == VF2_OK);
         CHECK(vf2_model2a_read_u32(machines[side], 0x00500808u, &opponents[side]) == VF2_OK);
-        CHECK(vf2_model2a_write_u32(machines[side], player + 0x18u, 0xbe4ccccdu) == VF2_OK);
-        CHECK(vf2_model2a_write_u32(machines[side], opponents[side] + 0x18u, 0x3e4ccccdu) == VF2_OK);
+        if (!natural_round) {
+            CHECK(vf2_model2a_write_u32(machines[side], player + 0x18u, 0xbe4ccccdu) == VF2_OK);
+            CHECK(vf2_model2a_write_u32(machines[side], opponents[side] + 0x18u, 0x3e4ccccdu) == VF2_OK);
+        }
         CHECK(vf2_hybrid_frame_wait_initialize(&wait[side], 4u) == VF2_OK);
     }
-    for (unsigned n = 0u; failures == 0 && n < 4000000u; ++n) {
+    for (unsigned n = 0u; failures == 0 && n < budget; ++n) {
         vf2_hybrid_frame_wait_report events[2];
 
         for (unsigned side = 0u; side < 2u; ++side)
@@ -407,14 +412,28 @@ static void check_stage_two_native_device(vf2_i960_cpu *reference_cpu, vf2_i960_
         CHECK(events[0].interrupt_injected == events[1].interrupt_injected);
         if (events[0].interrupt_injected) continue;
         if (reference_cpu->ip == PHASE16_RETURN) {
-            const uint32_t input = (frame >= 12u && (frame - 12u) % 20u < 5u)
-                ? VF2_PLATFORM_BUTTON_KICK : 0u;
+            uint32_t input;
 
+            if (natural_round) {
+                uint8_t phases[2] = {0u, 0u};
+
+                for (unsigned side = 0u; side < 2u; ++side)
+                    CHECK(vf2_model2a_read(machines[side], 0x00500030u, &phases[side], 1u) == VF2_OK);
+                CHECK(phases[0] == phases[1]);
+                if (phases[0] == 17u) {
+                    reached_result = 1;
+                    break;
+                }
+                input = frame % 20u < 6u ? VF2_PLATFORM_BUTTON_KICK :
+                    ((frame / 45u) % 2u ? VF2_PLATFORM_BUTTON_LEFT : VF2_PLATFORM_BUTTON_RIGHT);
+            } else {
+                input = (frame >= 12u && (frame - 12u) % 20u < 5u) ? VF2_PLATFORM_BUTTON_KICK : 0u;
+            }
             for (unsigned side = 0u; side < 2u; ++side)
                 CHECK(vf2_model2a_set_input(machines[side], input) == VF2_OK);
             ++frame;
         }
-        if (frame == 28u && reference_cpu->ip == 0x221e8u) reached_contact = 1;
+        if (!natural_round && frame == 28u && reference_cpu->ip == 0x221e8u) reached_contact = 1;
         if (reached_contact && reference_cpu->ip == 0x10dccu) break;
         for (unsigned side = 0u; side < 2u; ++side)
             CHECK(vf2_i960_step(cores[side], machines[side], NULL) == VF2_OK);
@@ -428,16 +447,24 @@ static void check_stage_two_native_device(vf2_i960_cpu *reference_cpu, vf2_i960_
                     frame, n, native.opcode, native.commands, reference_cpu->ip, native_cpu->ip,
                     vf2_status_string(native.error));
     }
-    CHECK(frame == 28u && reached_contact && native_cpu->ip == 0x10dccu);
+    CHECK(natural_round ? reached_result && frame >= 900u
+                        : frame == 28u && reached_contact && native_cpu->ip == 0x10dccu);
     CHECK(native.commands >= 24000u && native.pending == 0 && native.error == VF2_OK);
     for (unsigned side = 0u; side < 2u; ++side) {
-        CHECK(vf2_model2a_read_u32(machines[side], opponents[side] + 0x1acu,
-                                   &health[side]) == VF2_OK);
-        CHECK((health[side] & 0xffffu) == 131u);
+        uint32_t target = opponents[side];
+
+        if (natural_round) {
+            CHECK(vf2_model2a_read_u32(machines[side], 0x00500804u, &target) == VF2_OK);
+            CHECK(vf2_model2a_read_u32(machines[side], opponents[side] + 0x1acu, &health[side]) == VF2_OK);
+            CHECK((health[side] & 0xffffu) == 176u);
+        }
+        CHECK(vf2_model2a_read_u32(machines[side], target + 0x1acu, &health[side]) == VF2_OK);
+        CHECK((health[side] & 0xffffu) == (natural_round ? 142u : 131u));
     }
     if (failures == 0)
-        printf("stage-two native TGP: %zu C commands across %u frames, opponent health %u/%u\n",
-               native.commands, frame, health[0] & 0xffffu, health[1] & 0xffffu);
+        printf("stage-two native TGP: %zu C commands across %u frames, %s health %u/%u\n",
+               native.commands, frame, natural_round ? "round result, player" : "opponent",
+               health[0] & 0xffffu, health[1] & 0xffffu);
 
 cleanup:
     vf2_tgp_fighter_detach(&native);
@@ -553,7 +580,15 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
     device[0] = initial_devices[0];
     device[1] = initial_devices[1];
     if (failures == 0) {
-        check_stage_two_native_device(reference_cpu, native_cpu, device);
+        const int natural_round = getenv("VF2_STAGE_TWO_FULL_ROUND") != NULL;
+
+        check_stage_two_native_device(reference_cpu, native_cpu, device, 0);
+        CHECK(vf2_i960_snapshot_restore(&initial, reference_cpu, &reference_machine) == VF2_OK);
+        CHECK(vf2_i960_snapshot_restore(&initial, native_cpu, &native_machine) == VF2_OK);
+        device[0] = initial_devices[0];
+        device[1] = initial_devices[1];
+        if (natural_round && failures == 0)
+            check_stage_two_native_device(reference_cpu, native_cpu, device, 1);
         CHECK(vf2_i960_snapshot_restore(&initial, reference_cpu, &reference_machine) == VF2_OK);
         CHECK(vf2_i960_snapshot_restore(&initial, native_cpu, &native_machine) == VF2_OK);
         device[0] = initial_devices[0];
@@ -626,6 +661,9 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
     if (failures != 0) goto cleanup_tgp;
     check_stage_two_active_opponent(reference_cpu, native_cpu, state, device,
                                     VF2_PLATFORM_BUTTON_PUNCH);
+    if (failures != 0) goto cleanup_tgp;
+    check_stage_two_active_opponent(reference_cpu, native_cpu, state, device,
+                                    VF2_PLATFORM_BUTTON_KICK);
     if (failures != 0) goto cleanup_tgp;
     check_stage_two_active_opponent(reference_cpu, native_cpu, state, device,
                                     VF2_PLATFORM_BUTTON_UP);

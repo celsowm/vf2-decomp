@@ -227,7 +227,7 @@ static int cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
             !((FR_G(x, 7) == 0x00512980u && FR_G(x, 4) == 0x36004u) ||
               (FR_G(x, 7) == 0x00510980u && FR_G(x, 4) == 0x346b8u)))) ||
         (!release && !((FR_G(x, 7) == 0x00510980u &&
-                        FR_G(x, 0) == 1u && FR_G(x, 4) == 0x346b8u) ||
+                        (FR_G(x, 0) == 1u || FR_G(x, 0) == 2u) && FR_G(x, 4) == 0x346b8u) ||
                        (FR_G(x, 7) == 0x00512980u &&
                         FR_G(x, 0) == 4u && FR_G(x, 4) == 0x36004u))) ||
         fr_ldob(x, 0x00500054u) != 2u || fr_ldob(x, 0x00500030u) != 9u ||
