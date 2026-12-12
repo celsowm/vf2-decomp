@@ -2048,6 +2048,8 @@ static vf2_status player_execute_270d4_general(
     return status;
 }
 
+static vf2_status hybrid_mirror_player_curve(vf2_model2a *machine, uint32_t base);
+
 /* General translation of the 0x19ef8 corridor tail that runs from the
  * return of the 0x1a1e4 selector setup (0x1a048) to the routine's `ret`
  * at 0x1a134, together with its callees 0x26ef0 (general translation
@@ -2055,10 +2057,8 @@ static vf2_status player_execute_270d4_general(
  * Model 2A bus with the ROM's own access sizes, so the coprocessor FIFO
  * at (g11)[g12] sees the same command and data words as the reference
  * interpreter, whatever TGP model is attached.  Step counts follow the
- * executed ROM instructions block by block.  Two branches stay fail
- * closed because their targets are not translated: the 0x1a138 helper
- * (runtime flag bit 20 at 0x500068) and the 0x28af8 tail of 0x28780
- * (bit 6 of the fighter's first word). */
+ * executed ROM instructions block by block. The untranslated 0x1a138
+ * helper (runtime flag bit 20 at 0x500068) stays fail-closed. */
 typedef struct player_tail_context {
     vf2_model2a *machine;
     const vf2_i960_cpu *cpu;
@@ -2248,10 +2248,11 @@ static void player_tail_28780(
     g5 -= UINT32_C(144);
     flags = player_tail_ld(context, player);
     context->steps += 4u; /* shlo, subo, ld, bbs */
-    if (context->status == VF2_OK &&
-        (flags & (UINT32_C(1) << 6u)) != 0u) {
-        /* 0x28af8 tail is not translated. */
-        context->status = VF2_ERROR_UNSUPPORTED;
+    const int mirror = (flags & (UINT32_C(1) << 6u)) != 0u;
+    context->compare = mirror ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE;
+    if (context->status == VF2_OK && mirror) {
+        context->status = hybrid_mirror_player_curve(context->machine, g5);
+        context->steps += (0x28cd8u - 0x28af8u) / 4u;
     }
     context->steps += 1u; /* ret */
     globals[1] = g1;
@@ -2748,6 +2749,34 @@ early:
     player_tail_stob(context, player + UINT32_C(0xbdd), 0u);
     player_tail_stob(context, player + UINT32_C(0xbe4), 0u);
     context->steps += 5u;
+}
+
+/* Run the entered blend routine, preserving the real FIFO traffic and
+ * nesting of its pose unpacker. The inexpensive reset variants are
+ * admitted separately before taking this branch. */
+vf2_status fr_replay_slow_blend(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    const uint32_t player = FR_G(&x, 7);
+    player_tail_context context = {machine, cpu, VF2_OK, 0u, 0u, cpu->compare_result};
+    uint32_t globals[16];
+
+    if (!player || !fr_ld(&x, player + 0xbd8u) || x.status != VF2_OK)
+        return VF2_ERROR_UNSUPPORTED;
+    memcpy(globals, cpu->registers + VF2_I960_G0_REGISTER, sizeof(globals));
+    /* The routine writes before it decodes the pose. Never fall back to
+     * restarting the callee after those writes or FIFO commands. */
+    ++cpu->executed_instructions;
+    player_tail_27130(&context, player, globals);
+    if (context.status != VF2_OK) return context.status;
+    memcpy(cpu->registers + VF2_I960_G0_REGISTER, globals, sizeof(globals));
+    fr_cc(&x, context.compare);
+    cpu->executed_instructions += context.steps - 1u;
+    cpu->procedure_calls += context.calls;
+    cpu->procedure_returns += context.calls;
+    if (context.calls && cpu->local_frame_depth + 1u > cpu->maximum_local_frame_depth)
+        cpu->maximum_local_frame_depth = cpu->local_frame_depth + 1u;
+    return vf2_i960_cpu_return_procedure(cpu, machine);
 }
 
 static vf2_status hybrid_execute_player_1a048_tail(
