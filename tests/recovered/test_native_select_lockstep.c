@@ -14,7 +14,8 @@
  * 0x9ff8 final cluster with full state equality after every block.
  * It then follows the select screen for about 64 more frames (7667
  * blocks / 3.34M instructions) until the select timer reaches zero and
- * the handler forces a pick, which is not translated yet and refuses.
+ * the handler forces a pick and the fight starts; the run then follows
+ * the first two fight frames up to the hair setup task.
  */
 
 #include <stdio.h>
@@ -30,9 +31,9 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)7719u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3454498)
-#define FIGHT_CAMERA_TASK UINT32_C(0x0001d458)
+#define EXPECTED_TIMER_BLOCKS ((size_t)7729u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3463710)
+#define OSAGE_TASK UINT32_C(0x000640f4)
 
 static int failures = 0;
 
@@ -127,9 +128,11 @@ int main(int argc, char **argv)
      * and so does its camera task (0x1d458), which starts the scripted
      * intro move, and its display task (0x2b1f8). The next frame hands
      * the select screen over to the fight (selector 8 -> 9, handler
-     * 0xd014) and runs both fighter tasks again. The run ends at that
-     * frame's camera task, whose follow-up script step is not translated
-     * yet and must refuse. */
+     * 0xd014) and runs both fighter tasks again, then that frame's camera
+     * task: the next script step and the whole in-fight draw (stage,
+     * fighters, shadows, extras), translated in fight_frame_*.c. The run
+     * ends at the next task, the hair setup (osage_init, 0x640f4), which
+     * is not translated yet and must refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
@@ -145,7 +148,7 @@ int main(int argc, char **argv)
     CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
-    CHECK(report.final_reference_address == FIGHT_CAMERA_TASK);
+    CHECK(report.final_reference_address == OSAGE_TASK);
     {
         uint32_t timer = 1u;
         uint8_t selector = 0u;

@@ -134,6 +134,8 @@ add_library(vf2_core STATIC
     src/recovered/fight_frame_rob.c
     src/recovered/fight_frame_extras.c
     src/recovered/fight_frame_robdisp.c
+    src/recovered/fight_frame_script.c
+    src/recovered/fight_frame_body.c
     src/recovered/task_registry.c
     src/recovered/runtime_interrupts.c
     src/recovered/scheduler.c

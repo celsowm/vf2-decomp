@@ -132,6 +132,16 @@ void fr_rob_kage_disp_outside_61b88(fr_ctx *x);
 void fr_rob_kage_disp_61ac4(fr_ctx *x);
 void fr_rob_kage_flags_61a14(fr_ctx *x);
 void fr_rob_kage_set_flag_61684(fr_ctx *x);
+/* fight_frame_body.c */
+void fr_camera_control_1d458(fr_ctx *x);
+/* Nonzero when the in-fight frame only takes ported branches; checked
+ * before the body runs, so nothing is written on a refusal. */
+int fr_camera_control_supported(fr_ctx *x);
+
+/* fight_frame_script.c */
+void fr_camera_script_21c08(fr_ctx *x);
+/* Nonzero when the camera script's step type is one of the ported ones. */
+int fr_camera_script_supported(fr_ctx *x);
 /* Nonzero when no object in object_control's slots is live. */
 int fr_objects_idle(fr_ctx *x);
 /* Nonzero when the stage profile only takes ported branches. */
