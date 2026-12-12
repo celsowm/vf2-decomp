@@ -101,16 +101,38 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
     if (cpu->ip == 0x1abf8u && cpu->local_frame_depth == 3u &&
         cpu->local_frames[2].registers[2] == 0x14400u)
         return 0x14400u;
-    if (cpu->local_frame_depth == 5u && cpu->local_frames[2].registers[2] == 0x143f8u &&
-        action_selector_return(cpu->local_frames[3].registers[2])) {
-        const uint32_t child_resume = cpu->local_frames[4].registers[2];
-        if ((child_resume == 0x1a048u && cpu->ip == 0x1a1e4u) ||
-            (child_resume == 0x1a0c8u && cpu->ip == 0x26ef0u) ||
-            (child_resume == 0x1a0ccu && cpu->ip == 0x27130u))
-            return child_resume;
+    if (cpu->local_frame_depth >= 5u && cpu->local_frame_depth <= 6u &&
+        cpu->local_frames[2].registers[2] == 0x143f8u) {
+        const unsigned depth = cpu->local_frame_depth;
+        const int direct = action_selector_return(cpu->local_frames[3].registers[2]);
+        const uint32_t parent = cpu->local_frames[3].registers[2];
+        const int scaled = parent == 0x14b90u || parent == 0x14bacu ||
+            parent == 0x14c20u || parent == 0x14c3cu ||
+            parent == 0x14a4cu || parent == 0x14a64u ||
+            parent == 0x14cb8u || parent == 0x14cd4u ||
+            parent == 0x14d54u || parent == 0x14d70u;
+        if ((direct && depth == 5u) ||
+            (scaled && depth == 6u && cpu->local_frames[4].registers[2] == 0x1b680u)) {
+            const uint32_t child_resume = cpu->local_frames[depth - 1u].registers[2];
+            if ((child_resume == 0x1a048u && cpu->ip == 0x1a1e4u) ||
+                (child_resume == 0x1a0c8u && cpu->ip == 0x26ef0u) ||
+                (child_resume == 0x1a0ccu && cpu->ip == 0x27130u))
+                return child_resume;
+        }
+        if (scaled && depth == 5u && cpu->local_frames[4].registers[2] == 0x1b680u &&
+            (cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
+             cpu->ip == 0x1a0c8u || cpu->ip == 0x1a0ccu))
+            return 0x1b680u;
     }
     if (cpu->local_frame_depth == 4u && cpu->local_frames[2].registers[2] == 0x143f8u) {
         const uint32_t child_resume = cpu->local_frames[3].registers[2];
+        if (cpu->ip == 0x1b680u &&
+            (child_resume == 0x14b90u || child_resume == 0x14bacu ||
+             child_resume == 0x14c20u || child_resume == 0x14c3cu ||
+             child_resume == 0x14a4cu || child_resume == 0x14a64u ||
+             child_resume == 0x14cb8u || child_resume == 0x14cd4u ||
+             child_resume == 0x14d54u || child_resume == 0x14d70u))
+            return child_resume;
         if ((action_selector_return(child_resume) &&
              (cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
               cpu->ip == 0x1a0c8u || cpu->ip == 0x1a0ccu)) ||

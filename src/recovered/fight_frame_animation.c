@@ -708,6 +708,27 @@ vf2_status fr_active_selector_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
     const uint32_t player = FR_G(&x, 7);
 
     switch (cpu->ip) {
+    case 0x1b654u: case 0x1b668u: {
+        const uint32_t duration = fr_ldos(&x, player + 0x800u);
+        if (x.status != VF2_OK || duration == 0u) return VF2_ERROR_UNSUPPORTED;
+        r[5] = duration;
+        r[4] = fr_ldos(&x, player + 0x1aau);
+        const int remaining = cpu->ip == 0x1b654u;
+        if (remaining) r[4] = r[5] - r[4] + 2u;
+        r[14] = fr_ld(&x, player + 0x1a4u);
+        r[15] = r[14] | 0x20u;
+        fr_st(&x, player + 0x1a4u, r[15]);
+        fr_n(&x, remaining ? 9u : 6u);
+        return x.status == VF2_OK ? vf2_i960_cpu_enter_procedure(cpu, 0x19ef8u, 0x1b680u) : x.status;
+    }
+    case 0x1b680u:
+        if (r[5] == 0u) return VF2_ERROR_UNSUPPORTED;
+        r[3] = fr_ldos(&x, player + 0x800u);
+        r[4] = (r[4] * r[3]) / r[5];
+        fr_stos(&x, player + 0x1aau, r[4]);
+        fr_n(&x, 5u);
+        return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
+
     case 0x19ef8u: {
         const uint32_t action = FR_G(&x, 0);
         const uint32_t profile = fr_ld(&x, 0x50016cu);
