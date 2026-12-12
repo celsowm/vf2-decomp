@@ -728,10 +728,8 @@ vf2_status vf2_native_runtime_step(
     } else if (effective_report->kind == VF2_NATIVE_RUNTIME_STEP_TASK &&
                effective_report->task_kind == VF2_HYBRID_TASK_KILL_OSAGE) {
         set_runtime_less_condition(cpu);
-    } else if (effective_report->kind == VF2_NATIVE_RUNTIME_STEP_TASK &&
-               (effective_report->task_kind == VF2_HYBRID_TASK_OSAGE0 ||
-                effective_report->task_kind == VF2_HYBRID_TASK_OSAGE1)) {
-        set_runtime_none_condition(cpu);
     }
+    /* The hair tasks (osage_init and osage_dsp) run translated bodies that
+     * leave the ROM's own condition code, so they need no poststate. */
     return VF2_OK;
 }
