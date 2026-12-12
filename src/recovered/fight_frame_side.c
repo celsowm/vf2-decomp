@@ -223,10 +223,459 @@ int fr_side_task_supported(fr_ctx *x)
     }
 }
 
+/* Stage 2's CPU opponent takes the side-2 wrapper and the normal
+ * in-fight decision route. Enter its observation procedure with the same
+ * saved fighter pointers, counters and scratch frame as the game. */
+static int side2_ai_observation_supported(fr_ctx *x)
+{
+    const uint32_t mode = fr_ld(x, 0x0050002cu);
+    const uint32_t round = fr_ld(x, 0x00500034u);
+
+    return x->cpu->ip == SIDE2_BODY &&
+           x->cpu->local_frame_depth != 0u &&
+           fr_ldob(x, 0x00500054u) == 2u &&
+           fr_ldob(x, 0x00500030u) == 9u &&
+           (fr_ld(x, 0x00508000u) & 0x20u) == 0u &&
+           (mode & 0xcu) == 0u && (mode & 0x300u) != 0u &&
+           (round & 0x300u) != 0u && x->status == VF2_OK;
+}
+
+static vf2_status side2_ai_enter_observation(fr_ctx *x)
+{
+    uint32_t *r = x->cpu->registers;
+    const uint32_t side = FR_G(x, 13);
+    const uint32_t sp = r[1];
+    vf2_status status;
+
+    r[4] = fr_ldob(x, 0x0050a0b9u);
+    fr_n(x, 2u);
+    if (fr_bit(x, 0u, r[4])) {
+        (void)fr_bit(x, 2u, r[4]);
+        fr_n(x, 2u);
+    } else {
+        r[3] = fr_ld(x, 0x00500840u);
+        r[15] = fr_ld(x, r[3]);
+        (void)fr_bit(x, 3u, r[15]);
+        fr_n(x, 3u);
+    }
+    fr_st(x, sp, FR_G(x, 7));
+    fr_st(x, sp + 4u, FR_G(x, 8));
+    r[1] = sp + 8u;
+    FR_G(x, 7) = fr_ld(x, 0x00500808u);
+    FR_G(x, 8) = fr_ld(x, 0x00500804u);
+    fr_n(x, 7u);
+    if (x->status != VF2_OK) return x->status;
+    status = vf2_i960_cpu_enter_procedure(x->cpu, 0x3d4b8u, 0x3d49cu);
+    if (status != VF2_OK) return status;
+
+    r[15] = fr_ld(x, 0x00508000u);
+    (void)fr_bit(x, 5u, r[15]);
+    fr_stos(x, side + 0x80u, fr_ldos(x, side + 0x80u) + 1u);
+    fr_stos(x, side + 0x86u, fr_ldos(x, side + 0x86u) + 1u);
+    r[15] = 0u;
+    fr_stob(x, FR_G(x, 7) + 0x1200u, 0u);
+    r[3] = fr_ld(x, 0x0050002cu);
+    r[5] = r[3] & 0xcu;
+    fr_cmpo(x, 0u, r[5]);
+    r[3] &= 0x300u;
+    fr_cmpo(x, 0u, r[3]);
+    r[4] = 0x300u;
+    r[3] = fr_ld(x, 0x00500034u) & r[4];
+    fr_cmpo(x, 0u, r[3]);
+    fr_n(x, 22u);
+    if (x->status != VF2_OK) return x->status;
+    return vf2_i960_cpu_enter_procedure(x->cpu, 0x3d678u, 0x3d52cu);
+}
+
+/* Halfword observations decay while the triggering action is absent. */
+static void side_tick_half(fr_ctx *x, unsigned reg, uint32_t addr, int sign)
+{
+    uint32_t value = sign ? fr_ldis(x, addr) : fr_ldos(x, addr);
+
+    if (sign) fr_cmpi(x, 0u, value);
+    else fr_cmpo(x, 0u, value);
+    fr_n(x, 2u);
+    if (value != 0u) {
+        --value;
+        fr_stos(x, addr, value);
+        fr_n(x, 2u);
+    }
+    x->cpu->registers[reg] = value;
+}
+
+static int side_observation_uses_counters(fr_ctx *x)
+{
+    uint32_t *r = x->cpu->registers;
+    int side_one;
+
+    r[4] = fr_ldob(x, FR_G(x, 13) + 0xb5u);
+    side_one = fr_bit(x, 0u, r[4]);
+    r[3] = fr_ldob(x, side_one ? 0x0050a0b8u : 0x0050a0b9u);
+    fr_n(x, 4u);
+    if (fr_bit(x, 1u, r[3])) return 0;
+    if (side_one) fr_n(x, 1u);
+    return 1;
+}
+
+static int side_action_bit(fr_ctx *x, uint32_t fighter, unsigned bit)
+{
+    x->cpu->registers[15] = fr_ld(x, fighter + 0x1a4u);
+    fr_n(x, 2u);
+    return fr_bit(x, bit, x->cpu->registers[15]);
+}
+
+static void side_add_action_counter(fr_ctx *x, uint32_t addr, int reset)
+{
+    if (reset) {
+        x->cpu->registers[15] = 0u;
+        fr_stos(x, addr, 0u);
+        fr_n(x, 2u);
+    } else {
+        x->cpu->registers[3] = fr_ldos(x, addr) + 1u;
+        fr_stos(x, addr, x->cpu->registers[3]);
+        fr_n(x, 4u);
+    }
+}
+
+/* 0x3d678: capture relative health and advance the attack, stun and
+ * recovery counters. Leave the next decision block at 0x3da3c. */
+static vf2_status side2_ai_track_observations(fr_ctx *x)
+{
+    uint32_t *r = x->cpu->registers;
+    const uint32_t cpu = FR_G(x, 7), opponent = FR_G(x, 8);
+    const uint32_t side = FR_G(x, 13);
+    unsigned index;
+
+    if (x->cpu->local_frame_depth < 2u ||
+        x->cpu->local_frames[x->cpu->local_frame_depth - 1u].registers[2] != 0x3d52cu ||
+        fr_ldob(x, 0x00500054u) != 2u || fr_ldob(x, 0x00500030u) != 9u ||
+        fr_ldob(x, side + 0xa3u) != fr_ldob(x, side + 0xa4u) ||
+        (fr_ld(x, side + 0x40u) & 0x800u) != 0u ||
+        x->status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
+
+    r[3] = fr_ldos(x, cpu + 0x1acu);
+    r[4] = fr_ldos(x, opponent + 0x1acu);
+    r[5] = r[3] - r[4];
+    fr_stos(x, side + 0x72u, r[5]);
+    fr_n(x, 4u);
+    for (index = 0u; index < 11u; ++index) {
+        r[15] = fr_ldib(x, side + 0x50u + index);
+        fr_stob(x, side + 0x5cu + index, r[15]);
+        fr_n(x, 2u);
+    }
+    side_tick_half(x, 3u, side + 0x90u, 1);
+    if (side_action_bit(x, cpu, 18u)) {
+        r[15] = fr_ldis(x, side + 0x4cu);
+        fr_stos(x, side + 0x82u, r[15]);
+        fr_n(x, 3u);
+    } else if (side_action_bit(x, opponent, 18u)) {
+        r[15] = 0u;
+        fr_stos(x, side + 0x82u, 0u);
+        fr_n(x, 3u);
+    } else {
+        side_tick_half(x, 3u, side + 0x82u, 1);
+    }
+    r[7] = fr_ldob(x, cpu + 0x821u);
+    fr_cmpo(x, 4u, r[7]);
+    fr_n(x, 2u);
+    if (r[7] == 4u) {
+        r[15] = 180u;
+        fr_stob(x, side + 0xaeu, r[15]);
+        fr_n(x, 3u);
+    } else {
+        r[3] = fr_ldob(x, side + 0xaeu);
+        fr_cmpo(x, 0u, r[3]);
+        fr_n(x, 2u);
+        if (r[3] != 0u) {
+            fr_stob(x, side + 0xaeu, --r[3]);
+            fr_n(x, 2u);
+        }
+    }
+    r[7] = fr_ldis(x, side + 0x84u);
+    fr_n(x, 1u);
+    if (side_action_bit(x, cpu, 19u)) {
+        r[15] = 320u;
+        fr_stos(x, side + 0x84u, r[15]);
+        fr_n(x, 3u);
+    } else {
+        fr_cmpi(x, 0u, r[7]);
+        fr_n(x, 1u);
+        if (r[7] != 0u) {
+            fr_stos(x, side + 0x84u, --r[7]);
+            fr_n(x, 2u);
+        }
+    }
+
+    if (side_action_bit(x, cpu, 17u)) {
+        r[15] = 0u;
+        fr_stos(x, side + 0x88u, 0u);
+        fr_n(x, 3u);
+    } else {
+        int accrue = 0;
+
+        r[15] = fr_ld(x, cpu);
+        fr_n(x, 2u);
+        if (fr_bit(x, 4u, r[15])) {
+            accrue = !side_action_bit(x, cpu, 14u) &&
+                     !side_action_bit(x, cpu, 16u);
+        } else {
+            r[3] = fr_ldob(x, side + 0xa3u);
+            fr_cmpo(x, 13u, r[3]);
+            fr_n(x, 2u);
+            accrue = r[3] == 13u;
+            if (!accrue) fr_n(x, 1u);
+        }
+        if (accrue) {
+            r[5] = fr_ldos(x, side + 0x88u) + 4u;
+            fr_stos(x, side + 0x88u, r[5]);
+            fr_n(x, 4u);
+        } else {
+            side_tick_half(x, 5u, side + 0x88u, 0);
+        }
+    }
+    if (side_observation_uses_counters(x)) {
+        const int active = side_action_bit(x, cpu, 14u) ||
+                           side_action_bit(x, cpu, 16u);
+        if (!active) fr_n(x, 1u);
+        side_add_action_counter(x, side + 0x8au, !active);
+    }
+    if (side_observation_uses_counters(x)) {
+        const int active = side_action_bit(x, opponent, 14u) ||
+                           side_action_bit(x, opponent, 15u) ||
+                           side_action_bit(x, opponent, 16u);
+        side_add_action_counter(x, side + 0x8cu, !active);
+    }
+    if (side_observation_uses_counters(x)) {
+        r[15] = fr_ld(x, opponent + 0x804u);
+        fr_n(x, 2u);
+        if (fr_bit(x, 12u, r[15])) {
+            side_add_action_counter(x, side + 0x8eu, 0);
+        } else {
+            side_tick_half(x, 3u, side + 0x8eu, 0);
+        }
+    }
+    if (!side_action_bit(x, opponent, 14u) &&
+        !side_action_bit(x, opponent, 16u) &&
+        !side_action_bit(x, opponent, 15u)) {
+        r[15] = 0u;
+        fr_stob(x, side + 0xa9u, 0u);
+        fr_n(x, 2u);
+    }
+
+    r[7] = fr_ldob(x, side + 0xa3u);
+    r[8] = fr_ldob(x, side + 0xa4u);
+    fr_cmpo(x, r[7], r[8]);
+    r[15] = fr_ld(x, side + 0x40u);
+    (void)fr_bit(x, 11u, r[15]);
+    fr_n(x, 5u);
+    x->cpu->ip = 0x3da3cu;
+    return x->status;
+}
+
+static uint32_t side_limit_skill(fr_ctx *x, uint32_t value,
+                                 uint32_t low, uint32_t high)
+{
+    fr_cmpi(x, low, value);
+    fr_n(x, 1u);
+    if ((int32_t)value < (int32_t)low) {
+        fr_n(x, 2u);
+        return low;
+    }
+    fr_cmpi(x, high, value);
+    fr_n(x, 1u);
+    if ((int32_t)value > (int32_t)high) {
+        fr_n(x, 1u);
+        return high;
+    }
+    return value;
+}
+
+static void side_scale_parameter(fr_ctx *x, uint32_t source, uint32_t adjust)
+{
+    const uint32_t side = FR_G(x, 13);
+    const uint32_t raw = fr_ldob(x, side + source) - adjust;
+    uint32_t result = raw;
+
+    fr_cmpi(x, 0u, result);
+    fr_n(x, 4u);
+    if ((int32_t)result < 0) {
+        result = 0u;
+        fr_n(x, 2u);
+    } else {
+        fr_cmpi(x, 255u, result);
+        fr_n(x, 2u);
+        if (result > 255u) { result = 255u; fr_n(x, 1u); }
+    }
+    fr_stob(x, side + source + 0xcu, result);
+    fr_n(x, 1u);
+}
+
+/* 0x3da3c: summarize ring edges, scale the opponent's reaction parameters
+ * by the health difference, and remember short attack histories. */
+static vf2_status side2_ai_finish_observations(fr_ctx *x)
+{
+    const uint32_t cpu = FR_G(x, 7), opponent = FR_G(x, 8);
+    const uint32_t side = FR_G(x, 13);
+    const uint32_t fighter = fr_ldob(x, side + 0xafu) & 15u;
+    const uint32_t hp = fr_ldos(x, cpu + 0x1acu);
+    const uint32_t hp_limits = 0x4357cu + 8u * fighter;
+    const uint32_t cap = 0x4353cu + 2u * fighter;
+    const uint32_t low = fr_ldib(x, cap);
+    uint32_t high = fr_ldib(x, cap + 1u);
+    const int32_t difference = (int32_t)fr_ldis(x, side + 0x72u);
+    const int32_t health_bias = difference < 0 ?
+        (difference - 31) / 32 : difference / 32;
+    uint32_t flags = fr_ld(x, side + 0x40u) & ~UINT32_C(0x3f0);
+    uint32_t rank = 3u;
+    uint32_t reaction = (uint32_t)health_bias;
+    uint32_t level = fr_ldib(x, side + 0xa5u) + reaction;
+    uint32_t recent = 0u;
+    const uint32_t distances[4] = {fr_ld(x, cpu + 0x5f8u),
+        fr_ld(x, cpu + 0x5fcu), fr_ld(x, cpu + 0x678u),
+        fr_ld(x, opponent + 0x678u)};
+    static const uint8_t tests[] = {6u, 7u, 4u, 5u, 8u, 9u};
+    unsigned i;
+
+    fr_n(x, 9u);
+    for (i = 0u; i < 6u; ++i) {
+        const uint32_t value = distances[i < 4u ? i / 2u : i - 2u];
+        const int tight_limit = i < 4u && (i & 1u) != 0u;
+
+        fr_cmpr(x, value, tight_limit ? UINT32_C(0x3fc00000)
+                                      : UINT32_C(0x40600000));
+        fr_n(x, tight_limit ? 2u : 3u);
+        if (x->cpu->compare_result != VF2_I960_COMPARE_GREATER) {
+            flags |= UINT32_C(1) << tests[i];
+            fr_n(x, 1u);
+        }
+    }
+    fr_st(x, side + 0x40u, flags);
+    fr_n(x, 9u);
+    while (rank != 0u) {
+        uint32_t bound = fr_ldis(x, hp_limits + 2u * (3u - rank));
+
+        fr_cmpi(x, hp, bound);
+        fr_n(x, 1u);
+        if ((int32_t)hp <= (int32_t)bound) break;
+        --rank;
+    }
+    fr_stob(x, side + 0xb2u, rank);
+    fr_n(x, rank != 0u ? 3u : 2u);
+    fr_cmpi(x, 1u, (uint32_t)health_bias);
+    fr_n(x, 8u);
+    if (health_bias > 1) {
+        fr_n(x, 3u);
+        fr_cmpi(x, hp, 80u);
+        if (hp <= 80u) {
+            level -= 2u;
+            reaction -= 2u;
+            fr_n(x, 2u);
+        }
+    }
+    fr_n(x, 2u);
+    if (fr_bit(x, 4u, flags)) {
+        const uint32_t edge_bias = fr_ldob(x, 0x4355cu + fighter);
+        level -= edge_bias;
+        reaction -= edge_bias;
+        fr_n(x, 5u);
+    }
+    fr_n(x, 7u);
+    if (fr_bit(x, 11u, flags)) { high = 0u; fr_n(x, 1u); }
+    level = side_limit_skill(x, level, low, high);
+    reaction = side_limit_skill(x, reaction, low, high);
+    fr_stob(x, side + 0x5bu, level);
+    fr_stob(x, side + 0xb3u, reaction);
+    fr_n(x, 2u);
+    if (side_observation_uses_counters(x)) {
+        uint32_t adjust = reaction << 4u;
+        static const uint8_t normal[] = {0x58u, 0x53u, 0x55u, 0x56u};
+
+        fr_n(x, 1u);
+        side_scale_parameter(x, 0x52u, adjust);
+        adjust <<= 1u;
+        fr_n(x, 1u);
+        for (i = 0u; i < sizeof(normal); ++i)
+            side_scale_parameter(x, normal[i], adjust);
+        adjust <<= 1u;
+        fr_n(x, 1u);
+        side_scale_parameter(x, 0x5au, adjust);
+        side_scale_parameter(x, 0x57u, adjust);
+        {
+            const uint32_t pressure = fr_ldib(x, side + 0xa8u);
+
+            fr_cmpi(x, 13u, pressure);
+            fr_n(x, 2u);
+            if ((int32_t)pressure >= 13) {
+                fr_stob(x, side + 0x5cu, 255u);
+                fr_stob(x, side + 0x5du, 255u);
+                fr_stob(x, side + 0x63u, 255u);
+                fr_stob(x, side + 0xb2u, 3u);
+                fr_n(x, 8u);
+            }
+        }
+    }
+    fr_n(x, 2u);
+    if (fr_bit(x, 8u, fr_ld(x, opponent + 0x804u)) &&
+        !side_action_bit(x, opponent, 1u) &&
+        (side_action_bit(x, cpu, 17u) || side_action_bit(x, cpu, 14u))) {
+        const uint32_t progress = fr_ldos(x, cpu + 0x1aau);
+        fr_cmpo(x, 1u, progress);
+        fr_n(x, 2u);
+        if (progress == 1u) {
+            const uint32_t slot = fr_ldob(x, side + 0xaau);
+            fr_stob(x, side + 0xaau, (slot + 1u) & 3u);
+            fr_stos(x, side + 0x68u + 2u * slot, fr_ldos(x, opponent + 0x1a8u));
+            fr_n(x, 7u);
+        }
+    }
+    flags &= ~(UINT32_C(1) << 10u);
+    {
+        uint32_t history[4];
+
+        for (i = 0u; i < 4u; ++i) history[i] = fr_ldos(x, side + 0x68u + 2u * i);
+        fr_cmpo(x, 0u, history[2]);
+        fr_n(x, 8u);
+        if (history[2] != 0u) {
+            for (i = 0u; i < 3u; ++i) {
+                unsigned j;
+                recent = history[i];
+                fr_n(x, 1u);
+                for (j = i + 1u; j < 4u; ++j) {
+                    fr_cmpo(x, recent, history[j]);
+                    fr_n(x, 1u);
+                    if (recent == history[j]) goto repeated_attack;
+                }
+            }
+            recent = 0u;
+            fr_n(x, 2u);
+            goto save_history;
+repeated_attack:
+            flags |= UINT32_C(1) << 10u;
+            fr_n(x, 1u);
+        }
+    }
+save_history:
+    fr_st(x, side + 0x40u, flags);
+    fr_stos(x, side + 0x70u, recent);
+    fr_n(x, 3u);
+    if (x->status != VF2_OK) return x->status;
+    return vf2_i960_cpu_return_procedure(x->cpu, x->m);
+}
+
 vf2_status fr_side_task_run(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx check = {m, cpu, VF2_OK};
 
-    if (!fr_side_task_supported(&check)) return VF2_ERROR_UNSUPPORTED;
+    if (cpu->ip == 0x3d678u) return side2_ai_track_observations(&check);
+    if (cpu->ip == 0x3da3cu) {
+        if (cpu->local_frame_depth < 2u ||
+            cpu->local_frames[cpu->local_frame_depth - 1u].registers[2] != 0x3d52cu)
+            return VF2_ERROR_UNSUPPORTED;
+        return side2_ai_finish_observations(&check);
+    }
+    if (!fr_side_task_supported(&check)) {
+        if (!side2_ai_observation_supported(&check)) return VF2_ERROR_UNSUPPORTED;
+        return side2_ai_enter_observation(&check);
+    }
     return fr_run_entered(m, cpu, fr_side_task);
 }

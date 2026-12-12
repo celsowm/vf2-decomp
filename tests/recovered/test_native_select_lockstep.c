@@ -328,8 +328,8 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
     if (failures != 0) goto cleanup_tgp;
 
     /* The first live sweep starts the side tasks. The second already
-     * enters their per-frame bodies. Stop at the CPU opponent; only
-     * the human-side wrapper is recovered on this path. */
+     * enters their per-frame bodies. Follow the CPU opponent through
+     * its observation pass before running the original decision tree. */
     CHECK(next_fight_frame(reference_cpu, native_cpu, state));
     CHECK(vf2_native_differential_run_until(
         &reference_machine, reference_cpu, &native_machine, native_cpu,
@@ -339,6 +339,40 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
     CHECK(report.native_recovered_instructions == UINT64_C(136));
     if (failures != 0) goto cleanup_tgp;
 
+    {
+        const uint64_t interpreted = native_cpu->interpreted_instructions;
+
+        CHECK(vf2_native_differential_run_until(
+            &reference_machine, reference_cpu, &native_machine, native_cpu,
+            state, UINT32_C(0x0003d678), 1u, &report) == VF2_OK);
+        CHECK(report.reached_stop && report.diff.equal);
+        CHECK(report.reference_instructions_executed == UINT64_C(34));
+        CHECK(report.native_recovered_instructions == UINT64_C(34));
+        CHECK(native_cpu->interpreted_instructions == interpreted);
+        if (failures != 0) goto cleanup_tgp;
+    }
+    {
+        const uint64_t interpreted = native_cpu->interpreted_instructions;
+
+        CHECK(vf2_native_differential_run_until(
+            &reference_machine, reference_cpu, &native_machine, native_cpu,
+            state, UINT32_C(0x0003d52c), 2u, &report) == VF2_OK);
+        CHECK(report.reached_stop && report.diff.equal);
+        CHECK(native_cpu->interpreted_instructions == interpreted);
+        if (failures == 0) {
+            printf("stage-two AI: %llu native instructions in the opponent's observation pass\n",
+                   (unsigned long long)report.reference_instructions_executed);
+        } else {
+            fprintf(stderr, "AI observations: %zu blocks, ref %x, C %x "
+                            "state %s @%zx expected %x actual %x\n",
+                    report.blocks_compared, report.final_reference_address,
+                    report.final_native_address, report.diff.component,
+                    report.diff.first_offset,
+                    (unsigned)report.diff.expected_value,
+                    (unsigned)report.diff.actual_value);
+            goto cleanup_tgp;
+        }
+    }
     /* Continue the original to the 30th fight handler. Lockstep
      * already covered two fight boundaries before the AI task. Park
      * at the scheduler entry immediately after the 30th handler. */
@@ -363,8 +397,8 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
     CHECK(device[0].unimplemented == 0u && device[1].unimplemented == 0u);
     if (failures == 0) {
         printf("stage-two TGP diagnostic: 30 consecutive reference fight "
-               "frames; native lockstep through human-side dispatch to "
-               "opponent AI at 0x3d44c\n");
+               "frames; native lockstep through opponent observations to "
+               "the character decision at 0x3d52c\n");
         static vf2_tgp_lle checkpoint_device;
         vf2_i960_snapshot checkpoint;
 

@@ -112,8 +112,13 @@ from-reset hardware match. With the device active, the opponent's
 ring-out flag is clear at phase 9, the first fight sweep matches, and
 the next sweep dispatches the human-side update and returns in
 lockstep (136 native i960-equivalent instructions through the next
-dispatch). The CPU-controlled side then reaches the unrecovered AI
-at `0x3d44c`. Continuing only the ROM reference confirms 30 sustained
+dispatch). The CPU-controlled side's active wrapper and observation
+pass now match another 262 instructions in C. They capture health
+difference, recovery timers, ring-edge distances and recent attacks,
+and adjust the character's decision thresholds before entering
+`0x3d52c`. The original character decision and action dispatch are
+not yet recovered on this path. Continuing only the ROM reference
+confirms 30 sustained
 phase-9 frames. To test the human input while the opponent AI is
 unfinished, the diagnostic then restores the two machines to the
 same live state and switches the opponent to human control in the
