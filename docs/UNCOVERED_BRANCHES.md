@@ -146,6 +146,23 @@ Existing hybrid runtime blocks still interpret some instructions
 between phases 1 and 9. General command matching, unmeasured hit resolution paths, opponent
 actions and native TGP geometry are still incomplete.
 
+### Stage-2 continuation: native secondary motion and round two
+
+The native fighter device now handles TGP function `0x4a`, which updates
+the fighters' strands and returns one render matrix per strand. It reads
+the caller's shared RAM records, applies their transforms and contact
+constraints, and writes back updated positions and damped velocities.
+The ROM differential compares FIFO words, RAM, and device state for
+16 fixtures, including a multi-strand chain and degenerate inputs.
+It runs as `vf2_tgp_osage_differential` with `VF2_ROM_DIR` configured.
+
+In a segmented run from the first round's result lead-in, both
+second-round initialization tasks complete in C, then normal round-two
+combat reaches phase 9. This is progress past the previous coprocessor
+blocker, not a complete native match: the wider scheduler trace still
+contains interpreted CPU work in replay and specialized fighter paths.
+
+
 ## v0733 `block_coverage.py` factory: per-function coverage report
 
 The factory chain previously had two complementary ranking views

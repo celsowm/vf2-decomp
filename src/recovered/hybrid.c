@@ -28776,6 +28776,7 @@ static vf2_status coli_225cc_long_body(
     uint8_t scan821 = 0u;
     int bit16_scan4_path = 0;
     bool measured_stage_two = false;
+    bool open_guard_damage = false;
 
     /* Legacy 4/4 default covers every previously-accepted path
      * without auditing their internals; the site-A continuation
@@ -29828,24 +29829,30 @@ bit13_skip:
         body += UINT64_C(1);
         /* v0381: the half word feeds only the mask below (r5 dies at
          * the 0x22b6c join); the 0xffff gate was over-narrow for the
-         * live midbody shape (half 0x21e8, mask 0x1b0). The mask==0
-         * sibling stays fail-closed. */
+         * live midbody shape (half 0x21e8, mask 0x1b0). */
         body += UINT64_C(3); /* ld + ldob + cmpibne 4 taken */
-        if (cursor != UINT8_C(1)) {
+        body += UINT64_C(2); /* ldob cursor + compare with 1 */
+        if (cursor == UINT8_C(1)) {
+            body += UINT64_C(1); /* test pose bit 14 */
+            if ((flags_g8 & (UINT32_C(1) << 14u)) == 0u) {
+                mask = (uint32_t)half & UINT32_C(0x0000d9b0);
+                body += UINT64_C(3); /* lda + and + cmpobne 0 taken */
+                if (mask == 0u) {
+                    if (!measured_stage_two)
+                        return VF2_ERROR_UNSUPPORTED;
+                    /* 0x22b58: boost the live strike by one quarter
+                     * and select the alternate damage row. */
+                    r11 += r11 >> 2u;
+                    g0 = 0x23d59u;
+                    open_guard_damage = true;
+                    body += UINT64_C(4);
+                    goto coli_22bc0_common;
+                }
+            }
+        } else if (!measured_stage_two) {
             return VF2_ERROR_UNSUPPORTED;
         }
-        body += UINT64_C(2); /* ldob + cmpobne 1 not taken */
-        if ((flags_g8 & (UINT32_C(1) << 14u)) != 0u) {
-            /* v0324: bbs 14 taken → 0x22b6c (skip mask check). */
-            body += UINT64_C(1);
-        } else {
-            body += UINT64_C(1); /* bbs 14 not taken */
-            mask = (uint32_t)half & UINT32_C(0x0000d9b0);
-            body += UINT64_C(3); /* lda + and + cmpobne 0 taken */
-            if (mask == 0u) {
-                return VF2_ERROR_UNSUPPORTED;
-            }
-        }
+        /* The non-trigger cursor jumps from 0x22b40 to 0x22b6c. */
         if ((flags_g8 & UINT32_C(0x00004010)) == UINT32_C(16)) {
             /* v0332: bit 4 set, bit 14 clear → r11*3>>1, g0=0x23d6b,
              * skip g8+0x804. Joins at 0x22bc0. */
@@ -30795,7 +30802,7 @@ coli_22bc0_common:
         body += UINT64_C(1); /* b 0x230b8 */
     }
 
-    if (measured_stage_two && g7 == 0x00512980u && r8 == 34u) {
+    if (measured_stage_two && g7 == 0x00512980u && (r8 == 34u || open_guard_damage)) {
         /* The live quick-strike route shares the generic join but takes
          * one fewer instruction before the final return. */
         --body;
