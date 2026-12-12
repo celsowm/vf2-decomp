@@ -321,6 +321,8 @@ vf2_status execute_video_layer_commit(
     if ((mode16 & 3u) != 0u) {
         status = vf2_model2a_read(machine, 0x500020u, &flash_frame, 1u);
         const uint32_t offset = 2u * (flash_frame & 15u);
+        if (status == VF2_OK && machine->main_rom_size < 0x266d0u + offset + 2u)
+            return VF2_ERROR_UNSUPPORTED;
         if (status == VF2_OK) status = read_u16(machine, 0x266b0u + offset, &flash_value0);
         if (status == VF2_OK) status = read_u16(machine, 0x266d0u + offset, &flash_value1);
         if (status != VF2_OK) return status;
