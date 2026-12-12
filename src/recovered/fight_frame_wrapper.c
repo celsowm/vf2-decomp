@@ -62,8 +62,22 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
 {
     uint32_t resume;
 
-    if (cpu == NULL || cpu->local_frame_depth != 3u ||
-        !active_fighter_context(machine, cpu))
+    if (cpu == NULL || !active_fighter_context(machine, cpu))
+        return 0u;
+    if ((cpu->ip == 0x28918u && cpu->local_frame_depth == 6u &&
+         cpu->local_frames[5].registers[2] == 0x28274u) ||
+        (cpu->ip == 0x28274u && cpu->local_frame_depth == 5u)) {
+        if (cpu->local_frames[4].registers[2] == 0x27d04u &&
+            cpu->local_frames[3].registers[2] == 0x1abf8u &&
+            cpu->local_frames[2].registers[2] == 0x14400u)
+            return 0x14400u;
+        return 0u;
+    }
+    if (cpu->ip == 0x27d04u && cpu->local_frame_depth == 4u &&
+        cpu->local_frames[3].registers[2] == 0x1abf8u &&
+        cpu->local_frames[2].registers[2] == 0x14400u)
+        return 0x14400u;
+    if (cpu->local_frame_depth != 3u)
         return 0u;
     resume = cpu->local_frames[2].registers[2];
     for (size_t i = 0u; i < sizeof(calls) / sizeof(calls[0]); ++i)

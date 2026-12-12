@@ -133,6 +133,7 @@ add_library(vf2_core STATIC
     src/recovered/fight_display_task.c
     src/recovered/fight_frame_core.c
     src/recovered/fight_frame_wrapper.c
+    src/recovered/fight_frame_animation.c
     src/recovered/fight_frame_camera.c
     src/recovered/fight_frame_stage.c
     src/recovered/fight_frame_matrix.c

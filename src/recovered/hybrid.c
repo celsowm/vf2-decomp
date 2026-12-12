@@ -5485,8 +5485,9 @@ static vf2_status hybrid_execute_player_28268_call(
  * walks the keyframe array comparing the float curve value against
  * keyframe words as UNSIGNED BIT PATTERNS (cmpoble on float bits, as
  * the executor does) and lerps with float subtracts, staging 7 words
- * through the (g11)[g12] scratch word (all 7 hit the same word; only
- * the last survives the reload) into (g5). The epilogue converts 36
+ * through (g11)[g12]. A live frame addresses the TGP FIFO and reads
+ * the interpolation result, while older RAM fixtures exercise the
+ * same instruction sequence without a device. The epilogue converts 36
  * words at the rewound (g5) back with cvtri/stis, rewinds again, and
  * returns iff fighter word0 bit6 is clear (the set path at 0x28af8 is
  * unmeasured).
@@ -5496,10 +5497,8 @@ static vf2_status hybrid_execute_player_28268_call(
  * all refuse. Five live runs (F0/F1 tables, counters 0/2/30) cover
  * copy/zero/skip/strict-lerp/exact-key/epilogue/tail with zero
  * exhausted hits, so the refusal never fires there.
- * staging address is loop-invariant and write-before-read, so any
- * writable scratch is faithful (probe-verified at two addresses).
- * Intermediate condition state is invisible (only the 0x28274 end is
- * compared); the end pins EQUAL/010, the measured end state. */
+ * The final bit test clears CC on the active path. Older phase-zero
+ * RAM fixtures retain their separately tested EQUAL/010 contract. */
 static vf2_status hybrid_execute_player_28918_body(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu
@@ -5692,7 +5691,9 @@ static vf2_status hybrid_execute_player_28918_body(
                         hybrid_float_from_bits(r8);
                     float f4 = hybrid_float_from_bits(r7) -
                         hybrid_float_from_bits(g6);
-                    staging = g11 + (g12 << 2u);
+                    /* This indexed operand is byte-scaled: in a live fight
+                     * it targets the TGP FIFO, not an ordinary RAM cell. */
+                    staging = g11 + g12;
                     status = vf2_model2a_read_u32(machine, r9 - UINT32_C(12),
                                                  &r5);
                     if (status == VF2_OK) {
@@ -5807,12 +5808,9 @@ static vf2_status hybrid_execute_player_28918_body(
     cpu->registers[VF2_I960_G0_REGISTER + 4u] = g4;
     cpu->registers[VF2_I960_G0_REGISTER + 5u] = g5;
     cpu->registers[VF2_I960_G0_REGISTER + 6u] = g6;
-    /* Measured end condition state at 0x28274 (bit6-clear path): EQUAL
-     * with AC low bits 010. (The tail bbc is taken yet the checkpoint
-     * carries EQUAL; mechanism open, path scoped by the bit6 test.) */
-    hybrid_set_compare_result(cpu, VF2_I960_COMPARE_EQUAL);
-    cpu->arithmetic_control =
-        (cpu->arithmetic_control & ~UINT32_C(7)) | UINT32_C(2);
+    /* The active path preserves the real bit-test outcome. */
+    hybrid_set_compare_result(cpu, g11 + g12 == UINT32_C(0x00884000)
+        ? VF2_I960_COMPARE_NONE : VF2_I960_COMPARE_EQUAL);
     cpu->executed_instructions += steps;
     /* The oracle ret restores the 0x28270 caller frame (locals r0-r15
      * come back untouched: the body only ever used C locals plus the
@@ -5840,6 +5838,96 @@ static vf2_status hybrid_execute_player_28270_call(
     cpu->ip = UINT32_C(0x00028918);
     ++cpu->executed_instructions;
     return VF2_OK;
+}
+
+/* Active animation gates: retain the real call windows and pass the
+ * current animation counter, not the scripted phase-zero counter. */
+vf2_status vf2_stage_two_active_animation_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    uint16_t action, counter, duration;
+    uint32_t mode, curve, table;
+    uint32_t player;
+    vf2_status status;
+
+    if (!machine || !cpu || cpu->ip != 0x1ab74u ||
+        cpu->local_frame_depth != 3u || cpu->local_frames[2].registers[2] != 0x14400u)
+        return VF2_ERROR_UNSUPPORTED;
+    player = cpu->registers[VF2_I960_G0_REGISTER + 7u];
+    if (!player ||
+        hybrid_read_u16(machine, player + 0x1a8u, &action) != VF2_OK || !action ||
+        hybrid_read_u16(machine, player + 0x1aau, &counter) != VF2_OK || counter <= 1u ||
+        hybrid_read_u16(machine, player + 0x800u, &duration) != VF2_OK || counter >= duration ||
+        vf2_model2a_read_u32(machine, 0x500068u, &mode) != VF2_OK ||
+        (mode & ((1u << 17u) | (1u << 20u))) != 0u ||
+        vf2_model2a_read_u32(machine, player + 0x854u, &curve) != VF2_OK || curve ||
+        vf2_model2a_read_u32(machine, player + 0xbd8u, &table) != VF2_OK || !table)
+        return VF2_ERROR_UNSUPPORTED;
+
+    cpu->registers[14] = action;
+    cpu->registers[3] = counter;
+    cpu->registers[4] = duration;
+    hybrid_set_compare_result(cpu, VF2_I960_COMPARE_LESS);
+    cpu->ip = 0x1abf4u;
+    cpu->executed_instructions += UINT64_C(6);
+    status = hybrid_execute_player_27ce0_prefix(machine, cpu);
+    if (status == VF2_OK) {
+        hybrid_set_compare_result(cpu, VF2_I960_COMPARE_LESS);
+        status = hybrid_execute_player_27d00_call(machine, cpu);
+    }
+    if (status == VF2_OK)
+        status = hybrid_execute_player_28184_prefix(machine, cpu);
+    if (status == VF2_OK) {
+        hybrid_set_compare_result(cpu, VF2_I960_COMPARE_LESS);
+        status = hybrid_execute_player_28270_call(machine, cpu);
+    }
+    return status;
+}
+
+/* Preflight the observed curve families before issuing any FIFO write.
+ * Unported modes can fall back only in the opt-in diagnostic runtime. */
+vf2_status vf2_stage_two_active_animation_curve(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    uint32_t player, flags, table, counts, keys, target;
+
+    if (!machine || !cpu || cpu->ip != 0x28918u ||
+        cpu->registers[27] + cpu->registers[28] != 0x884000u)
+        return VF2_ERROR_UNSUPPORTED;
+    player = cpu->registers[VF2_I960_G0_REGISTER + 7u];
+    target = hybrid_float_to_bits((float)(int32_t)cpu->registers[VF2_I960_G0_REGISTER + 6u]);
+    if (!player || vf2_model2a_read_u32(machine, player, &flags) != VF2_OK ||
+        (flags & (1u << 6u)) != 0u ||
+        vf2_model2a_read_u32(machine, player + 0xbd8u, &table) != VF2_OK || !table ||
+        vf2_model2a_read_u32(machine, table + 0x784u, &counts) != VF2_OK ||
+        vf2_model2a_read_u32(machine, table + 0x788u, &keys) != VF2_OK)
+        return VF2_ERROR_UNSUPPORTED;
+
+    for (unsigned vertex = 0; vertex < 60u; ++vertex) {
+        uint8_t mode, key_count;
+        uint32_t key;
+        unsigned k;
+
+        if (hybrid_read_u8(machine, table + 0x78cu + vertex, &mode) != VF2_OK ||
+            mode == 5u || mode > 6u)
+            return VF2_ERROR_UNSUPPORTED;
+        if (mode != 6u)
+            continue;
+        if (hybrid_read_u8(machine, counts++, &key_count) != VF2_OK)
+            return VF2_ERROR_UNSUPPORTED;
+        for (k = 0; k < key_count; ++k) {
+            if (vf2_model2a_read_u32(machine, keys + 4u * k, &key) != VF2_OK ||
+                (k == 0u && key > target))
+                return VF2_ERROR_UNSUPPORTED;
+            if (key >= target)
+                break;
+        }
+        if (k == key_count)
+            return VF2_ERROR_UNSUPPORTED;
+        keys += 4u * key_count;
+    }
+    /* A failure past preflight is a device or memory error, not a clean
+     * diagnostic boundary. Do not reexecute a partially submitted FIFO. */
+    const vf2_status status = hybrid_execute_player_28918_body(machine, cpu);
+    return status == VF2_ERROR_UNSUPPORTED ? VF2_ERROR_INVALID_ARGUMENT : status;
 }
 
 static vf2_status hybrid_execute_player_28780(

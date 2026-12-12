@@ -7411,6 +7411,12 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
         if (entry == 0x16504u || entry == 0x17710u ||
             entry == 0x1791cu || entry == 0x4b640u)
             status = vf2_stage_two_player_semantic_leaf(machine, cpu);
+        else if (entry == 0x1ab74u)
+            status = vf2_stage_two_active_animation_prefix(machine, cpu);
+        else if (entry == 0x28918u)
+            status = vf2_stage_two_active_animation_curve(machine, cpu);
+        else if (entry == 0x28274u)
+            status = fr_active_animation_apply(machine, cpu);
         else
             status = fr_active_wrapper_leaf(machine, cpu);
         if (status == VF2_ERROR_UNSUPPORTED && cpu->ip == entry &&
