@@ -84,6 +84,7 @@ vf2_status vf2_tgp_scalar_command(vf2_tgp *tgp, uint32_t opcode,
     case 0x24u: case 0x25u: case 0x27u: case 0x2du: expected = 2u; break;
     case 0x2eu: expected = 3u; break;
     case 0x30u: expected = 3u; out = 3u; break;
+    case 0x5au: expected = 2u; out = 2u; break;
     case 0x5bu: expected = 3u; out = 2u; break;
     case 0x2bu: case 0x2fu: case 0x31u: expected = 4u; break;
     case 0x5eu: expected = 4u; out = 3u; break;
@@ -125,7 +126,7 @@ vf2_status vf2_tgp_scalar_command(vf2_tgp *tgp, uint32_t opcode,
         return table_angle(tgp, delta, reply);
     }
     case 0x1au:
-    case 0x2bu: case 0x2cu: case 0x2du: case 0x2eu: case 0x30u: {
+    case 0x2bu: case 0x2cu: case 0x2du: case 0x2eu: case 0x30u: case 0x5au: {
         float squared = binary32(args[0]);
 
         if (opcode != 0x1au) {
@@ -146,10 +147,10 @@ vf2_status vf2_tgp_scalar_command(vf2_tgp *tgp, uint32_t opcode,
                 squared = xy + zz;
             }
         }
-        if (opcode == 0x30u) {
+        if (opcode == 0x30u || opcode == 0x5au) {
             status = vf2_tgp_table_sqrt(tgp, squared, &result, NULL);
             if (status != VF2_OK) return status;
-            for (unsigned i = 0u; i < 3u; ++i)
+            for (unsigned i = 0u; i < out; ++i)
                 reply[i] = as_word(binary32(args[i]) * result);
             return VF2_OK;
         }

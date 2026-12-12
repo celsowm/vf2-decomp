@@ -6,6 +6,7 @@
 #include "vf2/model2a.h"
 #include "vf2/tgp.h"
 #include "vf2/tgp_affine.h"
+#include "vf2/tgp_scalar.h"
 
 static int failures = 0;
 
@@ -72,6 +73,16 @@ static void test_tgp_tables_and_scalar_services(void)
     CHECK(vf2_tgp_write_inverse_sqrt_base(&tgp, 0u) == VF2_OK);
     CHECK(vf2_tgp_read_inverse_sqrt(&tgp, 0u, &value) == VF2_OK);
     CHECK(value == UINT32_C(0x5f000000));
+    {
+        const uint32_t vector[2] = {UINT32_C(0x80000000), 0u};
+        uint32_t reply[2] = {1u, 1u};
+
+        /* Make the synthetic inverse-sqrt bias exceed its positive slope. */
+        write_le32(tables + 0xe001u * 4u, UINT32_C(0x40000000));
+        CHECK(vf2_tgp_scalar_command(&tgp, 0x5au, vector, 2u, reply, 2u) == VF2_OK);
+        CHECK(reply[0] == UINT32_C(0x80000000) && reply[1] == 0u);
+        CHECK(vf2_tgp_scalar_command(&tgp, 0x5au, vector, 2u, reply, 1u) == VF2_ERROR_OUT_OF_BOUNDS);
+    }
 
     write_le32(tables + 0x4000u * 4u, UINT32_C(0x12345678));
     write_le32(tables + 0x4080u * 4u, UINT32_C(0x56780000));
