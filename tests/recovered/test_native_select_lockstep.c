@@ -34,9 +34,12 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)19199u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20769049)
-#define NEXT_TASK UINT32_C(0x00051e7c)
+#define EXPECTED_TIMER_BLOCKS ((size_t)19201u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20771349)
+#define NEXT_TASK UINT32_C(0x0001645c)
+/* Where the game-info bridge stops inside the next task: the fighter
+ * helper 0x17b68 on a path it does not cover yet. */
+#define NEXT_TASK_REFUSAL UINT32_C(0x00017b68)
 
 static int failures = 0;
 
@@ -173,8 +176,11 @@ int main(int argc, char **argv)
      * starts the camera's round-start sweep (0x219d8, mode 15). The
      * collision task (0x221e8, fight_frame_coli.c) then runs its live
      * body: the body spheres, the bounds test, the coprocessor's contact
-     * query and the push between the fighters. The run ends at the task
-     * 0x51e7c, which is not translated yet and must refuse. */
+     * query and the push between the fighters. The sampling task
+     * (0x51e7c, fight_frame_sampling.c) records both sides' moves for
+     * the CPU opponent. The run ends at the next frame's game-info task
+     * (0x1645c), whose bridge refuses inside the fighter helper 0x17b68
+     * on a path it does not cover yet. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
@@ -199,7 +205,7 @@ int main(int argc, char **argv)
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
     CHECK(report.final_reference_address == NEXT_TASK);
-    CHECK(report.final_native_address == NEXT_TASK);
+    CHECK(report.final_native_address == NEXT_TASK_REFUSAL);
     {
         uint32_t replay = 0u;
         uint32_t flags = 0u;

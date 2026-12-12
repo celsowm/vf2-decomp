@@ -214,6 +214,10 @@ vf2_status fr_record_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
 void fr_coli_task_221e8(fr_ctx *x);
 int fr_coli_task_supported(fr_ctx *x);
 vf2_status fr_coli_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
+/* fight_frame_sampling.c: sampling (0x51e7c), the move recorder for the
+ * CPU opponent. Every branch is translated. */
+void fr_sampling_task_51e7c(fr_ctx *x);
+vf2_status fr_sampling_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
 
 /* Selector 9 phase 2, the round setup (fight_frame_round.c). */
 int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
