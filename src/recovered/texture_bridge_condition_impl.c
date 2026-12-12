@@ -329,10 +329,6 @@ vf2_status vf2_hybrid_bridge_apply_condition_poststate(
                cpu->ip == VF2_TEXTURE_BODY_RETURN_ENTRY &&
                machine->main_rom != NULL) {
         set_compare_result(cpu, VF2_I960_COMPARE_GREATER);
-    } else if (entry == VF2_TEXTURE_MAINTENANCE_ENTRY &&
-               cpu->ip == VF2_TEXTURE_COUNTER_UPDATE_ENTRY &&
-               machine->main_rom != NULL) {
-        set_compare_result(cpu, VF2_I960_COMPARE_LESS);
     } else if (entry == VF2_TEXTURE_COUNTER_UPDATE_ENTRY &&
                cpu->ip == VF2_TEXTURE_COUNTER_UPDATE_EXIT &&
                machine->main_rom != NULL) {

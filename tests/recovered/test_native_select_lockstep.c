@@ -30,9 +30,9 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)7677u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3421105)
-#define FIGHT_DISPLAY_TASK UINT32_C(0x0002b1f8)
+#define EXPECTED_TIMER_BLOCKS ((size_t)7719u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3454498)
+#define FIGHT_CAMERA_TASK UINT32_C(0x0001d458)
 
 static int failures = 0;
 
@@ -125,13 +125,16 @@ int main(int argc, char **argv)
      * timer reaches zero the handler forces the pick (0xcb58) and sets up
      * the fight; both player tasks of the first fight frame match too,
      * and so does its camera task (0x1d458), which starts the scripted
-     * intro move. The run ends at that frame's display task (0x2b1f8),
-     * which is not translated yet and must refuse. */
+     * intro move, and its display task (0x2b1f8). The next frame hands
+     * the select screen over to the fight (selector 8 -> 9, handler
+     * 0xd014) and runs both fighter tasks again. The run ends at that
+     * frame's camera task, whose follow-up script step is not translated
+     * yet and must refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
         &state, UINT32_MAX, 9000u, &report);
-    printf("native-select-lockstep: fight display stop after %zu blocks, "
+    printf("native-select-lockstep: second fight frame stop after %zu blocks, "
            "%llu instructions, ref=0x%x native=0x%x\n",
            report.blocks_compared,
            (unsigned long long)report.reference_instructions_executed,
@@ -142,7 +145,7 @@ int main(int argc, char **argv)
     CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
-    CHECK(report.final_reference_address == FIGHT_DISPLAY_TASK);
+    CHECK(report.final_reference_address == FIGHT_CAMERA_TASK);
     {
         uint32_t timer = 1u;
         uint8_t selector = 0u;
@@ -152,7 +155,7 @@ int main(int argc, char **argv)
         CHECK(timer == 0u);
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x0050002a),
                                &selector, sizeof(selector)) == VF2_OK);
-        CHECK(selector == UINT8_C(8));
+        CHECK(selector == UINT8_C(9));
     }
 
     vf2_model2a_shutdown(&reference_machine);
@@ -166,6 +169,6 @@ int main(int argc, char **argv)
         return 1;
     }
     printf("native-select-lockstep: select screen equal through the forced "
-           "pick into the first fight frame\n");
+           "pick and the hand-over to the fight\n");
     return 0;
 }

@@ -126,6 +126,7 @@ add_library(vf2_core STATIC
     src/recovered/collision_tgp.c
     src/recovered/state_leaves.c
     src/recovered/event_ring.c
+    src/recovered/fight_display_task.c
     src/recovered/task_registry.c
     src/recovered/runtime_interrupts.c
     src/recovered/scheduler.c

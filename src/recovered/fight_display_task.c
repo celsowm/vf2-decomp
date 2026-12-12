@@ -1,0 +1,224 @@
+/* Game-display task body at 0x2b1f8, quiet path.
+ *
+ * 0x2b1f8 (task word at g13):
+ *   - runtime flag 0x508000 bit 5 set: return at once;
+ *   - task word bit 30 clear: first-frame setup (not ported here);
+ *   - bits 24, 23 and 21 call the event helpers 0x2b9fc, 0x2bf50 and
+ *     0x2b950 (not ported here);
+ *   - call 0x2ab94, then return if task bit 26 is set, else call the mode
+ *     handler [0x3178c + byte 0x500048 * 4].
+ *
+ * 0x2ab94 loads both fighter records into g7/g8, counts down the timers at
+ * task bytes 0x6d and 0x6e (each stored back as a halfword, so the byte
+ * after it is cleared), services pending event bits 19, 17, 16, 10, 9, 8,
+ * 18, 14, 15 and 13 (all must be clear here), skips the in-fight phases 8
+ * and 9, then flushes one byte of the 16-entry event ring at task + 0x5c
+ * to the sound latch 0x01c00008 when its head (0x5b) and tail (0x6c)
+ * differ, and stores the ring indices and the task word back.
+ *
+ * The mode handlers admitted here, 0x2db88..0x2db90, all branch to 0x2dae8,
+ * which decrements the signed halfword at 0x50004a. */
+#include "vf2/recovered/fight_display_task.h"
+
+#define DISPLAY_TASK_ENTRY UINT32_C(0x0002b1f8)
+#define RUNTIME_FLAGS UINT32_C(0x00508000)
+#define FIGHTER0_RECORD UINT32_C(0x00500804)
+#define FIGHTER1_RECORD UINT32_C(0x00500808)
+#define RUN_MODE UINT32_C(0x0050002b)
+#define RUN_PHASE UINT32_C(0x00500031)
+#define MODE_INDEX UINT32_C(0x00500048)
+#define MODE_HANDLERS UINT32_C(0x0003178c)
+#define MODE_COUNTER UINT32_C(0x0050004a)
+#define SOUND_LATCH UINT32_C(0x01c00008)
+
+/* Event bits 0x2ab94 services before the phase check. */
+#define PENDING_EVENT_BITS UINT32_C(0x000fe700)
+/* Task bits whose helpers run before 0x2ab94 is called. */
+#define PRE_EVENT_BITS UINT32_C(0x01a00000)
+
+#define G(n) cpu->registers[16u + (n)]
+
+static vf2_status read_u8(vf2_model2a *machine, uint32_t address, uint32_t *value)
+{
+    uint8_t byte = 0u;
+    const vf2_status status = vf2_model2a_read(machine, address, &byte, 1u);
+
+    *value = byte;
+    return status;
+}
+
+static vf2_status write_u8(vf2_model2a *machine, uint32_t address, uint32_t value)
+{
+    const uint8_t byte = (uint8_t)value;
+
+    return vf2_model2a_write(machine, address, &byte, 1u);
+}
+
+static vf2_status write_halfword(vf2_model2a *machine, uint32_t address, uint32_t value)
+{
+    const uint8_t bytes[2] = {(uint8_t)value, (uint8_t)(value >> 8u)};
+
+    return vf2_model2a_write(machine, address, bytes, sizeof(bytes));
+}
+
+static vf2_status read_halfword(vf2_model2a *machine, uint32_t address, uint32_t *value)
+{
+    uint8_t bytes[2] = {0u, 0u};
+    const vf2_status status = vf2_model2a_read(machine, address, bytes, sizeof(bytes));
+
+    *value = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8u);
+    return status;
+}
+
+static void set_bit_condition(vf2_i960_cpu *cpu, int bit_set)
+{
+    cpu->arithmetic_control =
+        (cpu->arithmetic_control & ~UINT32_C(7)) | (bit_set ? 2u : 0u);
+    cpu->compare_result =
+        bit_set ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE;
+}
+
+static vf2_status finish(vf2_model2a *machine, vf2_i960_cpu *cpu,
+                         uint64_t instructions, uint64_t nested)
+{
+    cpu->executed_instructions += instructions;
+    cpu->procedure_calls += nested;
+    cpu->procedure_returns += nested;
+    if (nested != 0u &&
+        cpu->local_frame_depth + 1u > cpu->maximum_local_frame_depth) {
+        cpu->maximum_local_frame_depth = cpu->local_frame_depth + 1u;
+    }
+    return vf2_i960_cpu_return_procedure(cpu, machine);
+}
+
+/* Down-counter at task + offset: if nonzero, store it minus one as a
+ * halfword, and add the step's instructions to *instructions. */
+static vf2_status count_down(vf2_model2a *machine, uint32_t address,
+                             uint64_t *instructions)
+{
+    uint32_t value = 0u;
+    vf2_status status = read_u8(machine, address, &value);
+
+    if (status != VF2_OK) {
+        return status;
+    }
+    *instructions += 4u;
+    if (value != 0u) {
+        *instructions += 1u;
+        status = write_halfword(machine, address, value - 1u);
+    }
+    return status;
+}
+
+vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
+                                        vf2_i960_cpu *cpu)
+{
+    uint32_t runtime = 0u;
+    uint32_t task_word = 0u;
+    uint32_t run_mode = 0u;
+    uint32_t phase = 0u;
+    uint32_t mode_index = 0u;
+    uint32_t handler = 0u;
+    uint32_t fighter0 = 0u;
+    uint32_t fighter1 = 0u;
+    uint32_t head = 0u;
+    uint32_t tail = 0u;
+    uint32_t counter = 0u;
+    uint64_t helper = 0u;
+    uint32_t task = 0u;
+    int bit26 = 0;
+    vf2_status status = VF2_OK;
+
+    if (machine == NULL || cpu == NULL || cpu->ip != DISPLAY_TASK_ENTRY ||
+        cpu->local_frame_depth == 0u) {
+        return VF2_ERROR_INVALID_ARGUMENT;
+    }
+    task = G(13);
+
+    /* Every read that decides the path comes first, so a refusal leaves
+     * the machine untouched. */
+    status = vf2_model2a_read_u32(machine, RUNTIME_FLAGS, &runtime);
+    if (status != VF2_OK) {
+        return status;
+    }
+    if ((runtime & (1u << 5u)) != 0u) {
+        set_bit_condition(cpu, 1);
+        return finish(machine, cpu, 3u, 0u);
+    }
+    status = vf2_model2a_read_u32(machine, task, &task_word);
+    if (status == VF2_OK) status = read_u8(machine, RUN_MODE, &run_mode);
+    if (status == VF2_OK) status = read_u8(machine, RUN_PHASE, &phase);
+    if (status == VF2_OK) status = read_u8(machine, MODE_INDEX, &mode_index);
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(machine, MODE_HANDLERS + mode_index * 4u, &handler);
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    bit26 = (task_word & (1u << 26u)) != 0u;
+    if ((task_word & (1u << 30u)) == 0u ||
+        (task_word & (PRE_EVENT_BITS | PENDING_EVENT_BITS)) != 0u ||
+        (run_mode != 2u && run_mode != 3u && (phase == 8u || phase == 9u)) ||
+        (!bit26 && handler != UINT32_C(0x0002db88) &&
+         handler != UINT32_C(0x0002db8c) && handler != UINT32_C(0x0002db90))) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+
+    /* 0x2ab94 */
+    status = vf2_model2a_read_u32(machine, FIGHTER0_RECORD, &fighter0);
+    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, FIGHTER1_RECORD, &fighter1);
+    if (status == VF2_OK) status = read_u8(machine, task + 0x5bu, &head);
+    if (status == VF2_OK) status = read_u8(machine, task + 0x6cu, &tail);
+    if (status != VF2_OK) {
+        return status;
+    }
+    G(7) = fighter0;
+    G(8) = fighter1;
+    helper = 5u;
+    status = count_down(machine, task + 0x6du, &helper);
+    if (status == VF2_OK) status = count_down(machine, task + 0x6eu, &helper);
+    if (status != VF2_OK) {
+        return status;
+    }
+    helper += 10u; /* the ten pending-event bit tests */
+    helper += run_mode == 2u ? 3u : run_mode == 3u ? 5u : 10u;
+
+    /* 0x2b154: flush one queued event byte to the sound latch. */
+    helper += 1u;
+    if (head != tail) {
+        uint32_t event = 0u;
+        status = read_u8(machine, task + 0x5cu + tail, &event);
+        if (status != VF2_OK) {
+            return status;
+        }
+        tail = (tail + 1u) & 15u;
+        status = write_u8(machine, SOUND_LATCH, event);
+        if (status != VF2_OK) {
+            return status;
+        }
+        helper += 4u;
+    }
+    status = write_u8(machine, task + 0x5bu, head);
+    if (status == VF2_OK) status = write_u8(machine, task + 0x6cu, tail);
+    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, task, task_word);
+    if (status != VF2_OK) {
+        return status;
+    }
+    helper += 4u;
+
+    set_bit_condition(cpu, bit26);
+    if (bit26) {
+        return finish(machine, cpu, 8u + helper + 2u, 1u);
+    }
+
+    /* Mode handler stub: b 0x2dae8; ldis; lda -1; stis; ret. */
+    status = read_halfword(machine, MODE_COUNTER, &counter);
+    if (status == VF2_OK) {
+        status = write_halfword(machine, MODE_COUNTER, (counter - 1u) & 0xffffu);
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    /* bbs, ldob, ld, callx, the five-instruction stub and the final ret. */
+    return finish(machine, cpu, 8u + helper + 5u + 5u, 2u);
+}

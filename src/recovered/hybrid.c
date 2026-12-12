@@ -5774,10 +5774,7 @@ static vf2_status hybrid_execute_player_28780(
     uint32_t offset = 0u;
     uint8_t type = 0u;
     uint8_t table_index = 0u;
-    uint32_t last_value = 0u;
-    uint32_t last_offset = 0u;
-    uint8_t last_type = 0u;
-    uint8_t last_index = 0u;
+    uint64_t instructions = 0u;
     size_t cell = 0u;
     vf2_status status = VF2_OK;
 
@@ -5811,9 +5808,12 @@ static vf2_status hybrid_execute_player_28780(
     g5 = cpu->registers[VF2_I960_G0_REGISTER + 5u];
     output_start = g5;
 
-    /* cmpobe does not update the i960 arithmetic condition.  On the
-     * observed entry it is EQUAL, so the following bg at 0x2879c is never
-     * taken: every non-type-4 cell consumes one byte from g3. */
+    /* 0x28794: cmpobe 4 sets the condition, so the bg after it takes the
+     * types below 4 (type 3 stores zero, the others skip a word); types
+     * above 4 consume one table byte from g3. Per-cell costs, loop tail
+     * included: type 4 = 9, types 0..2 = 10, type 3 = 11, type 5 = 15,
+     * types 6+ = 17. */
+    instructions = UINT64_C(5);
     for (cell = 0u; status == VF2_OK && cell < 60u; ++cell) {
         status = hybrid_read_u8(machine, g4, &type);
         if (status != VF2_OK) {
@@ -5825,15 +5825,14 @@ static vf2_status hybrid_execute_player_28780(
                 status = vf2_model2a_write_u32(machine, g5, value);
             }
             g2 += UINT32_C(4);
-            offset = UINT32_C(4);
+            instructions += UINT64_C(9);
         } else if (type < 4u) {
-            table_index = 0u;
-            offset = type == 3u ? 0u : UINT32_C(4);
             if (type == 3u) {
-                value = 0u;
                 status = vf2_model2a_write_u32(machine, g5, 0u);
+                instructions += UINT64_C(11);
             } else {
                 g2 += UINT32_C(4);
+                instructions += UINT64_C(10);
             }
         } else {
             status = hybrid_read_u8(machine, g3, &table_index);
@@ -5846,22 +5845,21 @@ static vf2_status hybrid_execute_player_28780(
             }
             if (type == 5u) {
                 offset = (uint32_t)table_index << 2u;
+                instructions += UINT64_C(15);
             } else {
                 index = (uint32_t)table_index;
                 offset = (index * UINT32_C(3)) << 2u;
+                instructions += UINT64_C(17);
             }
             g2 += offset;
         }
-        last_value = value;
-        last_offset = offset;
-        last_type = type;
-        last_index = table_index;
         ++g4;
         g5 += UINT32_C(4);
     }
     if (status != VF2_OK) {
         return status;
     }
+    /* 0x28810: rewind, then convert the first 36 words to halfwords. */
     g5 = output_start;
     for (cell = 0u; status == VF2_OK && cell < 36u; ++cell) {
         status = vf2_model2a_read_u32(machine, g5, &value);
@@ -5878,27 +5876,19 @@ static vf2_status hybrid_execute_player_28780(
     if (status != VF2_OK) {
         return status;
     }
+    instructions += UINT64_C(3) + UINT64_C(6) * UINT64_C(36) + UINT64_C(2) +
+                    UINT64_C(2);
     g5 = output_start;
-    cpu->registers[3u] = last_type == 3u ? 0u : cpu->registers[3u];
-    cpu->registers[4u] = last_offset;
-    cpu->registers[6u] = last_type;
-    cpu->registers[11u] = last_index;
-    cpu->registers[14u] = last_value;
-    cpu->registers[15u] = player_flags;
     cpu->registers[VF2_I960_G0_REGISTER + 1u] = 0u;
     cpu->registers[VF2_I960_G0_REGISTER + 2u] = g2;
     cpu->registers[VF2_I960_G0_REGISTER + 3u] = g3;
     cpu->registers[VF2_I960_G0_REGISTER + 4u] = g4;
     cpu->registers[VF2_I960_G0_REGISTER + 5u] = g5;
-    cpu->registers[12u] = 0u;
-    cpu->registers[13u] = converted;
-    if (player == UINT32_C(0x00512980)) {
-        cpu->arithmetic_control &= ~UINT32_C(7);
-        cpu->compare_result = VF2_I960_COMPARE_NONE;
-    }
+    /* ld (g7); bbs 6 not taken (checked above): the condition is NONE. */
+    cpu->arithmetic_control &= ~UINT32_C(7);
+    cpu->compare_result = VF2_I960_COMPARE_NONE;
     cpu->ip = UINT32_C(0x0002826c);
-    cpu->executed_instructions += player == UINT32_C(0x00512980)
-        ? UINT64_C(1053) : UINT64_C(1024);
+    cpu->executed_instructions += instructions;
     status = vf2_i960_cpu_return_procedure(cpu, machine);
     if (status == VF2_OK) {
         ++cpu->executed_instructions;
@@ -5936,8 +5926,7 @@ static vf2_status hybrid_execute_player_2826c_to_27d90(
 
     if (machine == NULL || cpu == NULL ||
         cpu->ip != UINT32_C(0x0002826c) ||
-        player == 0u || scratch == 0u || cpu->local_frame_depth < 5u ||
-        cpu->compare_result != VF2_I960_COMPARE_EQUAL) {
+        player == 0u || scratch == 0u || cpu->local_frame_depth < 5u) {
         return VF2_ERROR_UNSUPPORTED;
     }
     status = hybrid_read_u16(machine, player + UINT32_C(0x1aa), &counter);
