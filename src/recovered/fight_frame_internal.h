@@ -219,6 +219,13 @@ vf2_status fr_coli_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
 void fr_sampling_task_51e7c(fr_ctx *x);
 vf2_status fr_sampling_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
 
+/* fight_frame_info.c: get_game_info (0x1645c), each fighter's view of
+ * itself and its opponent. Supported unless a fighter's 0x821 index is
+ * past get_my_info's jump table; the check writes nothing. */
+void fr_game_info_task_1645c(fr_ctx *x);
+int fr_game_info_task_supported(fr_ctx *x);
+vf2_status fr_game_info_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
+
 /* Selector 9 phase 2, the round setup (fight_frame_round.c). */
 int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_round_dispatch_a6c0(vf2_model2a *m, vf2_i960_cpu *cpu);
