@@ -298,15 +298,26 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
 
     const uint32_t player = FR_G(&x, 7);
     const uint32_t event = fr_ld(&x, player + 0x82cu);
-    if (x.status != VF2_OK || fr_ldob(&x, event) != 0u || x.status != VF2_OK)
-        return VF2_ERROR_UNSUPPORTED;
+    const uint32_t opcode = fr_ldob(&x, event);
+    unsigned event_test_steps = 0u;
+    if (opcode != 0u) {
+        uint32_t due = fr_ldob(&x, event + 1u) | (fr_ldob(&x, event + 2u) << 8);
+        event_test_steps = 8u;
+        if (fr_ld(&x, 0x500068u) & (1u << 20u)) {
+            due <<= 1;
+            ++event_test_steps;
+        }
+        if (fr_ldos(&x, player + 0x1aau) >= due)
+            return VF2_ERROR_UNSUPPORTED;
+    }
+    if (x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
     animation_action_windows(&x, player);
     fr_n(&x, 3u);
     if (fr_ldob(&x, fr_ld(&x, 0x50016cu) + 0x3351u) & 64u)
         animation_special_windows(&x, player);
 
     FR_G(&x, 4) = event;
-    fr_n(&x, 3u);
+    fr_n(&x, 3u + event_test_steps);
     fr_st(&x, player + 0x82cu, event);
     uint32_t state = fr_ld(&x, player + 0x1a4u);
     fr_n(&x, 3u);

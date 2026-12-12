@@ -20,7 +20,7 @@ static int active_fighter_context(vf2_model2a *machine, const vf2_i960_cpu *cpu)
         return 0;
     return vf2_model2a_read(machine, 0x00500054u, &stage, 1u) == VF2_OK &&
            vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK &&
-           stage == 2u && ((phase >= 4u && phase <= 14u) || phase == 17u) &&
+           stage == 2u && ((phase >= 2u && phase <= 14u) || phase == 17u) &&
            vf2_model2a_read_u32(machine, 0x00500804u, &player[0]) == VF2_OK &&
            vf2_model2a_read_u32(machine, 0x00500808u, &player[1]) == VF2_OK &&
            player[0] != 0u && player[1] != 0u && player[0] != player[1] &&

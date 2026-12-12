@@ -6215,7 +6215,7 @@ static int active_display_needs_diagnostic(vf2_model2a *machine, const vf2_i960_
            cpu->local_frame_depth == 2u && cpu->registers[29] == 0x00515b00u &&
            vf2_model2a_read(machine, 0x00500054u, &stage, 1u) == VF2_OK && stage == 2u &&
            vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK &&
-           ((phase >= 4u && phase <= 14u) || phase == 17u);
+           ((phase >= 3u && phase <= 14u) || phase == 17u);
 }
 
 static vf2_status
