@@ -2033,7 +2033,7 @@ static void test_game_info_bit31_native_dispatch(void) {
     /* The translated task (fight_frame_info.c) runs the real routines, not
      * the fixture's stubs; the count is the reference stepper's on the real
      * ROM with the same RAM. */
-    CHECK(report.recovered_instruction_count == UINT64_C(679));
+    CHECK(report.recovered_instruction_count == UINT64_C(701));
     CHECK(report.recovered_procedure_calls == UINT64_C(12));
     CHECK(report.recovered_procedure_returns == UINT64_C(13));
     CHECK(cpu.ip == UINT32_C(0x00010dcc));
@@ -2055,7 +2055,7 @@ static void test_game_info_positive_admission_controls(void) {
         {UINT32_C(0x00000014), UINT32_C(0x00000000), UINT32_C(4), UINT64_C(609)},
         {UINT32_C(0x00000018), UINT32_C(0x00000000), UINT32_C(0), UINT64_C(609)},
         {UINT32_C(0x0000001c), UINT32_C(0x00000000), UINT32_C(3), UINT64_C(609)},
-        {UINT32_C(0x0000000e), UINT32_C(0x00000000), UINT32_C(9), UINT64_C(622)},
+        {UINT32_C(0x0000000e), UINT32_C(0x00000000), UINT32_C(9), UINT64_C(653)},
         {UINT32_C(0x00000004), UINT32_C(0x00000010), UINT32_C(0), UINT64_C(609)}
     };
     const uint32_t fighter0 = UINT32_C(0x00502000);

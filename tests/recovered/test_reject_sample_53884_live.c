@@ -211,6 +211,12 @@ static int check_premises(uint8_t r0, uint8_t r1, uint8_t t0, uint8_t t1) {
         MISS_HI != t0 && MISS_HI != t1, "L6 sample is not a miss");
     PREMISE(MISS_LO != 8u && MISS_LO != r0 && MISS_LO != r1 &&
         MISS_LO != t0 && MISS_LO != t1, "L6G sample is not a miss");
+    PREMISE((unsigned)r1 >= (unsigned)r0 + 2u && (unsigned)t1 >= (unsigned)t0 + 2u,
+        "a range has no inner value (L3I/L5I need one)");
+    PREMISE((r0 + r1) / 2u != 8u && (t0 + t1) / 2u != 8u,
+        "a range's midpoint is the sentinel");
+    PREMISE(MISS_HI > t1 && MISS_HI > r1, "L6 sample is inside a range");
+    PREMISE(MISS_LO < t0 && MISS_LO > r1, "L6G sample is inside a range");
     PREMISE(t0 < MISS_HI, "L6 polarity is not LESS");
     PREMISE(t0 > MISS_LO, "L6G polarity is not GREATER");
 #undef PREMISE
@@ -345,16 +351,22 @@ int main(int argc, char **argv) {
             UINT32_C(8), R13_SENTINEL, R14_SENTINEL, R15_SENTINEL,
             UINT64_C(4), VF2_I960_COMPARE_EQUAL, 2u, UINT8_C(8),
             "L1-sentinel");
-        /* L2: first-pair cmpo hit (sample == mem[0x50911]). */
+        /* L2: sample at the top of the first range (== mem[0x50911]). */
         oracle_leg(rom, rom_sz, r1,
             UINT32_C(0xff), R13_SENTINEL, (uint32_t)r0, (uint32_t)r1,
             UINT64_C(11), VF2_I960_COMPARE_EQUAL, 2u, UINT8_C(0xff),
             "L2-pair0-cmpo");
-        /* L3: first-pair concmpo hit (sample == mem[0x50910] only). */
+        /* L3: sample at the bottom of the first range (== mem[0x50910]). */
         oracle_leg(rom, rom_sz, r0,
             UINT32_C(0xff), R13_SENTINEL, (uint32_t)r0, (uint32_t)r1,
             UINT64_C(11), VF2_I960_COMPARE_EQUAL, 2u, UINT8_C(0xff),
             "L3-pair0-conccmpo");
+        /* L3I: strictly inside the first range, r0 < sample < r1:
+         * cmpo r15 is GREATER, concmpo r14 then gives EQUAL. */
+        oracle_leg(rom, rom_sz, (uint8_t)((r0 + r1) / 2u),
+            UINT32_C(0xff), R13_SENTINEL, (uint32_t)r0, (uint32_t)r1,
+            UINT64_C(11), VF2_I960_COMPARE_EQUAL, 2u, UINT8_C(0xff),
+            "L3I-pair0-inside");
         /* L4: second-pair cmpo hit. */
         oracle_leg(rom, rom_sz, t1,
             UINT32_C(0xff), (uint32_t)TBL_INDEX, (uint32_t)t0, (uint32_t)t1,
@@ -365,12 +377,17 @@ int main(int argc, char **argv) {
             UINT32_C(0xff), (uint32_t)TBL_INDEX, (uint32_t)t0, (uint32_t)t1,
             UINT64_C(17), VF2_I960_COMPARE_EQUAL, 2u, UINT8_C(0xff),
             "L5-pair1-conccmpo");
-        /* L6: full miss above the table byte -> CC LESS. */
+        /* L5I: strictly inside the second range. */
+        oracle_leg(rom, rom_sz, (uint8_t)((t0 + t1) / 2u),
+            UINT32_C(0xff), (uint32_t)TBL_INDEX, (uint32_t)t0, (uint32_t)t1,
+            UINT64_C(17), VF2_I960_COMPARE_EQUAL, 2u, UINT8_C(0xff),
+            "L5I-pair1-inside");
+        /* L6: above both ranges: cmpo leaves LESS, concmpo keeps it. */
         oracle_leg(rom, rom_sz, MISS_HI,
             (uint32_t)MISS_HI, (uint32_t)TBL_INDEX, (uint32_t)t0, (uint32_t)t1,
             UINT64_C(16), VF2_I960_COMPARE_LESS, 4u, MISS_HI,
             "L6-miss-less");
-        /* L6G: full miss below the table byte -> CC GREATER. */
+        /* L6G: between the ranges, below mem[0x50912+idx*2]: GREATER. */
         oracle_leg(rom, rom_sz, MISS_LO,
             (uint32_t)MISS_LO, (uint32_t)TBL_INDEX, (uint32_t)t0, (uint32_t)t1,
             UINT64_C(16), VF2_I960_COMPARE_GREATER, 1u, MISS_LO,

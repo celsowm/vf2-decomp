@@ -332,8 +332,9 @@ int vf2_test_i960_executor(void)
     }
     vf2_model2a_shutdown(&machine);
 
-    /* Conditional compare preserves equality and otherwise replaces the
-     * condition code with the second signed/ordinal comparison. */
+    /* Conditional compare, per the i960 Jx manual: a LESS code is kept;
+     * otherwise the code becomes EQUAL when src1 <= src2, else GREATER.
+     * That makes cmp/concmp a range check. */
     memset(image, 0xff, sizeof(image));
     write_le32(image + 0u, UINT32_C(0x5a03e083)); /* cmpi r3, r15 */
     write_le32(image + 4u, UINT32_C(0x5a012183)); /* concmpi r3, r4 */
@@ -354,7 +355,7 @@ int vf2_test_i960_executor(void)
         return 36;
     }
     status = vf2_i960_step(&cpu, &machine, NULL);
-    if (status != VF2_OK || cpu.compare_result != VF2_I960_COMPARE_LESS) {
+    if (status != VF2_OK || cpu.compare_result != VF2_I960_COMPARE_EQUAL) {
         vf2_model2a_shutdown(&machine);
         return 37;
     }
@@ -367,7 +368,18 @@ int vf2_test_i960_executor(void)
     }
     cpu.registers[4] = UINT32_MAX;
     status = vf2_i960_step(&cpu, &machine, NULL);
-    if (status != VF2_OK || cpu.compare_result != VF2_I960_COMPARE_EQUAL) {
+    if (status != VF2_OK || cpu.compare_result != VF2_I960_COMPARE_GREATER) {
+        vf2_model2a_shutdown(&machine);
+        return 39;
+    }
+    cpu.ip = 0u;
+    cpu.registers[15] = 5u;
+    cpu.registers[4] = 0u;
+    status = vf2_i960_step(&cpu, &machine, NULL);
+    if (status == VF2_OK) {
+        status = vf2_i960_step(&cpu, &machine, NULL);
+    }
+    if (status != VF2_OK || cpu.compare_result != VF2_I960_COMPARE_LESS) {
         vf2_model2a_shutdown(&machine);
         return 39;
     }

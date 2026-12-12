@@ -35,7 +35,7 @@
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
 #define EXPECTED_TIMER_BLOCKS ((size_t)19203u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20772232)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20775202)
 /* The camera task's body, refused while the camera runs the round-start
  * sweep (mode 15), which has no translation yet. */
 #define NEXT_TASK UINT32_C(0x0001d458)
