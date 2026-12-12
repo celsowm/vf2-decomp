@@ -26932,7 +26932,7 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
                  (move == 0x015eu && state == 0x103u && hp_scale == 30u))) ||
                (attacker == 0x00510980u &&
                 ((move == 0x0014u && (state == 0x4u || state == 0x20005u) && hp_scale == 12u) ||
-                 (move == 0x002du && (state == 0x2000u || state == 0x200u) && hp_scale == 20u)));
+                 (move == 0x002du && (state == 0x2000u || state == 0x200u || state == 0x123u) && hp_scale == 20u)));
     if (scan == 2u)
         return attacker == 0x00512980u &&
                ((hp_scale == 10u &&
@@ -26941,7 +26941,7 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
                 (hp_scale == 20u && move == 0x0162u && state == 0x101u));
     if (scan == 4u)
         return attacker == 0x00512980u && move == 0x017du &&
-               state == 0x10123u && hp_scale == 40u;
+               (state == 0x10123u || state == 0x14221u) && hp_scale == 40u;
     if (scan != 0u) return false;
     if (attacker == 0x00510980u && move == 0x0012u && (state == 0x103u || state == 0x20004u))
         return hp_scale == 12u;
@@ -30136,6 +30136,19 @@ bit13_skip:
             return VF2_ERROR_UNSUPPORTED;
         }
         body += UINT64_C(1);
+        if (measured_stage_two && scan821 == 4u &&
+            (flags_g8 & 0x14000u) != 0u) {
+            /* Airborne contact checks the receive mask, not the guard
+             * cursor. An open receive mask reduces damage by a quarter. */
+            body += UINT64_C(7); /* ld/ldob/compare, bit16 jump, lda/and/compare */
+            if ((flags_g8 & 0x10000u) == 0u) body += UINT64_C(1);
+            if ((half & 0x264fu) == 0u) {
+                g0 = 0x23d59u;
+                r11 -= r11 >> 2u;
+                body += UINT64_C(4);
+            }
+            goto coli_22bc0_common;
+        }
         /* v0381: the half word feeds only the mask below (r5 dies at
          * the 0x22b6c join); the 0xffff gate was over-narrow for the
          * live midbody shape (half 0x21e8, mask 0x1b0). */
@@ -30381,10 +30394,11 @@ coli_22bc0_common:
                      * instructions represented by the generic join
                      * composition; the 108-step live witness pins this
                      * accounting correction. */
-                    if (!(measured_stage_two && scan821 == 4u && flags_g8 == 0x10123u))
+                    if (!(measured_stage_two && scan821 == 4u))
                         body -= UINT64_C(9);
                     if (cc_out != NULL) {
-                        *cc_out = VF2_I960_COMPARE_EQUAL;
+                        *cc_out = measured_stage_two && scan821 == 4u && r11 < 40u ?
+                            VF2_I960_COMPARE_GREATER : VF2_I960_COMPARE_EQUAL;
                     }
                     if (g0_out != NULL) {
                         *g0_out = g05_result;
@@ -30464,9 +30478,10 @@ coli_22bc0_common:
                          * instructions from the generic accounting. */
                         body += UINT64_C(9);
                     }
-                    if (measured_stage_two && scan821 == 4u && flags_g8 == 0x10123u) {
+                    if (measured_stage_two && scan821 == 4u) {
                         if (calls_out != NULL) *calls_out = 6u;
                         if (rets_out != NULL) *rets_out = 6u;
+                        if (flags_g8 == 0x14221u) --body; /* direct airborne receive */
                     }
                     *body_out = body;
                     return VF2_OK;
