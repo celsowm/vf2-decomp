@@ -24,6 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "tgp_lle.h"
+#include "vf2/hybrid/frame_wait.h"
 #include "vf2/i960/executor.h"
 #include "vf2/i960/snapshot.h"
 #include "vf2/model2a.h"
@@ -200,11 +202,113 @@ cleanup:
     vf2_i960_snapshot_destroy(&fight);
 }
 
+/* The short no-device test above has a stale sphere table. This independent
+ * diagnostic enables the tool-only TGP after stage-2 initialization, using
+ * the booted device from fighter select. The CPU reached this checkpoint
+ * without that device, so this is not a full hardware match from reset. */
+static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
+                                     vf2_i960_cpu *native_cpu,
+                                     vf2_native_runtime_state *state,
+                                     const char *rom_directory,
+                                     const char *select_fixture)
+{
+    static vf2_tgp_lle device[2];
+    vf2_model2a *machines[] = {&reference_machine, &native_machine};
+    vf2_hybrid_frame_wait_state wait;
+    vf2_native_differential_report report;
+    uint8_t *tables = NULL;
+    size_t tables_size = 0u;
+    char sidecar[4096];
+    unsigned frame;
+    unsigned live_frames = 0u;
+    uint8_t phase = 0u;
+    uint32_t opponent = 0u;
+    uint32_t flags = 0u;
+    const int length = snprintf(sidecar, sizeof(sidecar), "%s.tgp", select_fixture);
+
+    if (length < 0 || (size_t)length >= sizeof(sidecar) ||
+        vf2_romset_build_region(rom_directory, VF2_REGION_COPRO_TGP_TABLES,
+                                &tables, &tables_size) != VF2_OK) {
+        printf("stage-two TGP diagnostic skipped: device tables unavailable\n");
+        free(tables);
+        return;
+    }
+    for (unsigned i = 0; i < 2u; ++i) {
+        vf2_tgp_lle_init(&device[i], tables, tables_size);
+        if (vf2_tgp_lle_read_file(&device[i], sidecar) != VF2_OK) {
+            printf("stage-two TGP diagnostic skipped: missing fixture sidecar\n");
+            goto cleanup_tgp;
+        }
+        CHECK(vf2_tgp_lle_attach(&device[i], machines[i]) == VF2_OK);
+        if (failures != 0) goto cleanup_tgp;
+    }
+    for (frame = 0u; frame < 240u; ++frame) {
+        CHECK(vf2_model2a_read(&native_machine, UINT32_C(0x00500030),
+                               &phase, sizeof(phase)) == VF2_OK);
+        if (phase == 9u || failures != 0) break;
+        if (!next_fight_frame(reference_cpu, native_cpu, state)) {
+            CHECK(0);
+            goto cleanup_tgp;
+        }
+    }
+    CHECK(phase == 9u);
+    CHECK(vf2_model2a_read_u32(&native_machine, UINT32_C(0x00500808),
+                               &opponent) == VF2_OK);
+    CHECK(vf2_model2a_read_u32(&native_machine, opponent, &flags) == VF2_OK);
+    CHECK((flags & (UINT32_C(1) << 5u)) == 0u);
+    if (failures != 0) goto cleanup_tgp;
+
+    /* The first live sweep starts the side tasks. The second already
+     * enters their per-frame bodies. Stop at the CPU opponent; only
+     * the human-side wrapper is recovered on this path. */
+    CHECK(next_fight_frame(reference_cpu, native_cpu, state));
+    CHECK(vf2_native_differential_run_until(
+        &reference_machine, reference_cpu, &native_machine, native_cpu,
+        state, UINT32_C(0x0003d44c), 6u, &report) == VF2_OK);
+    CHECK(report.reached_stop && report.diff.equal);
+    CHECK(report.reference_instructions_executed == UINT64_C(136));
+    CHECK(report.native_recovered_instructions == UINT64_C(136));
+    if (failures != 0) goto cleanup_tgp;
+
+    /* Check that the reference stays in phase 9 instead of merely
+     * crossing the phase-9 marker before an automatic result. */
+    CHECK(vf2_hybrid_frame_wait_initialize(&wait, 4u) == VF2_OK);
+    for (unsigned step = 0u; failures == 0 && live_frames < 30u &&
+                             step < 4000000u; ++step) {
+        vf2_hybrid_frame_wait_report wait_report;
+
+        CHECK(vf2_hybrid_frame_wait_observe(&reference_machine, reference_cpu,
+                                           &wait, &wait_report) == VF2_OK);
+        if (wait_report.interrupt_injected) continue;
+        if (reference_cpu->ip == UINT32_C(0x0000e474)) {
+            CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
+                                   &phase, sizeof(phase)) == VF2_OK);
+            CHECK(phase == 9u);
+            ++live_frames;
+        }
+        CHECK(vf2_i960_step(reference_cpu, &reference_machine, NULL) == VF2_OK);
+    }
+    CHECK(live_frames == 30u);
+    CHECK(device[0].unimplemented == 0u && device[1].unimplemented == 0u);
+    if (failures == 0) {
+        printf("stage-two TGP diagnostic: 30 consecutive reference fight "
+               "frames; native lockstep through human-side dispatch to "
+               "opponent AI at 0x3d44c\n");
+    }
+
+cleanup_tgp:
+    vf2_tgp_lle_detach(&reference_machine);
+    vf2_tgp_lle_detach(&native_machine);
+    free(tables);
+}
+
 /* Advance from the natural win into the phase-zero setup without an
  * interpreter handoff until the synchronous fighter bootstraps. */
 static void check_stage_two_setup(vf2_i960_cpu *reference_cpu,
                                   vf2_i960_cpu *native_cpu,
-                                  vf2_native_runtime_state *state)
+                                  vf2_native_runtime_state *state,
+                                  const char *rom_directory,
+                                  const char *select_fixture)
 {
     vf2_native_differential_report dispatch;
     vf2_native_differential_report fighter;
@@ -325,7 +429,25 @@ static void check_stage_two_setup(vf2_i960_cpu *reference_cpu,
     if (failures == 0) {
         printf("native-select-lockstep: phase zero complete: 121550 native "
                "instructions to stage 2 phase 1\n");
-        check_stage_two_control(reference_cpu, native_cpu, state);
+        vf2_i960_snapshot stage_two;
+        const vf2_native_runtime_state start_state = *state;
+
+        vf2_i960_snapshot_init(&stage_two);
+        CHECK(vf2_i960_snapshot_capture(&stage_two, reference_cpu,
+                                        &reference_machine) == VF2_OK);
+        if (failures == 0) check_stage_two_control(reference_cpu, native_cpu, state);
+        if (failures == 0) {
+            CHECK(vf2_i960_snapshot_restore(&stage_two, reference_cpu,
+                                            &reference_machine) == VF2_OK);
+            CHECK(vf2_i960_snapshot_restore(&stage_two, native_cpu,
+                                            &native_machine) == VF2_OK);
+            *state = start_state;
+            if (failures == 0) {
+                check_stage_two_with_tgp(reference_cpu, native_cpu, state,
+                                         rom_directory, select_fixture);
+            }
+        }
+        vf2_i960_snapshot_destroy(&stage_two);
     }
 }
 
@@ -769,7 +891,8 @@ int main(int argc, char **argv)
             CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500054),
                                    &stage, sizeof(stage)) == VF2_OK && stage == 2u);
             if (failures == 0) {
-                check_stage_two_setup(&reference_cpu, &native_cpu, &state);
+                check_stage_two_setup(&reference_cpu, &native_cpu, &state,
+                                      argv[1], fixture);
             }
         }
     }

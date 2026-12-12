@@ -1259,7 +1259,10 @@ if(VF2_BUILD_TESTS)
     vf2_set_project_warnings(vf2_player_142c0_live_tests)
     add_test(NAME vf2_player_142c0_live COMMAND vf2_player_142c0_live_tests)
 
-    add_executable(vf2_native_select_lockstep_tests tests/recovered/test_native_select_lockstep.c)
+    add_executable(vf2_native_select_lockstep_tests
+        tests/recovered/test_native_select_lockstep.c
+        tools/vf2i960/tgp_lle.c)
+    target_include_directories(vf2_native_select_lockstep_tests PRIVATE tools/vf2i960)
     target_link_libraries(vf2_native_select_lockstep_tests PRIVATE vf2_core)
     vf2_set_project_warnings(vf2_native_select_lockstep_tests)
     add_test(NAME vf2_native_select_lockstep COMMAND vf2_native_select_lockstep_tests)

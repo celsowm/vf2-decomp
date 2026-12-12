@@ -179,6 +179,8 @@ static int native_next_round_side_task(uint32_t ip)
 #define VF2_NATIVE_KEY_BODY UINT32_C(0x0001b9dc)
 #define VF2_NATIVE_SIDE1_ENTRY UINT32_C(0x0003d06c)
 #define VF2_NATIVE_SIDE2_ENTRY UINT32_C(0x0003d0e4)
+#define VF2_NATIVE_SIDE1_BODY UINT32_C(0x0003d3e0)
+#define VF2_NATIVE_SIDE2_BODY UINT32_C(0x0003d44c)
 #define VF2_NATIVE_RECORD_ENTRY UINT32_C(0x0003a728)
 /* A task body that is a single ret; the round result installs it in the
  * slot at 0x515d00. */
@@ -7211,7 +7213,9 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
                key_task_supported(machine, cpu)) {
         status = execute_key_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_NATIVE_SIDE1_ENTRY ||
-               cpu->ip == VF2_NATIVE_SIDE2_ENTRY) {
+               cpu->ip == VF2_NATIVE_SIDE2_ENTRY ||
+               cpu->ip == VF2_NATIVE_SIDE1_BODY ||
+               cpu->ip == VF2_NATIVE_SIDE2_BODY) {
         status = execute_side_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_NATIVE_RECORD_ENTRY ||
                cpu->ip == VF2_NATIVE_RECORD_BODY) {

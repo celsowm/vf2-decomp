@@ -104,6 +104,18 @@ those spheres. The fixture restores CPU and Model 2A memory without
 attaching the reference coprocessor sidecar, so it cannot establish
 normal combat or genuine stage-2 ring-out behavior.
 
+The same test has a separate, optional coprocessor diagnostic. It
+restores the stage-2 phase-1 checkpoint and attaches the tool-only
+reference TGP from the fighter-select fixture sidecar to both
+machines. This intentionally mixed starting checkpoint is not a
+from-reset hardware match. With the device active, the opponent's
+ring-out flag is clear at phase 9, the first fight sweep matches, and
+the next sweep dispatches the human-side update and returns in
+lockstep (136 native i960-equivalent instructions through the next
+dispatch). The CPU-controlled side then reaches the unrecovered AI
+at `0x3d44c`. Continuing only the ROM reference confirms 30 sustained
+phase-9 frames. The tool-only device is not part of the native game.
+
 Existing hybrid runtime blocks still interpret some instructions
 between phases 1 and 9. The command-pattern matcher remains unsupported
 and the measured punch input is refused at `0x1b9dc` on the result route.

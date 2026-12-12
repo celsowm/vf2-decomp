@@ -14,6 +14,8 @@
 
 #define SIDE1_ENTRY UINT32_C(0x0003d06c)
 #define SIDE2_ENTRY UINT32_C(0x0003d0e4)
+#define SIDE1_BODY UINT32_C(0x0003d3e0)
+#define SIDE2_BODY UINT32_C(0x0003d44c)
 #define SIDE_PARAMS UINT32_C(0x0003bd54)
 #define SIDE_LEVELS UINT32_C(0x0004356c)
 
@@ -142,25 +144,89 @@ static void side_entry(fr_ctx *x, uint32_t own, uint32_t other,
     fr_n(x, 4u);
 }
 
+/* Human-controlled sides do not run the CPU opponent decision tree.
+ * The wrappers differ: side 1 has already exchanged g7/g8 on the
+ * stack before checking the control flag, but side 2 has not. */
+static int side_uses_ai(fr_ctx *x, uint32_t side)
+{
+    const uint32_t ctl = fr_ldob(x, UINT32_C(0x0050a0b8) + side);
+
+    if ((ctl & 1u) != 0u) {
+        return (ctl & 4u) == 0u;
+    }
+    return (fr_ld(x, fr_ld(x, UINT32_C(0x0050083c) + 4u * side)) & 8u) == 0u;
+}
+
+static void side_skip_ai(fr_ctx *x, uint32_t side)
+{
+    const uint32_t ctl = fr_ldob(x, UINT32_C(0x0050a0b8) + side);
+    const uint32_t sp = x->cpu->registers[1];
+
+    if (side == 0u) {
+        fr_st(x, sp, FR_G(x, 7));
+        fr_st(x, sp + 4u, FR_G(x, 8));
+        FR_G(x, 7) = fr_ld(x, UINT32_C(0x00500804));
+        FR_G(x, 8) = fr_ld(x, UINT32_C(0x00500808));
+        fr_n(x, 6u);
+    }
+    x->cpu->registers[4] = ctl;
+    fr_n(x, 2u);
+    if (fr_bit(x, 0u, ctl)) {
+        (void)fr_bit(x, 2u, ctl);
+        fr_n(x, 1u);
+    } else {
+        const uint32_t p = fr_ld(x, UINT32_C(0x0050083c) + 4u * side);
+        x->cpu->registers[3] = p;
+        x->cpu->registers[15] = fr_ld(x, p);
+        (void)fr_bit(x, 3u, x->cpu->registers[15]);
+        fr_n(x, 3u);
+    }
+    if (side == 0u) {
+        FR_G(x, 7) = fr_ld(x, sp + 4u);
+        FR_G(x, 8) = fr_ld(x, sp);
+        fr_n(x, 4u);
+    }
+}
+
 void fr_side_task(fr_ctx *x)
 {
-    if (x->cpu->ip == SIDE1_ENTRY) {
+    switch (x->cpu->ip) {
+    case SIDE1_ENTRY:
         side_entry(x, UINT32_C(0x00500804), UINT32_C(0x00500808), 0u,
-                   UINT32_C(0x0003d3e0), 1u);
-    } else {
+                   SIDE1_BODY, 1u);
+        break;
+    case SIDE2_ENTRY:
         side_entry(x, UINT32_C(0x00500808), UINT32_C(0x00500804), 1u,
-                   UINT32_C(0x0003d44c), 2u);
+                   SIDE2_BODY, 2u);
+        break;
+    case SIDE1_BODY:
+        side_skip_ai(x, 0u);
+        break;
+    case SIDE2_BODY:
+        side_skip_ai(x, 1u);
+        break;
     }
 }
 
 int fr_side_task_supported(fr_ctx *x)
 {
-    const uint32_t ip = x->cpu->ip;
-
-    return ip == SIDE1_ENTRY || ip == SIDE2_ENTRY;
+    switch (x->cpu->ip) {
+    case SIDE1_ENTRY:
+    case SIDE2_ENTRY:
+        return 1;
+    case SIDE1_BODY:
+    case SIDE2_BODY:
+        return !side_uses_ai(x, x->cpu->ip == SIDE1_BODY ? 0u : 1u) &&
+               x->status == VF2_OK;
+    default:
+        return 0;
+    }
 }
 
 vf2_status fr_side_task_run(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
+    fr_ctx check = {m, cpu, VF2_OK};
+
+    if (!fr_side_task_supported(&check)) return VF2_ERROR_UNSUPPORTED;
     return fr_run_entered(m, cpu, fr_side_task);
 }

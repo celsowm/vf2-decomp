@@ -25014,6 +25014,8 @@ static int hybrid_second_scheduler_task_supported(uint32_t entry_address)
     case VF2_TASK_KEY_BODY:
     case VF2_TASK_SIDE1_ENTRY:
     case VF2_TASK_SIDE2_ENTRY:
+    case UINT32_C(0x0003d3e0): /* ongoing side 1 task */
+    case UINT32_C(0x0003d44c): /* ongoing side 2 task */
     case VF2_TASK_RECORD_ENTRY:
     case VF2_TASK_RECORD_BODY:
     case VF2_TASK_REPLAY_ENTRY:
