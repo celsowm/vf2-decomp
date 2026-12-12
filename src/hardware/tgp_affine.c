@@ -3,6 +3,7 @@
 #include "tgp_sqrt.h"
 
 #include <math.h>
+#include <stdio.h>
 
 #include <string.h>
 
@@ -621,4 +622,76 @@ vf2_status vf2_tgp_affine_pose_command(vf2_tgp_affine_state *state,
         return VF2_OK;
     }
     return VF2_ERROR_UNSUPPORTED;
+}
+
+/* Opening fixture interchange. No host pointers, padding, or firmware. */
+static int affine_seed_word(FILE *file, uint32_t *word, int writing)
+{
+    uint8_t b[4];
+    if (writing) {
+        for (unsigned j = 0u; j < 4u; ++j)
+            b[j] = (uint8_t)(*word >> (8u * j));
+        return fwrite(b, 1u, sizeof(b), file) == sizeof(b);
+    }
+    if (fread(b, 1u, sizeof(b), file) != sizeof(b)) return 0;
+    *word = (uint32_t)b[0] | ((uint32_t)b[1] << 8u) |
+        ((uint32_t)b[2] << 16u) | ((uint32_t)b[3] << 24u);
+    return 1;
+}
+
+static int affine_seed_matrices(FILE *file, vf2_tgp_affine *matrices,
+                                size_t count, int writing)
+{
+    for (size_t i = 0u; i < count; ++i)
+        for (size_t j = 0u; j < VF2_TGP_AFFINE_WORDS; ++j)
+            if (!affine_seed_word(file, &matrices[i].words[j], writing)) return 0;
+    return 1;
+}
+
+static vf2_status affine_seed_file(vf2_tgp_affine_state *state,
+                                   const char *path, int writing)
+{
+    static const uint8_t magic[8] = {'V', 'F', '2', 'A', 'F', 'F', 1u, 0u};
+    uint8_t header[sizeof(magic)];
+    uint32_t depth = writing ? (uint32_t)state->depth : 0u;
+    uint32_t cursor = writing ? (uint32_t)state->motion_cursor : 0u;
+    FILE *file = fopen(path, writing ? "wb" : "rb");
+    int ok;
+    if (!file) return VF2_ERROR_IO;
+
+    ok = writing ? fwrite(magic, 1u, sizeof(magic), file) == sizeof(magic) :
+        fread(header, 1u, sizeof(header), file) == sizeof(header) &&
+            memcmp(header, magic, sizeof(header)) == 0;
+    ok = ok && affine_seed_word(file, &depth, writing) &&
+        affine_seed_word(file, &cursor, writing) &&
+        depth < VF2_TGP_AFFINE_STACK_DEPTH && cursor < VF2_TGP_AFFINE_MOTION_WORDS;
+    ok = ok && affine_seed_matrices(file, state->stack, VF2_TGP_AFFINE_STACK_DEPTH, writing) &&
+        affine_seed_matrices(file, state->units[0], VF2_TGP_AFFINE_UNIT_COUNT, writing) &&
+        affine_seed_matrices(file, state->units[1], VF2_TGP_AFFINE_UNIT_COUNT, writing) &&
+        affine_seed_matrices(file, state->inner, VF2_TGP_AFFINE_INNER_COUNT, writing);
+    if (!writing && ok) ok = fgetc(file) == EOF && !ferror(file);
+    if (fclose(file) != 0) return VF2_ERROR_IO;
+    if (!ok) return writing ? VF2_ERROR_IO : VF2_ERROR_BAD_SIZE;
+    state->depth = depth;
+    state->motion_cursor = cursor;
+    return VF2_OK;
+}
+
+vf2_status vf2_tgp_affine_seed_read(vf2_tgp_affine_state *state, const char *path)
+{
+    vf2_tgp_affine_state staged = {0};
+    vf2_status result;
+    if (!state || !path) return VF2_ERROR_INVALID_ARGUMENT;
+    result = affine_seed_file(&staged, path, 0);
+    if (result == VF2_OK) *state = staged;
+    return result;
+}
+
+vf2_status vf2_tgp_affine_seed_write(const vf2_tgp_affine_state *state, const char *path)
+{
+    vf2_tgp_affine_state staged;
+    if (!state || !path || state->depth >= VF2_TGP_AFFINE_STACK_DEPTH ||
+        state->motion_cursor >= VF2_TGP_AFFINE_MOTION_WORDS) return VF2_ERROR_INVALID_ARGUMENT;
+    staged = *state;
+    return affine_seed_file(&staged, path, 1);
 }

@@ -30,6 +30,10 @@ typedef struct vf2_tgp_affine_state {
     size_t motion_cursor;
 } vf2_tgp_affine_state;
 
+/* Portable, versioned affine seed for locally generated gameplay fixtures. */
+vf2_status vf2_tgp_affine_seed_read(vf2_tgp_affine_state *state, const char *path);
+vf2_status vf2_tgp_affine_seed_write(const vf2_tgp_affine_state *state, const char *path);
+
 void vf2_tgp_affine_initialize(vf2_tgp_affine_state *state);
 void vf2_tgp_affine_point(const uint32_t matrix[12], const uint32_t xyz[3],
                           uint32_t result[3]);

@@ -62,6 +62,8 @@
 #define DISPLAY_EVENT_BITS ((UINT32_C(1) << 13u) | (UINT32_C(1) << 16u))
 
 static int failures = 0;
+static const char *stage_two_export_prefix;
+static int stage_two_fixture_exported;
 
 #define CHECK(expression)                                                     \
     do {                                                                      \
@@ -783,6 +785,48 @@ done:
     vf2_i960_snapshot_destroy(&initial);
 }
 
+/* Translate only the semantic state used by the native FIFO, not the
+ * interpreter's execution state or the C layout of its checkpoint. */
+static int seed_affine(vf2_tgp_affine_state *seed, const vf2_tgp_lle *source)
+{
+    const uint32_t pointer = source->data[0x3fu];
+    if (pointer < 0x1a0u || (pointer - 0x1a0u) % 12u != 0u ||
+        (pointer - 0x1a0u) / 12u >= VF2_TGP_AFFINE_STACK_DEPTH)
+        return 0;
+    memcpy(seed->stack, source->data + 0x3a0u, sizeof(seed->stack));
+    memcpy(seed->units, source->data + 0x220u, sizeof(seed->units));
+    memcpy(seed->inner, source->data + 0x40u, sizeof(seed->inner));
+    seed->depth = (pointer - 0x1a0u) / 12u;
+    seed->motion_cursor = source->data[0x3du] % VF2_TGP_AFFINE_MOTION_WORDS;
+    return 1;
+}
+
+static void export_stage_two_fixture(const vf2_i960_cpu *reference_cpu,
+                                     const vf2_tgp_lle *device)
+{
+    char cpu_file[4096], seed_file[4096];
+    vf2_tgp_affine_state seed = {0};
+    vf2_i960_snapshot opening;
+    int nc, ns;
+    if (!stage_two_export_prefix) return;
+    nc = snprintf(cpu_file, sizeof(cpu_file), "%s.vf2snap", stage_two_export_prefix);
+    ns = snprintf(seed_file, sizeof(seed_file), "%s.vf2aff", stage_two_export_prefix);
+    CHECK(nc > 0 && ns > 0 && (size_t)nc < sizeof(cpu_file) && (size_t)ns < sizeof(seed_file));
+    CHECK(seed_affine(&seed, device));
+    if (failures != 0) return;
+    vf2_i960_snapshot_init(&opening);
+    CHECK(vf2_i960_snapshot_capture(&opening, reference_cpu, &reference_machine) == VF2_OK);
+    if (failures == 0)
+        CHECK(vf2_i960_snapshot_write_file(&opening, cpu_file) == VF2_OK);
+    vf2_i960_snapshot_destroy(&opening);
+    if (failures == 0)
+        CHECK(vf2_tgp_affine_seed_write(&seed, seed_file) == VF2_OK);
+    if (failures == 0) {
+        stage_two_fixture_exported = 1;
+        printf("Local Stage 2 opening: %s + %s\n", cpu_file, seed_file);
+    }
+}
+
 /* Start at the original Stage 2 opening, never with a modified fighter.
  * Seed only the native device's affine registers from the booted fixture.
  * Reject interpreter calls so a successful route cannot hide a fallback. */
@@ -811,11 +855,8 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
           == VF2_OK);
     CHECK(vf2_tgp_fighter_attach(&fighter_device, &native_machine, &tables) == VF2_OK);
     if (failures != 0) goto restore;
-    memcpy(fighter_device.affine.stack, devices[0].data + 0x3a0u, sizeof(fighter_device.affine.stack));
-    memcpy(fighter_device.affine.units, devices[0].data + 0x220u, sizeof(fighter_device.affine.units));
-    memcpy(fighter_device.affine.inner, devices[0].data + 0x40u, sizeof(fighter_device.affine.inner));
-    fighter_device.affine.depth = (devices[0].data[0x3fu] - 0x1a0u) / 12u;
-    fighter_device.affine.motion_cursor = devices[0].data[0x3du] % VF2_TGP_AFFINE_MOTION_WORDS;
+    CHECK(seed_affine(&fighter_device.affine, &devices[0]));
+    if (failures != 0) goto restore;
 
     interpreted_before = native_cpu->interpreted_instructions;
     native_cpu->forbid_interpreter = 1;
@@ -901,6 +942,7 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
         CHECK(vf2_tgp_lle_attach(&device[i], machines[i]) == VF2_OK);
         if (failures != 0) goto cleanup_tgp;
     }
+    export_stage_two_fixture(reference_cpu, &device[0]);
     for (unsigned route = 0u; route < 3u && failures == 0; ++route)
         check_stage_two_strict_route(reference_cpu, native_cpu, device, route);
     if (failures != 0) goto cleanup_tgp;
@@ -1209,6 +1251,11 @@ int main(int argc, char **argv)
     uint8_t counter_before[2] = {0u, 0u};
     uint8_t counter_after[2] = {0u, 0u};
 
+    if (argc > 4) {
+        fprintf(stderr, "usage: %s <rom-dir> [fight-select snapshot] [local Stage 2 export prefix]\n", argv[0]);
+        return 1;
+    }
+    if (argc == 4) stage_two_export_prefix = argv[3];
     if (argc < 2) {
         printf("native-select-lockstep: no ROM directory, skipped\n");
         return 77;
@@ -1642,6 +1689,7 @@ cleanup:
     vf2_i960_snapshot_destroy(&snap);
     free(rom);
     free(data);
+    if (stage_two_export_prefix) CHECK(stage_two_fixture_exported);
     if (failures != 0) {
         fprintf(stderr, "%d native-select-lockstep check(s) failed\n",
                 failures);
