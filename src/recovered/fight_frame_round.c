@@ -484,13 +484,85 @@ static void clear_block_a124(fr_ctx *x)
     fr_cc(x, VF2_I960_COMPARE_EQUAL);
 }
 
-/* 0xdb98 (phase 4): with the round counter 0x500055 at 1 (the first
- * round, so the fighter re-placement before 0xdd0c is skipped) start the
- * fight: release the 0x500860 task, clear the stage scroll state, step the
- * phase, set the 64-frame counter, refresh the 0x500834 task, clear the
- * 0x535000 block, queue the round-start sounds and voices, then take the
- * 0xf0d8 counter step. fr_round_dispatch_supported checks the branches
- * this translation leaves out (0x500055 != 1, the 0x219d8 call). */
+/* 0x94d0: the random step. Add the four timer words at 0xf00000,
+ * shifted by 4, 8, 12 and 16, to the 0x500098 seed and return bits 4..19
+ * of the new seed in g0. */
+static void random_94d0(fr_ctx *x)
+{
+    uint32_t seed = fr_ld(x, UINT32_C(0x00500098));
+
+    seed += fr_ld(x, UINT32_C(0x00f00000)) << 4u;
+    seed += fr_ld(x, UINT32_C(0x00f00004)) << 8u;
+    seed += fr_ld(x, UINT32_C(0x00f00008)) << 12u;
+    seed += fr_ld(x, UINT32_C(0x00f0000c)) << 16u;
+    fr_st(x, UINT32_C(0x00500098), seed);
+    FR_G(x, 0) = (seed >> 4u) & UINT32_C(0xffff);
+    fr_n(x, 18u);
+}
+
+/* 0x219d8: put the camera in mode 15 (the round-start sweep) and pick its
+ * path from the eight words at 0x6e328 with the random step. */
+static void camera_round_start_219d8(fr_ctx *x)
+{
+    const uint32_t camera = fr_ld(x, UINT32_C(0x00500814));
+
+    fr_stob(x, camera + 0x40u, 15u);
+    fr_n(x, 3u);
+    fr_call(x, UINT32_C(0x000094d0), random_94d0);
+    fr_st(x, camera + 0x210u,
+          fr_ld(x, UINT32_C(0x0006e328) + (FR_G(x, 0) & 7u) * 4u));
+    fr_n(x, 3u);
+}
+
+/* 0xdba4 / 0xdc58: put a fighter back for the next round. Its side byte
+ * (+4), the 0x1b0 byte copied to 0x1b1 (less 13 from 14 up), facing
+ * (+0x18: -1.0 for side 0, 1.0 for side 1), clear +0x1c/+0x20, the
+ * 0x26 halfword (3 or 1 << 14), the task entry 0x13f08, clear +0x2a and
+ * +0x624, keep the task word's top byte with bit 31 set, and restart its
+ * hair task at osage_init (0x640f4). */
+static void fighter_replace(fr_ctx *x, uint32_t slot, uint32_t side,
+                            uint32_t facing, uint32_t angle,
+                            uint32_t hair_slot)
+{
+    const uint32_t g7 = fr_ld(x, slot);
+    uint32_t value = 0u;
+
+    FR_G(x, 7) = g7;
+    fr_stob(x, g7 + 4u, side);
+    fr_stob(x, g7 + 0x1b1u, fr_ldib(x, g7 + 0x1b0u));
+    value = fr_ldob(x, g7 + 0x1b1u);
+    fr_n(x, 7u);
+    fr_cmpo(x, 13u, value);
+    if (!(13u > value)) {
+        fr_stob(x, g7 + 0x1b1u, fr_ldib(x, g7 + 0x1b1u) - 13u);
+        fr_n(x, 3u);
+    }
+    fr_st(x, g7 + 0x18u, facing);
+    fr_st(x, g7 + 0x1cu, 0u);
+    fr_st(x, g7 + 0x20u, 0u);
+    fr_stos(x, g7 + 0x26u, angle);
+    fr_st(x, g7 + 0x0cu, UINT32_C(0x00013f08));
+    fr_stob(x, g7 + 0x2au, 0u);
+    fr_stos(x, g7 + 0x624u, 0u);
+    fr_st(x, g7, (fr_ld(x, g7) & UINT32_C(0xff000000)) |
+                     (UINT32_C(1) << 31u));
+    fr_n(x, 19u);
+    {
+        const uint32_t hair = fr_ld(x, hair_slot);
+
+        fr_st(x, hair, fr_ld(x, hair) | (UINT32_C(1) << 31u));
+        fr_st(x, hair + 0xcu, UINT32_C(0x000640f4));
+        fr_n(x, 7u);
+    }
+}
+
+/* 0xdb98 (phase 4): after the first round (round counter 0x500055 not 1)
+ * put both fighters back; then start the fight: release the 0x500860
+ * task, clear the stage scroll state, start the camera's round-start
+ * sweep (0x219d8) unless it is in mode 16, step the phase, set the
+ * 64-frame counter, refresh the 0x500834 task, clear the 0x535000 block,
+ * queue the round-start sounds and voices, then take the 0xf0d8 counter
+ * step. */
 static void round_start_db98(fr_ctx *x)
 {
     uint32_t p = 0u;
@@ -502,8 +574,10 @@ static void round_start_db98(fr_ctx *x)
     fr_n(x, 2u);
     fr_cmpo(x, 1u, mode);
     if (mode != 1u) {
-        fr_unsupported(x);
-        return;
+        fighter_replace(x, UINT32_C(0x00500804), 0u, UINT32_C(0xbf800000),
+                        UINT32_C(3) << 14u, UINT32_C(0x00500868));
+        fighter_replace(x, UINT32_C(0x00500808), 1u, UINT32_C(0x3f800000),
+                        UINT32_C(1) << 14u, UINT32_C(0x0050086c));
     }
     p = fr_ld(x, UINT32_C(0x00500860));
     fr_st(x, p, fr_ld(x, p) & ~(UINT32_C(1) << 31u));
@@ -514,8 +588,7 @@ static void round_start_db98(fr_ctx *x)
     fr_n(x, 12u);
     fr_cmpo(x, 16u, mode);
     if (mode != 16u) {
-        fr_unsupported(x);
-        return;
+        fr_call(x, UINT32_C(0x000219d8), camera_round_start_219d8);
     }
     fr_stob(x, UINT32_C(0x00500048), 1u);
     fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
@@ -2402,9 +2475,7 @@ int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
             return 0;
         }
     } else if (phase == 4u) {
-        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 16u) != RD_ROUND_START ||
-            fr_ldob(&x, UINT32_C(0x00500055)) != 1u ||
-            fr_ldob(&x, fr_ld(&x, UINT32_C(0x00500814)) + 0x40u) != 16u) {
+        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 16u) != RD_ROUND_START) {
             return 0;
         }
     } else if (phase != 2u ||
