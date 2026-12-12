@@ -161,6 +161,10 @@
 #define VF2_NATIVE_OSAGE_DSP_ENTRY UINT32_C(0x0006428c)
 #define VF2_NATIVE_KEY_ENTRY UINT32_C(0x0001b9ac)
 #define VF2_NATIVE_KEY_BODY UINT32_C(0x0001b9dc)
+#define VF2_NATIVE_SIDE1_ENTRY UINT32_C(0x0003d06c)
+#define VF2_NATIVE_SIDE2_ENTRY UINT32_C(0x0003d0e4)
+#define VF2_NATIVE_RECORD_ENTRY UINT32_C(0x0003a728)
+#define VF2_NATIVE_RECORD_BODY UINT32_C(0x0003a76c)
 #define VF2_NATIVE_OBJECT_TASK_ENTRY UINT32_C(0x0006ca64)
 #define VF2_NATIVE_OBJECT_HANDLER0_ENTRY UINT32_C(0x0006cae0)
 #define VF2_NATIVE_OBJECT_HANDLER0_NEXT UINT32_C(0x0006caf0)
@@ -5736,6 +5740,56 @@ execute_key_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
     return VF2_OK;
 }
 
+/* The per-side tasks 0x3d06c / 0x3d0e4 (first run). */
+static vf2_status
+execute_side_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
+                  vf2_native_runtime_step_report *report) {
+    const uint64_t start_instructions = cpu->executed_instructions;
+    const uint64_t start_calls = cpu->procedure_calls;
+    const uint64_t start_returns = cpu->procedure_returns;
+    vf2_status status = VF2_OK;
+
+    if (cpu->local_frame_depth == 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    status = fr_side_task_run(machine, cpu);
+    if (status != VF2_OK) {
+        return status;
+    }
+    report->kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+    report->task_kind = VF2_HYBRID_TASK_SIDE;
+    report->exit_address = cpu->ip;
+    report->recovered_instruction_count = cpu->executed_instructions - start_instructions;
+    report->recovered_procedure_calls = cpu->procedure_calls - start_calls;
+    report->recovered_procedure_returns = cpu->procedure_returns - start_returns;
+    return VF2_OK;
+}
+
+/* The fight recorder task 0x3a728 / 0x3a76c. */
+static vf2_status
+execute_record_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
+                    vf2_native_runtime_step_report *report) {
+    const uint64_t start_instructions = cpu->executed_instructions;
+    const uint64_t start_calls = cpu->procedure_calls;
+    const uint64_t start_returns = cpu->procedure_returns;
+    vf2_status status = VF2_OK;
+
+    if (cpu->local_frame_depth == 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    status = fr_record_task_run(machine, cpu);
+    if (status != VF2_OK) {
+        return status;
+    }
+    report->kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+    report->task_kind = VF2_HYBRID_TASK_RECORD;
+    report->exit_address = cpu->ip;
+    report->recovered_instruction_count = cpu->executed_instructions - start_instructions;
+    report->recovered_procedure_calls = cpu->procedure_calls - start_calls;
+    report->recovered_procedure_returns = cpu->procedure_returns - start_returns;
+    return VF2_OK;
+}
+
 static vf2_status
 execute_recurring_camera_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
                               vf2_native_runtime_step_report *report) {
@@ -6975,6 +7029,12 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
                 cpu->ip == VF2_NATIVE_KEY_BODY) &&
                key_task_supported(machine, cpu)) {
         status = execute_key_task(machine, cpu, &local_report);
+    } else if (cpu->ip == VF2_NATIVE_SIDE1_ENTRY ||
+               cpu->ip == VF2_NATIVE_SIDE2_ENTRY) {
+        status = execute_side_task(machine, cpu, &local_report);
+    } else if (cpu->ip == VF2_NATIVE_RECORD_ENTRY ||
+               cpu->ip == VF2_NATIVE_RECORD_BODY) {
+        status = execute_record_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_NATIVE_SOUND_CONTINUATION_ENTRY) {
         status = execute_sound_continuation_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_TEXTURE_DEFAULT_LIMITS_ENTRY) {

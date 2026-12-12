@@ -23,6 +23,9 @@
 #define RD_WAIT_RELOAD UINT32_C(0x0000de64)
 #define RD_WAIT UINT32_C(0x0000df38)
 #define RD_FIGHT_START UINT32_C(0x0000df60)
+#define RD_FIGHT UINT32_C(0x0000e474)
+#define RD_TEXT_CLEAR UINT32_C(0x0000e544)
+#define RD_STEP_E590 UINT32_C(0x0000e590)
 #define RD_FIGHT_READY UINT32_C(0x0000deb0)
 #define RD_STRIP UINT32_C(0x00579000)
 #define RD_STRIP_STRIDE UINT32_C(1152)
@@ -823,6 +826,100 @@ static void fight_start_df60(fr_ctx *x)
     counter_step_f0d8(x);
 }
 
+/* 0xe474 (phase 9): the fight. Set the 0x500048 state to 5; while
+ * neither fighter's flag word has bit 5 set, count the 0x500028 round
+ * timer down (at zero set 0x500068 bit 0 and end the round). The round
+ * end steps the phase, stops the two per-side tasks (0x500844/0x500848)
+ * and hands the recorder's frame index (0x50085c +0x6c) to the 0x500860
+ * task's +0x7c. Every path ends in the 0xf0d8 counter step. */
+static void fight_e474(fr_ctx *x)
+{
+    uint32_t p = 0u;
+    uint32_t timer = 0u;
+    int over = 0;
+
+    fr_stob(x, UINT32_C(0x00500048), 5u);
+    fr_n(x, 2u + 3u);
+    over = fr_bit(x, 5u, fr_ld(x, fr_ld(x, UINT32_C(0x00500804))));
+    if (!over) {
+        fr_n(x, 3u);
+        over = fr_bit(x, 5u, fr_ld(x, fr_ld(x, UINT32_C(0x00500808))));
+    }
+    if (!over) {
+        timer = fr_ldos(x, UINT32_C(0x00500028));
+        fr_n(x, 2u);
+        fr_cmpo(x, 0u, timer);
+        if (timer != 0u) {
+            fr_stos(x, UINT32_C(0x00500028), fr_ldis(x, UINT32_C(0x00500028)) - 1u);
+            fr_n(x, 4u);
+            counter_step_f0d8(x);
+            return;
+        }
+        fr_st(x, RD_FLAGS, fr_ld(x, RD_FLAGS) | 1u);
+        fr_n(x, 3u);
+    }
+    fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+    p = fr_ld(x, UINT32_C(0x00500844));
+    fr_st(x, p, fr_ld(x, p) & ~(UINT32_C(1) << 31u));
+    p = fr_ld(x, UINT32_C(0x00500848));
+    fr_st(x, p, fr_ld(x, p) & ~(UINT32_C(1) << 31u));
+    p = fr_ld(x, UINT32_C(0x0050085c));
+    fr_st(x, fr_ld(x, UINT32_C(0x00500860)) + 0x7cu, fr_ld(x, p + 0x6cu));
+    fr_n(x, 3u + 10u + 6u);
+    counter_step_f0d8(x);
+}
+
+/* 0x8ef0: fill g1 rows of g0 halfwords at g9 (row stride 0x80) with 32,
+ * the blank character; g9 ends past the last row and g1 at zero. */
+static void fill_text_8ef0(fr_ctx *x)
+{
+    /* Both loops are cmpdeco/bl loops, so each runs at least once. */
+    const uint32_t width = FR_G(x, 0) == 0u ? 1u : FR_G(x, 0);
+    uint32_t rows = 0u;
+    uint32_t i = 0u;
+
+    fr_n(x, 1u);
+    do {
+        for (i = 0u; i < width; ++i) {
+            fr_stos(x, FR_G(x, 9) + 2u * i, 32u);
+        }
+        FR_G(x, 9) += 0x80u;
+        rows = FR_G(x, 1);
+        FR_G(x, 1) = rows - 1u;
+        fr_cmpo(x, 1u, rows);
+        fr_n(x, 2u + 4u * width + 3u);
+    } while (1u < rows);
+}
+
+/* 0xe544 (phase 10): blank the two 3-character text fields at
+ * 0x1000392 and 0x10003e4, clear the 0x500024 counter and step the
+ * phase. */
+static void text_clear_e544(fr_ctx *x)
+{
+    FR_G(x, 9) = UINT32_C(0x01000392);
+    FR_G(x, 0) = 3u;
+    FR_G(x, 1) = 1u;
+    fr_n(x, 3u);
+    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    FR_G(x, 9) = UINT32_C(0x010003e4);
+    FR_G(x, 0) = 3u;
+    FR_G(x, 1) = 1u;
+    fr_n(x, 3u);
+    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    fr_st(x, UINT32_C(0x00500024), 0u);
+    fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+    fr_n(x, 2u + 4u);
+    counter_step_f0d8(x);
+}
+
+/* 0xe590 (phase 11): step the phase. */
+static void phase_step_e590(fr_ctx *x)
+{
+    fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+    fr_n(x, 4u);
+    counter_step_f0d8(x);
+}
+
 /* 0x313d8: with all of the 0x171730 input bits held, flag the 0x50084c
  * task (0x40 bit 1). */
 static void input_hold_313d8(fr_ctx *x)
@@ -908,7 +1005,7 @@ static int head_reaches_1344(fr_ctx *x)
            (flags & (UINT32_C(1) << 17u)) == 0u;
 }
 
-/* 0xd380 (selector 9) with phases 2 to 8. */
+/* 0xd380 (selector 9) with phases 2 to 11. */
 static void selector9_d380(fr_ctx *x)
 {
     uint32_t previous = 0u;
@@ -997,6 +1094,12 @@ dispatch:
         fr_call(x, RD_WAIT, wait_df38);
     } else if (phase == 8u) {
         fr_call(x, RD_FIGHT_START, fight_start_df60);
+    } else if (phase == 9u) {
+        fr_call(x, RD_FIGHT, fight_e474);
+    } else if (phase == 10u) {
+        fr_call(x, RD_TEXT_CLEAR, text_clear_e544);
+    } else if (phase == 11u) {
+        fr_call(x, RD_STEP_E590, phase_step_e590);
     } else {
         fr_unsupported(x);
     }
@@ -1062,6 +1165,15 @@ int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
 
         if (fr_ld(&x, UINT32_C(0x0000cfbc) + 4u * phase) !=
             routines[phase - 5u]) {
+            return 0;
+        }
+    } else if (phase >= 9u && phase <= 11u) {
+        static const uint32_t later[3] = {
+            RD_FIGHT, RD_TEXT_CLEAR, RD_STEP_E590
+        };
+
+        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 4u * phase) !=
+            later[phase - 9u]) {
             return 0;
         }
     } else if (phase == 8u) {

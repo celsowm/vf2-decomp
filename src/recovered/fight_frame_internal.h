@@ -168,6 +168,14 @@ int fr_stage_supported(fr_ctx *x);
  * run and the 0x1b9dc body, picked by the entry ip. */
 void fr_key_task_1b9ac(fr_ctx *x);
 int fr_key_task_supported(fr_ctx *x);
+/* fight_frame_side.c: the per-side tasks 0x3d06c / 0x3d0e4 (first run). */
+void fr_side_task(fr_ctx *x);
+int fr_side_task_supported(fr_ctx *x);
+vf2_status fr_side_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
+/* fight_frame_record.c: the fight recorder task 0x3a728 / 0x3a76c. */
+void fr_record_task(fr_ctx *x);
+int fr_record_task_supported(fr_ctx *x);
+vf2_status fr_record_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
 
 /* Selector 9 phase 2, the round setup (fight_frame_round.c). */
 int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
