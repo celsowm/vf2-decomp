@@ -567,6 +567,19 @@ static void side_start_fixed_action(fr_ctx *x)
         side_queue_action(x, 0x3ce14u, 1u, 0u, 0x40a90u);
 }
 
+static void side_start_close_or_default(fr_ctx *x)
+{
+    if (side_near(x, 0x3fcccccdu, 1)) {
+        const uint32_t variant = fr_ldos(x, ai(x) + 0x80u) & 3u;
+        fr_n(x, 2u);
+        if (side_take_new_action(x))
+            side_queue_action(x, 0x3ce24u, 5u, variant, 0x43054u);
+    }
+    fr_n(x, 1u);
+    if (side_take_new_action(x))
+        side_queue_action(x, 0x3ce24u, 5u, 0u, 0x430d8u);
+}
+
 static void side_guard_if_close(fr_ctx *x)
 {
     if (side_test_bit(x, 3u, opponent(x) + 0x1a4u) &&
@@ -984,6 +997,7 @@ vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x422d4u && side_react_action_supported(&x)) act = side_react_action;
         if (target == 0x411f4u) act = side_guard_defensive;
         if (target == 0x40a10u) act = side_start_fixed_action;
+        if (target == 0x42fbcu) act = side_start_close_or_default;
         if (target == 0x41398u && side_hold_defense_supported(&x)) act = side_hold_defense;
         if (act == NULL || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
         r[3] = action;
