@@ -750,6 +750,89 @@ vf2_status fr_active_display_mode(vf2_model2a *machine, vf2_i960_cpu *cpu)
 
 /* Count both sound holds down and service one queued byte between
  * frames. Score-announcement branches with pending prompts are gated. */
+/* Serialize a combo score on its own voice channel. The hold timer
+ * defers restoring that channel's credit announcement. */
+static void display_score_voice(fr_ctx *x, uint32_t task, unsigned side, uint32_t points,
+                                 uint32_t *head, uint32_t *flags, uint32_t *hold)
+{
+    const int right = side != 0u;
+    const uint32_t fighter = FR_G(x, 7u + side);
+    const uint32_t rival = FR_G(x, 8u - side);
+    const uint32_t tens = points / 10u;
+
+    queue_event(x, task, head, right ? 0x9fu : 0x97u, right ? 0x2b01cu : 0x2af84u);
+    queue_event(x, task, head, right ? 0x98u : 0x90u, right ? 0x2b024u : 0x2af8cu);
+    *flags |= 1u << (12u - side);
+    queue_event(x, task, head, right ? 0x5fu : 0x1fu, right ? 0x2b030u : 0x2af98u);
+    queue_event(x, task, head, right ? 0x7fu : 0x3fu, right ? 0x2b038u : 0x2afa0u);
+    fr_n(x, 30u);
+    if (tens != 0u) {
+        queue_event(x, task, head, (uint8_t)((right ? 96u : 32u) + tens),
+                    right ? 0x2b050u : 0x2afb8u);
+        fr_n(x, 5u);
+    }
+    queue_event(x, task, head, (uint8_t)((right ? 64u : 0u) + points % 10u),
+                right ? 0x2b060u : 0x2afc0u);
+    *flags &= ~(1u << 13u);
+    *hold = 36u;
+    fr_cmpo(x, 30u, points);
+    fr_n(x, right ? 11u : 9u);
+    if (points < 30u) {
+        static const uint32_t fields[] = {0x1a4u, 0x1a4u, 0x828u};
+        static const unsigned bits[] = {18u, 14u, 14u};
+        int keep = 0;
+        for (unsigned i = 0u; i < 3u; ++i) {
+            fr_n(x, 2u);
+            if (fr_bit(x, bits[i], fr_ld(x, (i == 1u ? rival : fighter) + fields[i]))) {
+                keep = 1;
+                break;
+            }
+        }
+        if (!keep) {
+            *hold >>= 1u;
+            fr_n(x, 1u);
+        }
+    }
+    fr_stob(x, task + 0x6du + side, *hold);
+    fr_n(x, 1u);
+}
+
+static void display_restore_voice(fr_ctx *x, uint32_t task, unsigned side, uint32_t credits,
+                                   uint32_t human, uint32_t both, uint32_t *head,
+                                   uint32_t *flags, uint32_t hold)
+{
+    const int right = side != 0u;
+    const uint32_t bit = 1u << (12u - side);
+    fr_n(x, 1u);
+    if (hold != 0u) return;
+    fr_n(x, 1u);
+    if (!(*flags & bit)) return;
+
+    *flags &= ~bit;
+    queue_event(x, task, head, right ? 0x9fu : 0x97u, right ? 0x2b10cu : 0x2b0b8u);
+    queue_event(x, task, head, right ? 0x5fu : 0x1fu, right ? 0x2b114u : 0x2b0c0u);
+    queue_event(x, task, head, right ? 0x7fu : 0x3fu, right ? 0x2b11cu : 0x2b0c8u);
+    fr_n(x, 20u);
+    if (human == (right ? 0u : 1u)) return;
+    fr_n(x, 1u);
+    if (!credits) return;
+    fr_n(x, 1u);
+    if (human != side) {
+        fr_n(x, 1u);
+        if (both != side) return;
+    }
+    const uint32_t tens = credits / 10u;
+    fr_n(x, 3u);
+    if (tens) {
+        queue_event(x, task, head, (uint8_t)((right ? 96u : 32u) + tens),
+                    right ? 0x2b144u : 0x2b0f0u);
+        fr_n(x, 7u);
+    }
+    queue_event(x, task, head, (uint8_t)((right ? 64u : 0u) + credits % 10u),
+                right ? 0x2b154u : 0x2b0f8u);
+    fr_n(x, right ? 8u : 6u);
+}
+
 static void active_display_sound_queue(fr_ctx *x)
 {
     const uint32_t task = FR_G(x, 13);
@@ -819,10 +902,19 @@ static void active_display_sound_queue(fr_ctx *x)
             for (unsigned i = 0u; i < 2u; ++i) {
                 const uint32_t fighter = FR_G(x, 7u + i);
                 const uint32_t points = fr_ldos(x, fighter + 0x1e20u);
+                const uint32_t human = fr_ldob(x, 0x50004cu);
                 fr_stos(x, fighter + 0x1e20u, 0u);
+                fr_cmpo(x, 0u, points);
                 fr_n(x, points ? 7u : 6u);
+                if (points && human != 1u - i)
+                    display_score_voice(x, task, i, points, &head, &flags, &holds[i]);
             }
-            fr_n(x, 7u - (holds[0] != 0u) - (holds[1] != 0u));
+            const uint32_t credits = fr_ldos(x, 0x5000a2u);
+            const uint32_t human = fr_ldob(x, 0x50004cu);
+            const uint32_t both = fr_ldob(x, 0x500066u);
+            fr_n(x, 3u);
+            for (unsigned i = 0u; i < 2u; ++i)
+                display_restore_voice(x, task, i, credits, human, both, &head, &flags, holds[i]);
         }
     }
 
@@ -849,18 +941,14 @@ vf2_status fr_active_display_events(vf2_model2a *machine, vf2_i960_cpu *cpu)
     phase = fr_ldob(&x, RUN_PHASE);
     mode = fr_ldob(&x, RUN_MODE);
     const uint32_t flags = fr_ld(&x, task);
-    if (x.status != VF2_OK || (flags & ((PENDING_EVENT_BITS | (3u << 11u)) & ~((1u << 14u) | QUEUE_LIST_BIT))) != 0u)
+    if (x.status != VF2_OK || (flags & ((PENDING_EVENT_BITS | (3u << 11u)) & ~((1u << 14u) | (3u << 11u) | QUEUE_LIST_BIT))) != 0u)
         return VF2_ERROR_UNSUPPORTED;
     if ((flags & QUEUE_LIST_BIT) && fr_ldob(&x, 0x2b1b0u) != UINT8_MAX)
         return VF2_ERROR_UNSUPPORTED;
     if (mode != 2u && mode != 3u && (phase == 8u || phase == 9u)) {
-        const uint32_t side = fr_ldob(&x, 0x50004cu);
         const uint32_t fighter0 = fr_ld(&x, FIGHTER0_RECORD);
         const uint32_t fighter1 = fr_ld(&x, FIGHTER1_RECORD);
-        if (!fighter0 || !fighter1 ||
-            (side != 1u && fr_ldos(&x, fighter0 + 0x1e20u)) ||
-            (side != 0u && fr_ldos(&x, fighter1 + 0x1e20u)) ||
-            x.status != VF2_OK)
+        if (!fighter0 || !fighter1 || x.status != VF2_OK)
             return VF2_ERROR_UNSUPPORTED;
     }
 
