@@ -5,6 +5,7 @@
 
 #include "vf2/model2a.h"
 #include "vf2/tgp.h"
+#include "vf2/tgp_affine.h"
 
 static int failures = 0;
 
@@ -459,9 +460,25 @@ static void test_tgp_command_header_decode(void)
     }
 }
 
+static void test_tgp_affine_basis_axes(void)
+{
+    vf2_tgp_affine_state state;
+    uint32_t matrix[12], reply[3];
+
+    for (unsigned i = 0; i < 12u; ++i)
+        matrix[i] = float_bits((float)(i + 1u));
+    vf2_tgp_affine_initialize(&state);
+    CHECK(vf2_tgp_affine_command(&state, 0x0bu, matrix, 12u, NULL, 0u) == VF2_OK);
+    CHECK(vf2_tgp_affine_command(&state, 0x56u, NULL, 0u, reply, 3u) == VF2_OK);
+    CHECK(memcmp(reply, matrix, sizeof(reply)) == 0);
+    CHECK(vf2_tgp_affine_command(&state, 0x57u, NULL, 0u, reply, 3u) == VF2_OK);
+    CHECK(memcmp(reply, matrix + 3u, sizeof(reply)) == 0);
+}
+
 int main(void)
 {
     test_tgp_command_header_decode();
+    test_tgp_affine_basis_axes();
     test_tgp_tables_and_scalar_services();
     test_tgp_fifos_and_banked_memory();
     test_tgp_polygon_rom_window();

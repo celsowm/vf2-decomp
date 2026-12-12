@@ -126,7 +126,7 @@ vf2_status vf2_tgp_affine_command(vf2_tgp_affine_state *state, uint32_t opcode,
     case 0x05u: out = 12u; break;
     case 0x06u: case 0x07u: case 0x0eu: required = 3u; break;
     case 0x43u: case 0x44u: case 0x45u: case 0x46u: required = 1u; break;
-    case 0x0fu: out = 3u; break;
+    case 0x0fu: case 0x56u: case 0x57u: out = 3u; break;
     case 0x0bu: required = 12u; break;
     case 0x11u: required = 9u; break;
     case 0x12u: out = 9u; break;
@@ -164,6 +164,11 @@ vf2_status vf2_tgp_affine_command(vf2_tgp_affine_state *state, uint32_t opcode,
         break;
     case 0x0fu:
         memcpy(reply, current->words + 9u, 3u * sizeof(*reply));
+        break;
+    case 0x56u:
+    case 0x57u:
+        /* Return the current basis column verbatim, not a transformed point. */
+        memcpy(reply, current->words + 3u * (opcode - 0x56u), 3u * sizeof(*reply));
         break;
     case 0x05u:
     case 0x12u:
