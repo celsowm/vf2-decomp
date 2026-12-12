@@ -16,7 +16,8 @@
  * and the start of round two through the first frame of its camera
  * script and its round banner. It follows the voice queue and the
  * remainder of the round through phases 16 and 17, then the match-end
- * statistics and the next stage entry.
+ * statistics and the next stage entry. An oracle-only tail records what
+ * the original does in the next block, beyond the native boundary.
  */
 
 #include <stdio.h>
@@ -79,6 +80,41 @@ static int load(vf2_model2a *machine, vf2_i960_cpu *cpu,
     return vf2_i960_snapshot_restore(snap, cpu, machine) == VF2_OK &&
            vf2_model2a_attach_main_rom(machine, rom, rom_size) == VF2_OK &&
            vf2_model2a_attach_main_data(machine, data, data_size) == VF2_OK;
+}
+
+/* Run only the original after the last lockstep boundary. This is a
+ * witness for the next recovery, not native coverage of phase zero. */
+static void check_stage_two_oracle(vf2_i960_cpu *cpu)
+{
+    const vf2_i960_run_options to_round_mask = {
+        .stop_address = UINT32_C(0x0000d4ac), .max_steps = 512u,
+    };
+    const vf2_i960_run_options to_dispatch_return = {
+        .stop_address = PHASE16_RETURN, .max_steps = 130000u,
+    };
+    vf2_i960_run_result result;
+    uint8_t phase = 0u;
+    uint8_t stage = 0u;
+
+    CHECK(vf2_i960_run(cpu, &reference_machine, &to_round_mask, &result) ==
+          VF2_OK);
+    CHECK(result.halt_reason == VF2_I960_HALT_STOP_ADDRESS);
+    CHECK(result.executed_instructions == UINT64_C(286));
+    if (failures != 0) {
+        return;
+    }
+    CHECK(vf2_i960_run(cpu, &reference_machine, &to_dispatch_return, &result) ==
+          VF2_OK);
+    CHECK(result.halt_reason == VF2_I960_HALT_STOP_ADDRESS);
+    CHECK(result.executed_instructions == UINT64_C(121264));
+    CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
+                           &phase, sizeof(phase)) == VF2_OK && phase == 1u);
+    CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500054),
+                           &stage, sizeof(stage)) == VF2_OK && stage == 2u);
+    if (failures == 0) {
+        printf("native-select-lockstep: oracle only: stage 2 phase 0 -> 1 "
+               "through ROUND_MASK_INT (121550 instructions)\n");
+    }
 }
 
 int main(int argc, char **argv)
@@ -520,6 +556,9 @@ int main(int argc, char **argv)
                                    &phase, sizeof(phase)) == VF2_OK && phase == 0u);
             CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500054),
                                    &stage, sizeof(stage)) == VF2_OK && stage == 2u);
+            if (failures == 0) {
+                check_stage_two_oracle(&reference_cpu);
+            }
         }
     }
 
