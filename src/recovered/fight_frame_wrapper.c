@@ -70,7 +70,7 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
         if (cpu->local_frames[4].registers[2] == 0x27d04u &&
             cpu->local_frames[3].registers[2] == 0x1abf8u &&
             cpu->local_frames[2].registers[2] == 0x14400u)
-            return 0x14400u;
+            return cpu->ip == 0x28918u ? 0x28274u : 0x27d04u;
         return 0u;
     }
     if (cpu->ip == 0x27d04u && cpu->local_frame_depth == 4u &&
