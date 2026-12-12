@@ -535,10 +535,10 @@ static vf2_status execute_pending_texture_secondary_upload(
 }
 
 static vf2_status execute_pending_texture_palette_upload(
-    vf2_model2a *machine
+    vf2_model2a *machine, uint32_t palette
 )
 {
-    const uint32_t source_base = UINT32_C(0x0210b3e0);
+    const uint32_t source_base = UINT32_C(0x02109700) + palette * UINT32_C(0x2a0);
     const uint32_t destination_base = UINT32_C(0x01811c60);
     const uint32_t translation_bases[3] = {
         UINT32_C(0x00544000),
@@ -655,13 +655,14 @@ vf2_status execute_texture_upload_dispatch(
             return status;
         }
         if (pending_index == UINT32_C(2) &&
-            (argument0 != 0u || argument1 != UINT16_C(0x000b))) {
+            (argument0 != 0u || (argument1 != UINT16_C(0x0007) &&
+                                 argument1 != UINT16_C(0x000b)))) {
             return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
         }
         status = write_u16(machine, addresses[pending_index], 0u);
         if (status == VF2_OK) {
             if (pending_index == UINT32_C(2)) {
-                status = execute_pending_texture_palette_upload(machine);
+                status = execute_pending_texture_palette_upload(machine, argument1);
             } else {
                 /* 0x4bab8: lda 0x7d; cmpdeco/bl busy loop (125 rounds);
                  * mov 0,r15; stis; ldos; ldos; addo 16,sp; stq g0..g3 into

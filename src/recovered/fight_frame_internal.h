@@ -97,6 +97,7 @@ vf2_status fr_run_entered(vf2_model2a *m, vf2_i960_cpu *cpu, fr_body body);
 /* Translated routines (fight_frame_*.c), named after the shipped symbols
  * where the ROM carries one. Each is called with its frame entered. */
 void fr_set_mmode_7b18(fr_ctx *x);
+void fr_random_94d0(fr_ctx *x);
 void fr_set_obj_7c60(fr_ctx *x);
 void fr_set_obj_tail_7ca4(fr_ctx *x);
 void fr_set_window_7f24(fr_ctx *x);
@@ -237,6 +238,8 @@ vf2_status fr_round_match_end_preflight(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_stage_two_setup_prefix(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_stage_two_second_fighter_call(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_stage_two_finish_setup(vf2_model2a *m, vf2_i960_cpu *cpu);
+int fr_stage_two_display_sweep_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
+vf2_status fr_stage_two_display_sweep(vf2_model2a *m, vf2_i960_cpu *cpu);
 int fr_stage_two_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_stage_two_dispatch_prefix(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu);

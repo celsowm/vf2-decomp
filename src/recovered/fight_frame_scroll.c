@@ -10,8 +10,8 @@
  * horizontal offset into 0x100a00c and calls the stage's vblank hook from
  * the 32-byte record at 0x25030 with the vertical offset in g0.
  *
- * Only the hooks that just store g0 into 0x100a004 (0x24680, 0x24f30) are
- * translated; fr_stage_scroll_supported refuses the others. */
+ * The simple hooks store g0 into 0x100a004. Stage two also runs the
+ * effect-slot hook at 0x2468c. It advances four timed effect slots and draws their templates. */
 #include "fight_frame_internal.h"
 
 #define SC_FLAGS UINT32_C(0x00500068)
@@ -25,6 +25,7 @@
 #define SC_LAYER_Y UINT32_C(0x0100a004)
 #define SC_HOOK_STORE_A UINT32_C(0x00024680)
 #define SC_HOOK_STORE_B UINT32_C(0x00024f30)
+#define SC_HOOK_EFFECTS UINT32_C(0x0002468c)
 
 /* 0x24f3c: record column g2 as the one shown in slot g1, then copy the
  * strip's column g2 (rows at stride 1152) into the layer's column g1
@@ -60,6 +61,156 @@ static void hook_store_y(fr_ctx *x)
     fr_n(x, 1u);
 }
 
+/* Preflight the bounded random selection without rewriting the seed.
+ * Slots zero and two cannot both start on the same update. The original
+ * discards the conflicting slot and draws again. */
+static int scroll_effect_plan(vf2_model2a *m)
+{
+    uint8_t slots[4];
+    uint32_t seed = 0u;
+    uint32_t increment = 0u;
+    uint32_t i = 0u;
+
+    if (vf2_model2a_read(m, 0x00503040u, slots, sizeof(slots)) != VF2_OK ||
+        vf2_model2a_read_u32(m, 0x00500098u, &seed) != VF2_OK) {
+        return 0;
+    }
+    for (i = 0u; i < 4u; ++i) {
+        uint32_t timer = 0u;
+        if (vf2_model2a_read_u32(m, 0x00f00000u + i * 4u, &timer) != VF2_OK) {
+            return 0;
+        }
+        increment += timer << (4u + i * 4u);
+    }
+    for (i = 0u; i < 64u; ++i) {
+        uint32_t pick = 0u;
+        seed += increment;
+        pick = (seed >> 4u) & 0xffu;
+        if (pick < 4u && slots[pick] == 0xffu) slots[pick] = 0u;
+        if ((slots[0] | slots[2]) == 0xffu) return 1;
+        slots[pick == 0u ? 0u : 2u] = 0xffu;
+    }
+    return 0;
+}
+
+/* Type 0/1 alternates the display templates associated with each slot. */
+static void effect_repeat_row(fr_ctx *x, uint32_t destination, uint32_t source,
+                              uint32_t rows, uint32_t bytes,
+                              uint32_t row_cost, uint32_t setup_cost)
+{
+    uint32_t row = 0u;
+    for (row = 0u; row < rows && x->status == VF2_OK; ++row) {
+        uint32_t column = 0u;
+        for (column = 0u; column < bytes; column += 2u) {
+            fr_stos(x, destination + row * 32u + column, fr_ldos(x, source + column));
+        }
+    }
+    fr_n(x, setup_cost + (uint64_t)rows * row_cost);
+}
+
+static void effect_draw(fr_ctx *x, uint32_t slot, uint32_t variant)
+{
+    fr_n(x, slot < 2u ? 3u : slot == 2u ? 2u : 1u);
+    if (slot == 0u) {
+        effect_repeat_row(x, 0x01800760u, variant ? 0x24c8cu : 0x24c6cu,
+                          37u, 32u, 7u, 4u);
+        effect_repeat_row(x, 0x01800c82u, variant ? 0x24c96u : 0x24c76u,
+                          12u, 8u, 7u, 8u);
+        effect_repeat_row(x, 0x01800e02u, variant ? 0x24c98u : 0x24c78u,
+                          6u, 8u, 7u, 8u);
+    } else if (slot == 1u) {
+        const uint32_t flags = fr_ld(x, 0x00503048u);
+        fr_st(x, 0x00503048u, variant ? flags & ~2u : flags | 2u);
+        fr_n(x, 3u);
+        effect_repeat_row(x, 0x01800c8au, variant ? 0x24cd6u : 0x24cb6u,
+                          12u, 22u, 6u, 7u);
+        effect_repeat_row(x, 0x01800e0cu, variant ? 0x24d18u : 0x24cf8u,
+                          6u, 22u, 6u, 7u);
+    } else if (slot == 2u) {
+        uint32_t column = 0u;
+        const uint32_t art = variant ? 0x02aa85e6u : 0x02aa8346u;
+        if (variant) fr_n(x, 1u);
+        for (column = 0u; column < 8u; ++column) {
+            const uint32_t cached = fr_ldob(x, SC_COLUMNS + 24u + column);
+            fr_n(x, 2u);
+            if (cached == 24u + column) {
+                FR_G(x, 9) = 0x01004460u + column * 4u;
+                FR_G(x, 0) = art + column * 0x54u;
+                fr_n(x, 2u);
+                fr_call(x, 0x8f1cu, fr_put_block_8f1c);
+            }
+        }
+    } else {
+        const uint32_t target = fr_ld(x, SC_FIGHTER) + 0xdfu;
+        const uint32_t flags = fr_ld(x, target);
+        fr_st(x, target, variant ? flags & ~1u : flags | 1u);
+        fr_n(x, 4u);
+    }
+    fr_n(x, 1u); /* Branch to the common counter increment. */
+}
+
+static void hook_effects_2468c(fr_ctx *x)
+{
+    uint32_t attempt = 0u;
+    uint32_t slot = 0u;
+
+    fr_stos(x, SC_LAYER_Y, FR_G(x, 0));
+    fr_n(x, 1u);
+    for (attempt = 0u; attempt < 64u && x->status == VF2_OK; ++attempt) {
+        uint32_t pick = 0u;
+        fr_call(x, 0x94d0u, fr_random_94d0);
+        FR_G(x, 0) &= 0xffu;
+        pick = FR_G(x, 0);
+        fr_n(x, 3u);
+        for (slot = 0u; slot < 4u; ++slot) {
+            fr_n(x, 1u);
+            if (pick == slot) {
+                fr_n(x, 3u);
+                if (fr_ldob(x, 0x00503040u + slot) == 0xffu) {
+                    fr_stob(x, 0x00503040u + slot, 0u);
+                    fr_n(x, 3u);
+                    break;
+                }
+            }
+            fr_n(x, slot == 3u ? 1u : 3u);
+        }
+        fr_n(x, 5u);
+        if ((fr_ldob(x, 0x00503040u) | fr_ldob(x, 0x00503042u)) == 0xffu) {
+            break;
+        }
+        fr_stob(x, pick == 0u ? 0x00503040u : 0x00503042u, 0xffu);
+        fr_n(x, 4u);
+    }
+    if (attempt == 64u) {
+        fr_unsupported(x);
+        return;
+    }
+
+    fr_n(x, 1u);
+    for (slot = 0u; slot < 4u && x->status == VF2_OK; ++slot) {
+        const uint32_t pointer = 0x00503040u + slot;
+        const uint32_t age = fr_ldob(x, pointer);
+        fr_n(x, 3u);
+        if (age != 0xffu) {
+            const uint32_t action = fr_ldob(x, 0x24d70u + age);
+            fr_n(x, action == 0u ? 2u : 3u);
+            if (action < 2u) {
+                effect_draw(x, slot, action);
+                fr_stob(x, pointer, age + 1u);
+                fr_n(x, 3u);
+            } else if (action == 0xffu) {
+                fr_stob(x, pointer, 0xffu);
+                fr_n(x, 5u);
+            } else {
+                fr_stob(x, pointer, age + 1u);
+                fr_n(x, 6u);
+            }
+        }
+        fr_n(x, slot == 3u ? 1u : 3u);
+    }
+    fr_cc(x, VF2_I960_COMPARE_EQUAL);
+}
+
 int fr_stage_scroll_supported(vf2_model2a *m)
 {
     uint8_t stage = 0u;
@@ -73,7 +224,8 @@ int fr_stage_scroll_supported(vf2_model2a *m)
         VF2_OK) {
         return 0;
     }
-    return hook == SC_HOOK_STORE_A || hook == SC_HOOK_STORE_B;
+    return hook == SC_HOOK_STORE_A || hook == SC_HOOK_STORE_B ||
+           (hook == SC_HOOK_EFFECTS && scroll_effect_plan(m));
 }
 
 void fr_stage_scroll_24534(fr_ctx *x)
@@ -166,6 +318,8 @@ void fr_stage_scroll_24534(fr_ctx *x)
     fr_n(x, 3u);
     if (hook == SC_HOOK_STORE_A || hook == SC_HOOK_STORE_B) {
         fr_call(x, hook, hook_store_y);
+    } else if (hook == SC_HOOK_EFFECTS) {
+        fr_call(x, hook, hook_effects_2468c);
     } else {
         fr_unsupported(x);
     }

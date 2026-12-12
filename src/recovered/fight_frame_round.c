@@ -17,6 +17,8 @@
 #define RD_STAGE UINT32_C(0x00500064)
 #define RD_STAGE_TABLE UINT32_C(0x0002502c)
 #define RD_STAGE_HOOK_NONE UINT32_C(0x000244d0)
+#define RD_STAGE_HOOK_SCROLL UINT32_C(0x000244d4)
+#define RD_STAGE_WAIT UINT32_C(0x0000d844)
 #define RD_ROUND_SETUP UINT32_C(0x0000d94c)
 #define RD_PHASE_STEP UINT32_C(0x0000db80)
 #define RD_ROUND_START UINT32_C(0x0000db98)
@@ -311,6 +313,20 @@ static void stage_hook_none(fr_ctx *x)
     (void)x;
 }
 
+static void stage_hook_scroll_244d4(fr_ctx *x)
+{
+    const uint32_t camera = fr_ld(x, UINT32_C(0x00500814));
+
+    fr_stob(x, UINT32_C(0x00503048), 0u);
+    fr_stob(x, UINT32_C(0x00503040), 0xffu);
+    fr_stob(x, UINT32_C(0x00503041), 0xffu);
+    fr_stob(x, UINT32_C(0x00503042), 0xffu);
+    fr_stob(x, UINT32_C(0x00503043), 0xffu);
+    fr_stob(x, UINT32_C(0x00503045), 0xffu);
+    fr_st(x, camera + 0xdfu, fr_ld(x, camera + 0xdfu) & ~UINT32_C(1));
+    fr_n(x, 16u);
+}
+
 /* 0x24314: load the stage's work data. The stage byte at 0x500064 picks a
  * 32-byte record at 0x2502c: hook, halfword list, word list, strip. */
 static void stage_load_24314(fr_ctx *x)
@@ -401,9 +417,12 @@ static void stage_load_24314(fr_ctx *x)
     fr_st(x, UINT32_C(0x0050302c), 0u);
     fr_stos(x, UINT32_C(0x0050304a), 0u);
     fr_n(x, 11u);
-    fr_call(x, fr_ld(x, RD_STAGE_TABLE +
-                            (fr_ldob(x, UINT32_C(0x00503058)) << 5u)),
-            stage_hook_none);
+    {
+        const uint32_t hook = fr_ld(x, RD_STAGE_TABLE +
+                            (fr_ldob(x, UINT32_C(0x00503058)) << 5u));
+        fr_call(x, hook, hook == RD_STAGE_HOOK_SCROLL
+                         ? stage_hook_scroll_244d4 : stage_hook_none);
+    }
 }
 
 /* 0x6d85c: copy the two 0x50016c pointers 0x3318/0x331c to 0x50018c and
@@ -622,7 +641,7 @@ static void clear_block_a124(fr_ctx *x)
 /* 0x94d0: the random step. Add the four timer words at 0xf00000,
  * shifted by 4, 8, 12 and 16, to the 0x500098 seed and return bits 4..19
  * of the new seed in g0. */
-static void random_94d0(fr_ctx *x)
+void fr_random_94d0(fr_ctx *x)
 {
     uint32_t seed = fr_ld(x, UINT32_C(0x00500098));
 
@@ -643,7 +662,7 @@ static void camera_round_start_219d8(fr_ctx *x)
 
     fr_stob(x, camera + 0x40u, 15u);
     fr_n(x, 3u);
-    fr_call(x, UINT32_C(0x000094d0), random_94d0);
+    fr_call(x, UINT32_C(0x000094d0), fr_random_94d0);
     fr_st(x, camera + 0x210u,
           fr_ld(x, UINT32_C(0x0006e328) + (FR_G(x, 0) & 7u) * 4u));
     fr_n(x, 3u);
@@ -895,6 +914,117 @@ vf2_status fr_stage_two_finish_setup(vf2_model2a *m, vf2_i960_cpu *cpu)
     default:
         return VF2_ERROR_UNSUPPORTED;
     }
+}
+
+/* Bit 16 selects the scheduler's one-entry display-only list. */
+int fr_stage_two_display_sweep_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {m, cpu, VF2_OK};
+
+    return fr_ldob(&x, UINT32_C(0x0050002a)) == 9u &&
+           fr_ldob(&x, RD_PHASE) == 1u &&
+           fr_ldob(&x, UINT32_C(0x00500054)) == 2u &&
+           (fr_ld(&x, RD_FLAGS) & (1u << 16u)) != 0u &&
+           fr_ld(&x, 0x10ea0u) == 0x00500834u &&
+           fr_ld(&x, 0x00500834u) == 0x00515b00u &&
+           fr_ld(&x, 0x00515b0cu) == 0x0002b1f8u &&
+           (fr_ld(&x, 0x00515b00u) & (1u << 31u)) != 0u &&
+           x.status == VF2_OK;
+}
+
+vf2_status fr_stage_two_display_sweep(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {m, cpu, VF2_OK};
+    if (!fr_stage_two_display_sweep_supported(m, cpu)) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    if (cpu->ip == 0xa010u && cpu->local_frame_depth == 0u) {
+        fr_n(&x, 1u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0x10d54u, 0xa014u);
+    }
+    if (cpu->local_frame_depth != 1u ||
+        cpu->local_frames[0].registers[2] != 0xa014u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    if (cpu->ip == 0x10e94u && cpu->registers[5] == 0x10ea0u &&
+        cpu->registers[6] == 0x10ea4u) {
+        cpu->registers[5] += 4u;
+        fr_cmpo(&x, cpu->registers[5], cpu->registers[6]);
+        fr_n(&x, 4u);
+        return vf2_i960_cpu_return_procedure(cpu, m);
+    }
+    if (cpu->ip != 0x10d54u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+
+    FR_G(&x, 0) = 3u;
+    fr_n(&x, 1u);
+    cpu->ip = 0x10d5cu;
+    fr_call(&x, 0x7b18u, fr_set_mmode_7b18);
+    FR_G(&x, 0) = 1u;
+    fr_n(&x, 1u);
+    cpu->ip = 0x10d64u;
+    fr_call(&x, 0x7b18u, fr_set_mmode_7b18);
+    cpu->registers[15] = fr_ld(&x, RD_FLAGS);
+    (void)fr_bit(&x, 16u, cpu->registers[15]);
+    cpu->registers[5] = 0x10ea0u;
+    cpu->registers[6] = 0x10ea4u;
+    cpu->registers[3] = 0x00500834u;
+    FR_G(&x, 13) = 0x00515b00u;
+    (void)fr_bit(&x, 31u, fr_ld(&x, FR_G(&x, 13)));
+    cpu->registers[4] = 0x0002b1f8u;
+    if (x.status != VF2_OK) return x.status;
+    fr_n(&x, 11u);
+    return vf2_i960_cpu_enter_procedure(cpu, 0x2b1f8u, 0x10e94u);
+}
+
+/* Phase 1 holds the stage card, then hands control to ordinary round
+ * setup. The overlay arm is preflighted by the dispatcher. */
+static void stage_wait_d844(fr_ctx *x)
+{
+    uint32_t flags = fr_ld(x, RD_FLAGS);
+    uint32_t window = 0u;
+    uint32_t base = 0u;
+
+    fr_n(x, 2u);
+    if (!fr_bit(x, 23u, flags)) {
+        fr_stob(x, UINT32_C(0x00500048), 22u);
+        window = fr_ld(x, UINT32_C(0x00550000));
+        fr_cmpo(x, 1u, window);
+        fr_n(x, 4u);
+        if (window == 1u) goto wait;
+        window = fr_ld(x, UINT32_C(0x00500700));
+        fr_cmpo(x, 0u, window);
+        fr_n(x, 2u);
+        if (window == 0u) {
+            window = fr_ld(x, UINT32_C(0x00500024));
+            fr_cmpi(x, 0u, window);
+            fr_n(x, 2u);
+            if ((int32_t)window > 0) goto wait;
+        }
+        fr_st(x, RD_FLAGS, flags & ~(1u << 16u));
+        fr_n(x, 3u);
+    }
+    fr_stob(x, RD_PHASE, 2u);
+    window = fr_ld(x, UINT32_C(0x00500814));
+    window = fr_ldob(x, window + 0x40u);
+    fr_cmpo(x, 16u, window);
+    fr_n(x, 5u);
+    if (window != 16u) {
+        fr_call(x, UINT32_C(0x000219d8), camera_round_start_219d8);
+    }
+    base = fr_ld(x, UINT32_C(0x0050016c));
+    (void)fr_bit(x, 6u, fr_ldob(x, base + 0x3351u));
+    fr_stos(x, 0x0100a00cu, fr_ldos(x, 0x0100a00cu) & 0x7fffu);
+    fr_stos(x, 0x0100a00eu, fr_ldos(x, 0x0100a00eu) & 0x7fffu);
+    FR_G(x, 9) = 0x01000000u;
+    FR_G(x, 0) = 64u;
+    FR_G(x, 1) = 48u;
+    fr_n(x, 13u);
+    fr_call(x, UINT32_C(0x00008ef0), fr_fill_text_8ef0);
+wait:
+    fr_st(x, UINT32_C(0x00500024), fr_ld(x, UINT32_C(0x00500024)) - 1u);
+    fr_n(x, 4u);
 }
 
 /* 0xdb98 (phase 4): after the first round (round counter 0x500055 not 1)
@@ -2856,7 +2986,9 @@ dispatch:
     fr_stob(x, UINT32_C(0x00500031), phase);
     fr_st(x, UINT32_C(0x00500034), UINT32_C(1) << (phase & 31u));
     fr_n(x, 6u);
-    if (phase == 2u) {
+    if (phase == 1u) {
+        fr_call(x, RD_STAGE_WAIT, stage_wait_d844);
+    } else if (phase == 2u) {
         fr_call(x, RD_ROUND_SETUP, round_setup_d94c);
     } else if (phase == 3u) {
         fr_call(x, RD_PHASE_STEP, phase_step_db80);
@@ -3002,7 +3134,15 @@ int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
     x.cpu = &scratch;
     x.status = VF2_OK;
     phase = fr_ldob(&x, RD_PHASE);
-    if (phase == 3u) {
+    if (phase == 1u) {
+        const uint32_t base = fr_ld(&x, UINT32_C(0x0050016c));
+        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 4u) != RD_STAGE_WAIT ||
+            fr_ldob(&x, UINT32_C(0x00500054)) != 2u ||
+            (fr_ldob(&x, base + 0x3351u) & (1u << 6u)) != 0u ||
+            (fr_ld(&x, RD_FLAGS) & (1u << 23u)) != 0u) {
+            return 0;
+        }
+    } else if (phase == 3u) {
         if (fr_ld(&x, UINT32_C(0x0000cfbc) + 12u) != RD_PHASE_STEP) {
             return 0;
         }
@@ -3071,7 +3211,8 @@ int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
         return x.status == VF2_OK;
     }
     record = fr_ldob(&x, RD_STAGE) << 5u;
-    if (fr_ld(&x, RD_STAGE_TABLE + record) != RD_STAGE_HOOK_NONE ||
+    if ((fr_ld(&x, RD_STAGE_TABLE + record) != RD_STAGE_HOOK_NONE &&
+         fr_ld(&x, RD_STAGE_TABLE + record) != RD_STAGE_HOOK_SCROLL) ||
         !halves_list_ok(&x, fr_ld(&x, RD_STAGE_TABLE + 8u + record)) ||
         !words_list_ok(&x, fr_ld(&x, RD_STAGE_TABLE + 12u + record))) {
         return 0;

@@ -6930,6 +6930,23 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             local_report.recovered_procedure_returns =
                 cpu->procedure_returns - returns;
         }
+    } else if ((cpu->ip == UINT32_C(0xa010) || cpu->ip == UINT32_C(0x10d54) ||
+                cpu->ip == UINT32_C(0x10e94)) &&
+               fr_stage_two_display_sweep_supported(machine, cpu)) {
+        const uint64_t before = cpu->executed_instructions;
+        const uint64_t calls = cpu->procedure_calls;
+        const uint64_t returns = cpu->procedure_returns;
+
+        status = fr_stage_two_display_sweep(machine, cpu);
+        if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_BRIDGE;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count =
+                cpu->executed_instructions - before;
+            local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
+            local_report.recovered_procedure_returns =
+                cpu->procedure_returns - returns;
+        }
     } else if (cpu->ip == UINT32_C(0x0004bb14)) {
         const uint64_t start_instructions = cpu->executed_instructions;
         const uint64_t start_calls = cpu->procedure_calls;

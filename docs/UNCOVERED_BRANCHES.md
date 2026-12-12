@@ -88,11 +88,13 @@ synchronous fighter bootstraps, display-profile setup and return to
 state throughout and checks that the native interpreter count does not
 increase in this corridor.
 
-The native stage-2 route has not reached player control. The next
-boundary is the phase-1 display-only scheduler sweep at `0xa010`;
-the reference uses HUD mode 21 (`0x2db04`) in that sweep. Separate
-reference coverage reaches phase 9 (`0xe474`), which does not establish
-native gameplay.
+The runtime also crosses the loading card, stage-strip load and stage
+effects, and reaches phase 9. The lockstep test runs 12 fight frames
+with player-one UP held then released and checks action `0x0505` (idle)
+versus `0x02d5` and `0x02d6` in the input run. Existing hybrid runtime
+blocks still interpret some instructions between phase 1 and phase 9;
+this is not a fully native fight. The command-pattern matcher remains
+unsupported and the measured punch input is still refused at `0x1b9dc`.
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 

@@ -29,6 +29,7 @@
 #include "vf2/model2a.h"
 #include "vf2/native_differential.h"
 #include "vf2/native_runtime.h"
+#include "vf2/platform.h"
 #include "vf2/recovered/fight_display_task.h"
 #include "vf2/rom.h"
 #include "vf2/status.h"
@@ -80,6 +81,110 @@ static int load(vf2_model2a *machine, vf2_i960_cpu *cpu,
     return vf2_i960_snapshot_restore(snap, cpu, machine) == VF2_OK &&
            vf2_model2a_attach_main_rom(machine, rom, rom_size) == VF2_OK &&
            vf2_model2a_attach_main_data(machine, data, data_size) == VF2_OK;
+}
+
+/* Step the live runtime to the next main-loop scheduler entry. There
+ * are several hundred blocks on early stage-card frames. */
+static int next_fight_frame(vf2_i960_cpu *reference_cpu, vf2_i960_cpu *native_cpu,
+                             vf2_native_runtime_state *state)
+{
+    vf2_native_differential_report report;
+    const vf2_status status = vf2_native_differential_run_until_after(
+        &reference_machine, reference_cpu, &native_machine, native_cpu,
+        state, PHASE16_RETURN, 1u, 8192u, &report);
+
+    if (status != VF2_OK || !report.reached_stop || !report.diff.equal) {
+        fprintf(stderr, "stage-two frame: status=%d entry=0x%x ref=0x%x "
+                        "native=0x%x %s offset=%zu\n", (int)status,
+                report.last_step.entry_address, report.final_reference_address,
+                report.final_native_address, report.diff.component,
+                report.diff.first_offset);
+        return 0;
+    }
+    return 1;
+}
+
+static void check_stage_two_control(vf2_i960_cpu *reference_cpu,
+                                    vf2_i960_cpu *native_cpu,
+                                    vf2_native_runtime_state *state)
+{
+    vf2_i960_snapshot fight;
+    vf2_native_runtime_state start_state;
+    const uint64_t interpreted_before = native_cpu->interpreted_instructions;
+    uint8_t phase = 0u;
+    uint8_t stage = 0u;
+    uint32_t idle_action = 0u;
+    uint32_t pressed_action = 0u;
+    uint32_t released_action = 0u;
+    uint32_t fighter = 0u;
+    uint32_t frame = 0u;
+
+    for (frame = 0u; frame < 240u; ++frame) {
+        if (!next_fight_frame(reference_cpu, native_cpu, state)) {
+            CHECK(0);
+            return;
+        }
+        CHECK(vf2_model2a_read(&native_machine, UINT32_C(0x00500030),
+                               &phase, sizeof(phase)) == VF2_OK);
+        if (phase == 9u) break;
+    }
+    CHECK(frame < 240u && phase == 9u);
+    CHECK(vf2_model2a_read(&native_machine, UINT32_C(0x00500054),
+                           &stage, sizeof(stage)) == VF2_OK && stage == 2u);
+    CHECK(vf2_model2a_read_u32(&native_machine, UINT32_C(0x00500804), &fighter)
+          == VF2_OK && fighter != 0u);
+    if (failures != 0) return;
+
+    printf("native-select-lockstep: stage 2 reached phase 9 after %u frames "
+           "with %llu interpreted instructions in existing runtime bridges\n",
+            (unsigned)(frame + 1u),
+            (unsigned long long)(native_cpu->interpreted_instructions -
+                                 interpreted_before));
+    start_state = *state;
+    vf2_i960_snapshot_init(&fight);
+    CHECK(vf2_i960_snapshot_capture(&fight, reference_cpu, &reference_machine)
+          == VF2_OK);
+    for (frame = 0u; frame < 2u && failures == 0; ++frame) {
+        CHECK(next_fight_frame(reference_cpu, native_cpu, state));
+    }
+    CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u, &idle_action)
+          == VF2_OK);
+    if (failures != 0) goto cleanup;
+    CHECK(vf2_i960_snapshot_restore(&fight, reference_cpu, &reference_machine)
+          == VF2_OK);
+    CHECK(vf2_i960_snapshot_restore(&fight, native_cpu, &native_machine)
+          == VF2_OK);
+    *state = start_state;
+    CHECK(vf2_model2a_set_input(&reference_machine, VF2_PLATFORM_BUTTON_UP)
+          == VF2_OK);
+    CHECK(vf2_model2a_set_input(&native_machine, VF2_PLATFORM_BUTTON_UP)
+          == VF2_OK);
+
+    for (frame = 0u; frame < 12u && failures == 0; ++frame) {
+        if (frame == 4u) {
+            CHECK(vf2_model2a_set_input(&reference_machine, 0u) == VF2_OK);
+            CHECK(vf2_model2a_set_input(&native_machine, 0u) == VF2_OK);
+        }
+        CHECK(next_fight_frame(reference_cpu, native_cpu, state));
+        if (frame == 1u) {
+            CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u,
+                                       &pressed_action) == VF2_OK);
+        }
+        if (frame == 5u) {
+            CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u,
+                                       &released_action) == VF2_OK);
+        }
+    }
+    CHECK((idle_action & UINT32_C(0xffff)) == UINT32_C(0x0505));
+    CHECK((pressed_action & UINT32_C(0xffff)) == UINT32_C(0x02d5));
+    CHECK((released_action & UINT32_C(0xffff)) == UINT32_C(0x02d6));
+    if (failures == 0) {
+        printf("native-select-lockstep: stage 2 player-one UP input changes "
+               "0505 -> 02d5 -> 02d6 in 12 matching fight frames\n");
+    }
+
+cleanup:
+    vf2_i960_snapshot_destroy(&fight);
 }
 
 /* Advance from the natural win into the phase-zero setup without an
@@ -207,6 +312,7 @@ static void check_stage_two_setup(vf2_i960_cpu *reference_cpu,
     if (failures == 0) {
         printf("native-select-lockstep: phase zero complete: 121550 native "
                "instructions to stage 2 phase 1\n");
+        check_stage_two_control(reference_cpu, native_cpu, state);
     }
 }
 
@@ -666,6 +772,6 @@ cleanup:
                 failures);
         return 1;
     }
-    printf("native-select-lockstep: equal through stage-2 phase 0\n");
+    printf("native-select-lockstep: equal through stage-2 UP input\n");
     return 0;
 }

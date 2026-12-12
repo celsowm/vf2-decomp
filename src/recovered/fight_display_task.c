@@ -42,6 +42,8 @@
 #define ROUND_BANNER_HANDLER UINT32_C(0x0002ccd0)
 /* Mode 18, the screen after the round's replay. */
 #define RESULT_HANDLER UINT32_C(0x0002d174)
+#define STAGE_LOAD_HANDLER UINT32_C(0x0002db04)
+#define STAGE_LOAD_WAIT_HANDLER UINT32_C(0x0002db88)
 #define SOUND_LATCH UINT32_C(0x01c00008)
 
 /* Event bits 0x2ab94 services before the phase check. */
@@ -135,6 +137,26 @@ static void queue_event(fr_ctx *x, uint32_t task, uint32_t *head, uint8_t value,
     FR_G(x, 14) = continuation;
 }
 
+/* Mode 21 paints the stage loading screen once. The alternate overlay
+ * arm is still gated before the task writes anything. */
+static void stage_load_screen_2db04(fr_ctx *x)
+{
+    FR_G(x, 9) = 0x01000000u;
+    FR_G(x, 0) = 62u;
+    FR_G(x, 1) = 48u;
+    fr_n(x, 3u);
+    fr_call(x, 0x8ef0u, fr_fill_text_8ef0);
+    fr_stos(x, 0x0100a004u, 0u);
+    fr_stos(x, 0x0100a00cu, 0u);
+    FR_G(x, 9) = 0x01004000u;
+    FR_G(x, 0) = 0x02a6d916u;
+    fr_n(x, 6u);
+    fr_call(x, 0x8f1cu, fr_put_block_8f1c);
+    (void)fr_bit(x, 6u, fr_ldob(x, fr_ld(x, 0x0050016cu) + 0x3351u));
+    fr_stos(x, MODE_COUNTER, fr_ldos(x, MODE_COUNTER) - 1u);
+    fr_n(x, 7u); /* Load/test, branch, then the shared decrement body. */
+}
+
 vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
                                         vf2_i960_cpu *cpu)
 {
@@ -192,12 +214,13 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
     bit26 = (task_word & (1u << 26u)) != 0u;
     if ((task_word & (PRE_EVENT_BITS | UNPORTED_EVENT_BITS)) != 0u ||
         (run_mode != 2u && run_mode != 3u && (phase == 8u || phase == 9u)) ||
-        (!bit26 && handler != UINT32_C(0x0002db88) &&
+        (!bit26 && handler != STAGE_LOAD_WAIT_HANDLER &&
          handler != UINT32_C(0x0002db8c) && handler != UINT32_C(0x0002db90) &&
-         handler != RESULT_HANDLER && handler != ROUND_BANNER_HANDLER)) {
+         handler != RESULT_HANDLER && handler != ROUND_BANNER_HANDLER &&
+         handler != STAGE_LOAD_HANDLER)) {
         return VF2_ERROR_UNSUPPORTED;
     }
-    if (!bit26 && handler == ROUND_BANNER_HANDLER) {
+    if (!bit26 && (handler == ROUND_BANNER_HANDLER || handler == STAGE_LOAD_HANDLER)) {
         fr_ctx check = {machine, cpu, VF2_OK};
         const uint32_t base = fr_ld(&check, UINT32_C(0x0050016c));
         const uint32_t overlay = fr_ldob(&check, base + 0x3351u);
@@ -334,6 +357,15 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
             return draw.status;
         }
         /* callx and the handler's return were counted by fr_call. */
+        return finish(machine, cpu, 8u + helper + 4u, 1u);
+    }
+
+    if (handler == STAGE_LOAD_HANDLER) {
+        fr_ctx draw = {machine, cpu, VF2_OK};
+        fr_call(&draw, STAGE_LOAD_HANDLER, stage_load_screen_2db04);
+        if (draw.status != VF2_OK) {
+            return draw.status;
+        }
         return finish(machine, cpu, 8u + helper + 4u, 1u);
     }
 
