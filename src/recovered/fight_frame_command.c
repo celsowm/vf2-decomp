@@ -247,7 +247,7 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
                         (((pattern_input == 1u || pattern_input == 2u || pattern_input == 4u) && FR_G(x, 4) == 0x36004u) ||
                          (pattern_input == 1u && (FR_G(x, 4) == 0x36220u || FR_G(x, 4) == 0x3624eu)) ||
                          (pattern_input == 2u && (FR_G(x, 4) == 0x362b0u || FR_G(x, 4) == 0x364e1u)))))) ||
-        fr_ldob(x, 0x00500054u) != 2u || (phase != 9u && phase != 13u) ||
+        fr_ldob(x, 0x00500054u) != 2u || (phase != 9u && phase != 13u && phase != 14u) ||
         initial_sp < VF2_WORK_RAM_BASE ||
         initial_sp > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - 0x180u ||
         (entry == CM_PATTERN_PRESS &&
@@ -346,10 +346,11 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
             break;
         }
         case 0x1c974u:
-        case 0x1c988u: {
+        case 0x1c988u:
+        case 0x1c9c4u: {
             const uint32_t bit = fr_ldob(x, pointer + 1u) & 31u;
             const uint32_t field = target == 0x1c974u ? 0x5b8u : 0u;
-            reject = !fr_bit(x, bit, fr_ld(x, cm_g7(x, field)));
+            reject = fr_bit(x, bit, fr_ld(x, cm_g7(x, field))) == (target == 0x1c9c4u);
             fr_n(x, 3u);
             if (!reject) { FR_G(x, 4) = pointer + 2u; fr_n(x, 2u); }
             break;

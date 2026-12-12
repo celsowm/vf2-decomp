@@ -773,6 +773,20 @@ static void active_display_sound_queue(fr_ctx *x)
         }
     }
     fr_n(x, 10u);
+    if (flags & QUEUE_LIST_BIT) {
+        uint32_t pointer = 0x2b1adu;
+
+        flags &= ~QUEUE_LIST_BIT;
+        fr_n(x, 4u);
+        for (;;) {
+            const uint32_t cue = fr_ldob(x, pointer++);
+            fr_cmpo(x, cue, UINT8_MAX);
+            fr_n(x, 2u);
+            if (cue == UINT8_MAX || x->status != VF2_OK) break;
+            queue_event(x, task, &head, (uint8_t)cue, 0x2ac5cu);
+            fr_n(x, 6u);
+        }
+    }
     if (flags & (1u << 14u)) {
         const uint32_t announced = fr_ldob(x, 0x500065u);
         const uint32_t side = fr_ldob(x, 0x50004cu);
@@ -835,7 +849,9 @@ vf2_status fr_active_display_events(vf2_model2a *machine, vf2_i960_cpu *cpu)
     phase = fr_ldob(&x, RUN_PHASE);
     mode = fr_ldob(&x, RUN_MODE);
     const uint32_t flags = fr_ld(&x, task);
-    if (x.status != VF2_OK || (flags & ((PENDING_EVENT_BITS | (3u << 11u)) & ~(1u << 14u))) != 0u)
+    if (x.status != VF2_OK || (flags & ((PENDING_EVENT_BITS | (3u << 11u)) & ~((1u << 14u) | QUEUE_LIST_BIT))) != 0u)
+        return VF2_ERROR_UNSUPPORTED;
+    if ((flags & QUEUE_LIST_BIT) && fr_ldob(&x, 0x2b1b0u) != UINT8_MAX)
         return VF2_ERROR_UNSUPPORTED;
     if (mode != 2u && mode != 3u && (phase == 8u || phase == 9u)) {
         const uint32_t side = fr_ldob(&x, 0x50004cu);
