@@ -62,7 +62,14 @@ static int action_selector_return(uint32_t address)
 {
     return address == 0x149ccu || address == 0x14a84u || address == 0x14be0u ||
            address == 0x14c70u || address == 0x14de8u || address == 0x14e10u ||
-           address == 0x14e68u;
+           address == 0x14e68u || address == 0x14ca8u || address == 0x14d0cu ||
+           address == 0x14d44u || address == 0x14da8u;
+}
+
+static int action_sync_return(uint32_t address)
+{
+    return address == 0x14ca8u || address == 0x14cb8u || address == 0x14cd4u ||
+           address == 0x14d44u || address == 0x14d54u || address == 0x14d70u;
 }
 
 uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu *cpu)
@@ -107,6 +114,8 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
         if ((action_selector_return(child_resume) &&
              (cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
               cpu->ip == 0x1a0c8u || cpu->ip == 0x1a0ccu)) ||
+            ((child_resume == 0x14cb8u || child_resume == 0x14d54u) && cpu->ip == 0x1b654u) ||
+            ((child_resume == 0x14cd4u || child_resume == 0x14d70u) && cpu->ip == 0x1b668u) ||
             ((child_resume == 0x14b90u || child_resume == 0x14c20u) && cpu->ip == 0x1b654u) ||
             ((child_resume == 0x14bacu || child_resume == 0x14c3cu) && cpu->ip == 0x1b668u) ||
             (child_resume == 0x14a4cu && cpu->ip == 0x1b668u) ||
@@ -115,7 +124,7 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
             return child_resume;
     }
     if (cpu->local_frame_depth == 3u && cpu->local_frames[2].registers[2] == 0x143f8u &&
-        (action_selector_return(cpu->ip) || cpu->ip == 0x14a4cu || cpu->ip == 0x14a64u ||
+        (action_selector_return(cpu->ip) || action_sync_return(cpu->ip) || cpu->ip == 0x14a4cu || cpu->ip == 0x14a64u ||
          cpu->ip == 0x14a74u || cpu->ip == 0x14b90u || cpu->ip == 0x14bacu ||
          cpu->ip == 0x14c20u || cpu->ip == 0x14c3cu))
         return 0x143f8u;
@@ -608,6 +617,98 @@ select_action:
     return action_enter(x, 0x19ef8u, 0x14be0u + return_offset);
 }
 
+/* Synchronize the newly selected pose to the other fighter's
+ * active timing window when the paired action requests it. */
+static vf2_status action_sync_finish(fr_ctx *x, uint32_t player)
+{
+    uint32_t *r = x->cpu->registers;
+    const uint32_t other = FR_G(x, 8);
+    r[15] = fr_ld(x, other + 0x1a4u);
+    fr_n(x, 2u);
+    if (fr_bit(x, 8u, r[15])) {
+        r[7] = fr_ldos(x, player + 0x1aau);
+        r[6] = fr_ldos(x, player + 0x800u);
+        r[5] = r[6] - r[7];
+        r[13] = fr_ldos(x, other + 0x1aau);
+        r[14] = fr_ldos(x, other + 0x808u);
+        r[4] = r[14] - r[13];
+        r[13] = fr_ldob(x, player + 4u);
+        r[4] += r[13];
+        fr_cmpi(x, 1u, r[4]);
+        fr_n(x, 9u);
+        if ((int32_t)r[4] > 1) {
+            r[6] = r[7] + r[5] / r[4];
+            fr_n(x, 2u);
+        }
+        fr_stos(x, player + 0x1aau, r[6]);
+        fr_n(x, 1u);
+    }
+    return action_return(x);
+}
+
+static vf2_status action_sync_select(fr_ctx *x, uint32_t player, int right)
+{
+    uint32_t *r = x->cpu->registers;
+    const uint32_t selectors = FR_G(x, 6);
+    const uint32_t short_slot = right ? 0xeu : 0xcu;
+    const uint32_t follow_slot = right ? 0x34u : 0x30u;
+    const uint32_t ret = right ? 0x9cu : 0u;
+
+    r[7] = fr_ld(x, player + 0x1a4u);
+    r[6] = fr_ld(x, player);
+    fr_n(x, 3u);
+    if (!fr_bit(x, 3u, r[7])) {
+        FR_G(x, 0) = fr_ldos(x, selectors + short_slot);
+        fr_n(x, 2u);
+        if (fr_bit(x, 10u, r[6])) {
+            FR_G(x, 0) = right ? 0x46bu : 0x46au;
+            fr_n(x, 1u);
+        }
+        r[14] = fr_ldos(x, player + 0x810u);
+        fr_n(x, 2u);
+        if (!fr_bit(x, 7u, r[14]))
+            return action_enter(x, 0x19ef8u, 0x14ca8u + ret);
+        FR_G(x, 0) = fr_ldos(x, selectors + short_slot);
+        fr_n(x, 1u);
+        return action_enter(x, 0x1b654u, 0x14cb8u + ret);
+    }
+    fr_n(x, 1u);
+    if (!fr_bit(x, 10u, r[7])) {
+        fr_n(x, 1u);
+        if (!fr_bit(x, 0u, r[6])) {
+            r[14] = fr_ldos(x, player + 0x810u);
+            fr_n(x, 2u);
+            if (!fr_bit(x, 7u, r[14])) {
+                FR_G(x, 0) = fr_ldos(x, selectors + short_slot);
+                fr_n(x, 1u);
+                return action_enter(x, 0x1b668u, 0x14cd4u + ret);
+            }
+        }
+    } else {
+        fr_n(x, 1u);
+        if (fr_bit(x, 11u, r[7]) == right) {
+            fr_n(x, 2u);
+            if (!fr_bit(x, 0u, r[6])) {
+                r[14] = fr_ldos(x, player + 0x810u);
+                fr_n(x, 2u);
+                if (!fr_bit(x, 7u, r[14])) return action_sync_finish(x, player);
+                fr_n(x, 1u);
+                return action_return(x);
+            }
+            FR_G(x, 0) = fr_ldos(x, selectors + follow_slot + 2u);
+            fr_n(x, 2u);
+            if (fr_bit(x, 1u, r[7])) {
+                FR_G(x, 0) = fr_ldos(x, selectors + follow_slot);
+                fr_n(x, 1u);
+            }
+            return action_enter(x, 0x19ef8u, 0x14d0cu + ret);
+        }
+    }
+    FR_G(x, 0) = fr_ldos(x, selectors + follow_slot);
+    fr_n(x, 2u);
+    return action_enter(x, 0x19ef8u, 0x14d0cu + ret);
+}
+
 /* Timed advance: wind up, check for a held request, then select
  * the follow-up according to the action orientation. */
 static vf2_status action_timed_advance(fr_ctx *x, uint32_t player, uint32_t entry)
@@ -747,10 +848,15 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
                         cpu->ip != 0x14a4cu && cpu->ip != 0x14a64u &&
                         cpu->ip != 0x14a74u && cpu->ip != 0x14a84u &&
                         cpu->ip != 0x14b90u && cpu->ip != 0x14bacu && cpu->ip != 0x14c20u &&
-                        cpu->ip != 0x14c3cu && !action_selector_return(cpu->ip)))
+                        cpu->ip != 0x14c3cu && !action_selector_return(cpu->ip) && !action_sync_return(cpu->ip)))
         return VF2_ERROR_UNSUPPORTED;
     const uint32_t player = FR_G(&x, 7);
     uint32_t *const r = cpu->registers;
+
+    if (action_sync_return(cpu->ip)) {
+        fr_n(&x, 1u);
+        return action_sync_finish(&x, player);
+    }
 
     switch (cpu->ip) {
     case 0x1499cu: {
@@ -760,6 +866,7 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         const uint32_t target = fr_ld(&x, 0x1b80cu + 8u * index);
         if (x.status != VF2_OK || (target != 0x149ecu && target != 0x149b8u && target != 0x14b54u &&
                                          target != 0x14be4u && target != 0x14dc4u &&
+                                         target != 0x14c74u && target != 0x14d10u &&
                                          !(target == 0x157dcu && grapple_wait_supported(&x, player))))
             return VF2_ERROR_UNSUPPORTED;
         r[14] = request;
@@ -771,6 +878,8 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x14b54u || target == 0x14be4u)
             return action_direction(&x, player, target == 0x14be4u);
         if (target == 0x14dc4u) return action_timed_advance(&x, player, target);
+        if (target == 0x14c74u || target == 0x14d10u)
+            return action_sync_select(&x, player, target == 0x14d10u);
         if (target == 0x157dcu) return grapple_wait(&x, player);
         r[14] = fr_ldob(&x, player + 0x1b2u);
         fr_cmpo(&x, 0u, r[14]);
