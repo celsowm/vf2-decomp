@@ -480,11 +480,11 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (double_time) due <<= 1;
         event_test_steps += double_time ? 9u : 8u;
         if (tick < due) break;
-        /* Event 4 plays a cue, and event 18 adjusts a secondary offset. */
-        if (events == 16u || (kind != 4u &&
+        /* Orientation, sound cues and secondary offsets are authored fields. */
+        if (events == 16u || (kind != 1u && kind != 4u &&
             (kind != 18u || fr_ldob(&x, cursor + 3u) > 1u)))
             return VF2_ERROR_UNSUPPORTED;
-        cursor += 7u;
+        cursor += kind == 1u ? 3u : 7u;
         ++events;
         event_test_steps += 4u; /* dispatch and next event's test */
     }
@@ -495,10 +495,18 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
         animation_special_windows(&x, player);
 
     fr_n(&x, 3u + event_test_steps);
+    uint32_t next_record = event;
     for (unsigned i = 0u; i < events; ++i) {
-        const uint32_t record = event + 7u * i;
+        const uint32_t record = next_record;
+        const uint32_t kind = fr_ldob(&x, record);
+        next_record += kind == 1u ? 3u : 7u;
         FR_G(&x, 4) = record;
-        if (fr_ldob(&x, record) == 4u) {
+        if (kind == 1u) {
+            fr_st(&x, player + 0x1a4u, fr_ld(&x, player + 0x1a4u) ^ (1u << 21u));
+            fr_n(&x, 5u);
+            continue;
+        }
+        if (kind == 4u) {
             uint32_t due = fr_ldob(&x, record + 1u) | (fr_ldob(&x, record + 2u) << 8);
             if (double_time) due <<= 1;
             animation_event_audio(&x, record, tick, due);
