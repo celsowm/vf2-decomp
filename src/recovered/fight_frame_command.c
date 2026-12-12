@@ -246,7 +246,7 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
                        (FR_G(x, 7) == 0x00512980u &&
                         (((pattern_input == 1u || pattern_input == 2u || pattern_input == 4u) && FR_G(x, 4) == 0x36004u) ||
                          (pattern_input == 1u && (FR_G(x, 4) == 0x36220u || FR_G(x, 4) == 0x3624eu)) ||
-                         (pattern_input == 2u && (FR_G(x, 4) == 0x362b0u || FR_G(x, 4) == 0x364e1u)))))) ||
+                         (pattern_input == 2u && (FR_G(x, 4) == 0x362b0u || FR_G(x, 4) == 0x364a9u || FR_G(x, 4) == 0x364e1u)))))) ||
         fr_ldob(x, 0x00500054u) != 2u || (phase != 9u && phase != 13u && phase != 14u) ||
         initial_sp < VF2_WORK_RAM_BASE ||
         initial_sp > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - 0x180u ||
@@ -452,6 +452,18 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
                 fr_n(x, 3u);
                 return CM_PATTERN_REQUEST;
             }
+            break;
+        }
+        case 0x1cd14u: {
+            /* Resume a deferred pattern only in its authored frame window. */
+            const uint32_t slot = cm_pattern_operand(x, pointer + 1u, 2u);
+            const uint32_t limit = fr_ldos(x, cm_g7(x, slot)) + fr_ldib(x, pointer + 3u);
+            const uint32_t frame = fr_ldos(x, cm_g7(x, 0x1aau)) + 1u;
+
+            FR_G(x, 4) = pointer + 4u;
+            fr_cmpo(x, frame, limit);
+            reject = frame > limit;
+            fr_n(x, reject ? 11u : 12u);
             break;
         }
         case 0x1cd84u: {
