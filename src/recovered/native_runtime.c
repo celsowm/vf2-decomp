@@ -7467,6 +7467,13 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             if (entry == 0x1ab74u && status == VF2_ERROR_UNSUPPORTED &&
                 cpu->executed_instructions == before)
                 status = vf2_stage_two_active_animation_prefix(machine, cpu);
+        } else if (entry == 0x19ef8u || entry == 0x1a048u ||
+                   entry == 0x1a0c8u || entry == 0x1a0ccu) {
+            status = fr_active_selector_step(machine, cpu);
+        } else if (entry == 0x1a1e4u) {
+            status = fr_replay_selector_setup(machine, cpu);
+        } else if (entry == 0x26ef0u) {
+            status = fr_replay_expand_pose(machine, cpu);
         } else if (entry == 0x27130u) {
             status = fr_replay_reset_blend(machine, cpu);
             if (status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before)

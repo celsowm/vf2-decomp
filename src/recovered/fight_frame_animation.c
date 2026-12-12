@@ -637,3 +637,177 @@ reset:
     cpu->executed_instructions += steps + 5u;
     return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
 }
+
+/* Enter a selected action while keeping the authored setup, scratch
+ * expansion and blend as independently testable procedure boundaries. */
+vf2_status fr_active_selector_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    uint32_t *r = cpu->registers;
+    const uint32_t player = FR_G(&x, 7);
+
+    switch (cpu->ip) {
+    case 0x19ef8u: {
+        const uint32_t action = FR_G(&x, 0);
+        const uint32_t profile = fr_ld(&x, 0x50016cu);
+        const uint32_t options = fr_ldob(&x, profile + 0x3351u);
+
+        if (!player || x.status != VF2_OK || (action != 0u && (options & 0x40u)))
+            return VF2_ERROR_UNSUPPORTED;
+        r[10] = 0u;
+        fr_st(&x, player + 0x5ccu, 0u);
+        fr_stos(&x, player + 0x60cu, 0u);
+        r[15] = fr_ld(&x, player) & ~(1u << 9u);
+        fr_st(&x, player, r[15]);
+        r[7] = fr_ld(&x, player + 0x1a4u);
+        fr_cmpo(&x, 0u, action);
+        fr_n(&x, 10u);
+        if (!action) {
+            fr_st(&x, player + 0x1a4u, r[7] & 0x814068u);
+            fr_stos(&x, player + 0x1a8u, 0u);
+            fr_n(&x, 6u);
+            return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
+        }
+
+        r[15] |= 1u << 11u;
+        fr_st(&x, player, r[15]);
+        fr_n(&x, 4u);
+        if (fr_bit(&x, 14u, action)) {
+            r[7] &= ~0x200060u;
+            fr_stob(&x, player + 0xbe4u, 1u);
+            fr_n(&x, 5u);
+        }
+        (void)fr_bit(&x, 6u, options);
+        fr_n(&x, 4u);
+        if (fr_bit(&x, 13u, action)) {
+            r[7] &= ~0x200020u;
+            fr_stob(&x, player + 0xbe4u, 1u);
+            fr_n(&x, 4u);
+        }
+        fr_n(&x, 1u);
+        if (fr_bit(&x, 6u, r[7])) {
+            fr_cmpo(&x, 1u, 0u);
+            fr_stos(&x, player + 0x26u,
+                    fr_ldis(&x, player + 0x26u) + fr_ldis(&x, player + 0x812u));
+            fr_n(&x, 5u);
+        }
+        fr_n(&x, 1u);
+        if (fr_bit(&x, 5u, r[7])) {
+            fr_st(&x, player + 0x18u, fr_ld(&x, player + 0x1f4u));
+            fr_st(&x, player + 0x20u, fr_ld(&x, player + 0x1fcu));
+            fr_st(&x, player + 0x80u, 0u);
+            fr_st(&x, player + 0x88u, 0u);
+            fr_n(&x, 8u);
+        }
+        fr_n(&x, 1u);
+        if (fr_bit(&x, 23u, r[7])) {
+            fr_st(&x, player + 0x1cu, fr_ld(&x, 0x50a010u));
+            fr_n(&x, 2u);
+        }
+        fr_n(&x, 1u);
+        if (fr_bit(&x, 21u, r[7])) {
+            fr_st(&x, player, fr_ld(&x, player) ^ 0x40u);
+            fr_n(&x, 3u);
+        }
+        fr_n(&x, 1u);
+        if (fr_bit(&x, 15u, action)) {
+            fr_st(&x, player, fr_ld(&x, player) ^ 0x40u);
+            fr_n(&x, 3u);
+        }
+        r[11] = action;
+        r[13] = 0x1fffu;
+        FR_G(&x, 0) = action & r[13];
+        fr_stos(&x, player + 0x1a8u, FR_G(&x, 0));
+        r[15] = 1u;
+        fr_stos(&x, player + 0x1aau, 1u);
+        fr_n(&x, 7u);
+        return x.status == VF2_OK ? vf2_i960_cpu_enter_procedure(cpu, 0x1a1e4u, 0x1a048u) : x.status;
+    }
+    case 0x1a048u:
+        if (fr_ld(&x, 0x500068u) & 0x100000u) return VF2_ERROR_UNSUPPORTED;
+        r[15] = fr_ld(&x, 0x500068u);
+        (void)fr_bit(&x, 20u, r[15]);
+        r[8] = fr_ld(&x, player + 0x1a4u);
+        r[15] = fr_ld(&x, 0x508000u);
+        fr_n(&x, 5u);
+        if (!fr_bit(&x, 16u, r[15])) {
+            r[14] = fr_ldob(&x, player + 0x1b1u);
+            fr_cmpo(&x, 8u, r[14]);
+            fr_n(&x, 2u);
+            if (r[14] == 8u) {
+                fr_n(&x, 1u);
+                if (fr_bit(&x, 9u, r[7])) {
+                    fr_n(&x, 1u);
+                    if (!fr_bit(&x, 9u, r[8])) {
+                        r[7] |= 0x20u;
+                        fr_n(&x, 1u);
+                    }
+                }
+            }
+        }
+        fr_n(&x, 1u);
+        if (fr_bit(&x, 15u, r[11])) {
+            r[4] = fr_ld(&x, player + 0x804u);
+            fr_n(&x, 2u);
+            if (fr_bit(&x, 21u, r[4])) {
+                r[3] = r[4] | (1u << 21u);
+                fr_st(&x, player + 0x804u, r[3]);
+                r[15] = fr_ld(&x, player);
+                fr_n(&x, 4u);
+                if (!fr_bit(&x, 6u, r[15])) {
+                    r[8] |= 1u << 21u;
+                    fr_n(&x, 1u);
+                }
+            }
+        }
+        fr_n(&x, 1u);
+        if (fr_bit(&x, 8u, r[8])) {
+            r[14] = fr_ldos(&x, player + 0x6b2u);
+            r[15] = r[14] + 1u;
+            fr_stos(&x, player + 0x6b2u, r[15]);
+            fr_n(&x, 3u);
+        }
+        fr_n(&x, 1u);
+        if (fr_bit(&x, 23u, r[8])) {
+            r[15] = fr_ldis(&x, player + 0x616u);
+            fr_stos(&x, player + 0x26u, r[15]);
+            fr_n(&x, 2u);
+        }
+        fr_n(&x, 1u);
+        if (fr_bit(&x, 5u, r[7])) {
+            r[8] |= 0x80u;
+            fr_n(&x, 1u);
+        }
+        fr_st(&x, player + 0x1a4u, r[8]);
+        fr_n(&x, 2u);
+        return x.status == VF2_OK ? vf2_i960_cpu_enter_procedure(cpu, 0x26ef0u, 0x1a0c8u) : x.status;
+    case 0x1a0c8u:
+        fr_n(&x, 1u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0x27130u, 0x1a0ccu);
+    case 0x1a0ccu:
+        r[15] = fr_ld(&x, player);
+        fr_n(&x, 2u);
+        if (fr_bit(&x, 4u, r[15])) {
+            fr_stos(&x, player + 0x1224u, 0u);
+            fr_n(&x, 2u);
+        } else {
+            fr_n(&x, 1u);
+            if (fr_bit(&x, 8u, r[8])) {
+                r[3] = fr_ldos(&x, player + 0x1222u);
+                fr_stos(&x, player + 0x1222u, 0u);
+                fr_cmpo(&x, 0u, r[3]);
+                fr_stos(&x, player + 0x1224u, r[3]);
+                fr_n(&x, 4u);
+                if (r[3] == 0u) fr_n(&x, 2u);
+                else {
+                    fr_st(&x, player + 0x1228u, fr_ld(&x, player + 0x122cu));
+                    fr_n(&x, 4u);
+                }
+            }
+        }
+        fr_n(&x, 2u);
+        return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
+    default:
+        return VF2_ERROR_UNSUPPORTED;
+    }
+}

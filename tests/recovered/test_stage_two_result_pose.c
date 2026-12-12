@@ -55,6 +55,15 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
             vf2_i960_cpu_enter_procedure(cpu, c->entry, c->entry == 0x1a1e4u ? 0x3aeb8u :
                                          c->entry == 0x26ef0u ? 0x3aebcu : 0x3aec0u) != VF2_OK)
             return 0;
+    } else if (c->entry == 0x19ef8u) {
+        cpu->registers[29] = player;
+        cpu->registers[23] = player;
+        cpu->registers[24] = first ? FIGHTER_B : FIGHTER_A;
+        cpu->registers[16] = c->condition;
+        if (vf2_i960_cpu_enter_procedure(cpu, 0x142f4u, RETURN) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(cpu, 0x1499cu, 0x143f8u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(cpu, c->entry, 0x14be0u) != VF2_OK)
+            return 0;
     } else if (wrapper_child) {
         cpu->registers[23] = player;
         cpu->registers[24] = first ? FIGHTER_B : FIGHTER_A;
@@ -101,6 +110,10 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
         WORD(player + 0x830u, 0x3f800000u);
         WORD(player + 0x828u, 0x01000000u);
         WORD(player + 0x804u, 0x12345678u);
+    }
+    if (c->entry == 0x19ef8u) {
+        WORD(0x50016cu, 0x510080u);
+        WORD(player + 0xbd8u, 0x520000u);
     }
     if (c->entry == 0x26ef0u) {
         WORD(player + 0x1a8u, c->condition);
@@ -210,6 +223,7 @@ static int run_case(const uint8_t *rom, size_t rom_size,
                           test->entry == 0x1a1e4u ? 0x3aeb8u :
                           test->entry == 0x26ef0u ? 0x3aebcu :
                           test->entry == 0x27130u ? 0x3aec0u :
+                          test->entry == 0x19ef8u ? 0x14be0u :
                           test->entry == 0x3a824u && test->condition == 1u ? 0x3a90cu :
                           test->entry == 0x1abf8u ? 0x14400u :
                           test->entry == 0x3aadcu && test->condition >= 4u ? 0x3aec4u : RETURN;
@@ -712,6 +726,8 @@ int main(int argc, char **argv)
         {0x1a1e4u, 0x197, 0, 0x40, 0, 0, 0, 0, 0}, /* pose transition with signed mirror */
         {0x1a1e4u, 0x505, 0, 0, 0, 0, 0, 0, 0},    /* pair and consume boundary */
         {0x1a1e4u, 0x284, 0, 0x40, 0, 0, 0, 0, 0}, /* pair and mirror owned pose */
+        {0x19ef8u, 0, 0x200061u, 0x00000200u, 0, 0, 0, 0, 0}, /* clear selector */
+        {0x19ef8u, 0x197, 0, 0x00000200u, 0, 0, 0, 0, 0},     /* start recorded pose */
         {0x26ef0u, 0x4e, 0, 0, 0, 0, 0, 0, 0},     /* expand an ordinary replay action */
         {0x26ef0u, 0, 0, 0, 0, 0, 0, 0, 0},        /* idle preserves all global cursors */
         {0x27130u, 1, 0, 0, 0, 0, 0, 0, 0},        /* busy buffer, defer blend */

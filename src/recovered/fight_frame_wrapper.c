@@ -87,9 +87,23 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
     if (cpu->ip == 0x1abf8u && cpu->local_frame_depth == 3u &&
         cpu->local_frames[2].registers[2] == 0x14400u)
         return 0x14400u;
+    if (cpu->local_frame_depth == 5u && cpu->local_frames[2].registers[2] == 0x143f8u &&
+        (cpu->local_frames[3].registers[2] == 0x149ccu ||
+         cpu->local_frames[3].registers[2] == 0x14a84u ||
+         cpu->local_frames[3].registers[2] == 0x14be0u)) {
+        const uint32_t child_resume = cpu->local_frames[4].registers[2];
+        if ((child_resume == 0x1a048u && cpu->ip == 0x1a1e4u) ||
+            (child_resume == 0x1a0c8u && cpu->ip == 0x26ef0u) ||
+            (child_resume == 0x1a0ccu && cpu->ip == 0x27130u))
+            return child_resume;
+    }
     if (cpu->local_frame_depth == 4u && cpu->local_frames[2].registers[2] == 0x143f8u) {
         const uint32_t child_resume = cpu->local_frames[3].registers[2];
-        if (((child_resume == 0x149ccu || child_resume == 0x14a84u) && cpu->ip == 0x19ef8u) ||
+        if (((child_resume == 0x149ccu || child_resume == 0x14a84u || child_resume == 0x14be0u) &&
+             (cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
+              cpu->ip == 0x1a0c8u || cpu->ip == 0x1a0ccu)) ||
+            (child_resume == 0x14b90u && cpu->ip == 0x1b654u) ||
+            (child_resume == 0x14bacu && cpu->ip == 0x1b668u) ||
             (child_resume == 0x14a4cu && cpu->ip == 0x1b668u) ||
             (child_resume == 0x14a64u && cpu->ip == 0x1b654u) ||
             (child_resume == 0x14a74u && cpu->ip == 0x1b74cu))
@@ -97,7 +111,8 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
     }
     if (cpu->local_frame_depth == 3u && cpu->local_frames[2].registers[2] == 0x143f8u &&
         (cpu->ip == 0x149ccu || cpu->ip == 0x14a4cu || cpu->ip == 0x14a64u ||
-         cpu->ip == 0x14a74u || cpu->ip == 0x14a84u))
+         cpu->ip == 0x14a74u || cpu->ip == 0x14a84u || cpu->ip == 0x14b90u ||
+         cpu->ip == 0x14bacu || cpu->ip == 0x14be0u))
         return 0x143f8u;
     if (cpu->local_frame_depth == 4u && cpu->ip == 0x14640u &&
         cpu->local_frames[2].registers[2] == 0x1438cu &&
@@ -525,6 +540,66 @@ static vf2_status action_ordinary(fr_ctx *x, uint32_t player)
     return action_enter(x, 0x19ef8u, 0x14a84u);
 }
 
+/* Directional choice 0x14b54: decide whether the requested movement
+ * starts a new selector, cancels, or uses one of the existing handlers. */
+static vf2_status action_direction(fr_ctx *x, uint32_t player)
+{
+    uint32_t *r = x->cpu->registers;
+    const uint32_t selectors = FR_G(x, 6);
+    r[7] = fr_ld(x, player + 0x1a4u);
+    r[6] = fr_ld(x, player);
+    fr_n(x, 3u);
+    if (fr_bit(x, 3u, r[7])) {
+        FR_G(x, 0) = fr_ldos(x, selectors + 6u);
+        fr_n(x, 2u);
+        if (fr_bit(x, 10u, r[6])) {
+            FR_G(x, 0) = 0x46cu;
+            fr_n(x, 1u);
+        }
+        r[14] = fr_ldos(x, player + 0x810u);
+        fr_n(x, 2u);
+        if (fr_bit(x, 7u, r[14])) goto select_action;
+        FR_G(x, 0) = fr_ldos(x, selectors + 6u);
+        fr_n(x, 1u);
+        return action_enter(x, 0x1b654u, 0x14b90u);
+    }
+
+    fr_n(x, 1u);
+    if (!fr_bit(x, 10u, r[7])) {
+        fr_n(x, 1u);
+        if (!fr_bit(x, 0u, r[6])) {
+            r[14] = fr_ldos(x, player + 0x810u);
+            fr_n(x, 2u);
+            if (fr_bit(x, 7u, r[14])) {
+                FR_G(x, 0) = fr_ldos(x, selectors + 6u);
+                fr_n(x, 1u);
+                return action_enter(x, 0x1b668u, 0x14bacu);
+            }
+        }
+    } else {
+        fr_n(x, 1u);
+        if (!fr_bit(x, 11u, r[7])) {
+            fr_n(x, 2u);
+            if (!fr_bit(x, 0u, r[6])) return action_return(x);
+            FR_G(x, 0) = fr_ldos(x, selectors + 0x2au);
+            fr_n(x, 2u);
+            if (fr_bit(x, 1u, r[7])) {
+                FR_G(x, 0) = fr_ldos(x, selectors + 0x28u);
+                fr_n(x, 1u);
+            }
+            goto select_action;
+        }
+    }
+    FR_G(x, 0) = fr_ldos(x, selectors + 0x28u);
+    fr_n(x, 2u);
+    if (fr_bit(x, 10u, r[6])) {
+        FR_G(x, 0) = 0x2e9u;
+        fr_n(x, 2u);
+    }
+select_action:
+    return action_enter(x, 0x19ef8u, 0x14be0u);
+}
+
 /* Leave a grapple at its final key or wait while its partner is not
  * ready. The linked motion on the other edges is a separate recovery. */
 static int grapple_wait_supported(fr_ctx *x, uint32_t player)
@@ -586,7 +661,8 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
     fr_ctx x = {m, cpu, VF2_OK};
     if (cpu == NULL || (cpu->ip != 0x1499cu && cpu->ip != 0x149ccu &&
                         cpu->ip != 0x14a4cu && cpu->ip != 0x14a64u &&
-                        cpu->ip != 0x14a74u && cpu->ip != 0x14a84u))
+                        cpu->ip != 0x14a74u && cpu->ip != 0x14a84u &&
+                        cpu->ip != 0x14b90u && cpu->ip != 0x14bacu && cpu->ip != 0x14be0u))
         return VF2_ERROR_UNSUPPORTED;
     const uint32_t player = FR_G(&x, 7);
     uint32_t *const r = cpu->registers;
@@ -597,7 +673,7 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (request == 0u || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
         const uint32_t index = fr_ldob(&x, player + 0x19fu);
         const uint32_t target = fr_ld(&x, 0x1b80cu + 8u * index);
-        if (x.status != VF2_OK || (target != 0x149ecu && target != 0x149b8u &&
+        if (x.status != VF2_OK || (target != 0x149ecu && target != 0x149b8u && target != 0x14b54u &&
                                          !(target == 0x157dcu && grapple_wait_supported(&x, player))))
             return VF2_ERROR_UNSUPPORTED;
         r[14] = request;
@@ -606,6 +682,7 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         fr_cmpo(&x, 0u, request);
         fr_n(&x, 5u);
         if (target == 0x149ecu) return action_ordinary(&x, player);
+        if (target == 0x14b54u) return action_direction(&x, player);
         if (target == 0x157dcu) return grapple_wait(&x, player);
         r[14] = fr_ldob(&x, player + 0x1b2u);
         fr_cmpo(&x, 0u, r[14]);
