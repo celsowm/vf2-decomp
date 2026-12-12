@@ -7,6 +7,7 @@
 
 #include "vf2/fighter_candidate.h"
 #include "vf2/recovered.h"
+#include "fight_frame_internal.h"
 
 #include "player_selector_setup.inc"
 
@@ -5041,6 +5042,113 @@ static vf2_status hybrid_execute_player_143e4_prefix(
     cpu->procedure_calls += UINT64_C(4);
     cpu->procedure_returns += UINT64_C(4);
     return VF2_OK;
+}
+
+/* Synchronous first-fighter bootstrap called by ROUND_MASK_INT.
+ * Reuse only native bodies, not the scheduler-owned task completion. */
+vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    const uint32_t fighter = UINT32_C(0x00510980);
+    uint32_t flags = 0u;
+    uint32_t profile = 0u;
+    uint32_t optional = 0u;
+    uint32_t facing = 0u;
+    uint8_t index = 0u;
+    uint8_t stage = 0u;
+    uint8_t phase = 0u;
+    uint8_t fighter_type = 0u;
+    vf2_status status = VF2_OK;
+
+    if (cpu->local_frame_depth == 0u ||
+        cpu->local_frame_depth > VF2_I960_MAX_LOCAL_FRAMES ||
+        cpu->local_frames[cpu->local_frame_depth - 1u].registers[2] !=
+            UINT32_C(0x0000d764) ||
+        cpu->registers[VF2_I960_G0_REGISTER + 13u] != fighter ||
+        hybrid_read_u8(m, UINT32_C(0x00500054), &stage) != VF2_OK ||
+        hybrid_read_u8(m, UINT32_C(0x00500030), &phase) != VF2_OK ||
+        stage != 2u || phase != 0u ||
+        hybrid_read_u8(m, fighter + 0x1b0u, &index) != VF2_OK || index != 0u ||
+        (cpu->ip != VF2_PLAYER_TASK_ENTRY &&
+         cpu->registers[VF2_I960_G0_REGISTER + 7u] != fighter)) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    switch (cpu->ip) {
+    case UINT32_C(0x00014288):
+        if (cpu->registers[VF2_I960_G0_REGISTER] != UINT32_C(0x505)) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        return hybrid_execute_player_19ef8(m, cpu);
+    case UINT32_C(0x0001428c): {
+        /* The geometry helper reconstructs scheduler-fixture scratch
+         * frames at slots 2/3. Here those slots are live ancestors. */
+        const vf2_i960_local_frame mode = cpu->local_frames[2];
+        const vf2_i960_local_frame round_mask = cpu->local_frames[3];
+
+        if (cpu->local_frame_depth != 4u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        status = hybrid_execute_player_1428c(m, cpu);
+        cpu->local_frames[2] = mode;
+        cpu->local_frames[3] = round_mask;
+        return status;
+    }
+    case UINT32_C(0x000142c0):
+        /* The alternate phase restarts at 0x13f08. Check before writes. */
+        if (hybrid_read_u8(m, UINT32_C(0x00530005), &phase) != VF2_OK ||
+            phase != 0u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        return hybrid_execute_player_142c0(m, cpu);
+    case UINT32_C(0x00014310):
+        status = vf2_model2a_read_u32(m, fighter, &flags);
+        if (status != VF2_OK || (flags & (1u << 7u)) != 0u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        status = hybrid_execute_player_14310(m, cpu);
+        if (status == VF2_OK) {
+            /* For a live selector the final bit-7 test at 0x143b4
+             * clears the condition in the architectural stepper. */
+            hybrid_set_compare_result(cpu, cpu->registers[3] == 0u
+                ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE);
+        }
+        return status;
+    case UINT32_C(0x000143e4):
+        status = hybrid_read_u8(m, fighter + 0x60cu, &phase);
+        if (status != VF2_OK || phase != 0u ||
+            vf2_model2a_read_u32(m, fighter + 0x194u, &flags) != VF2_OK ||
+            flags != 0u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        status = hybrid_execute_player_143e4_prefix(m, cpu);
+        if (status == VF2_OK) {
+            /* 0x1b56c takes the zero-byte exit. */
+            hybrid_set_compare_result(cpu, VF2_I960_COMPARE_EQUAL);
+        }
+        return status;
+    default:
+        break;
+    }
+    if (cpu->ip != VF2_PLAYER_TASK_ENTRY ||
+        hybrid_read_u8(m, fighter + 0x1b1u, &fighter_type) != VF2_OK ||
+        fighter_type != 0u ||
+        vf2_model2a_read_u32(m, UINT32_C(0x00500068), &flags) != VF2_OK ||
+        (flags & (1u << 25u)) != 0u ||
+        vf2_model2a_read_u32(m, UINT32_C(0x0200620c), &profile) != VF2_OK ||
+        profile != UINT32_C(0x02001208) ||
+        vf2_model2a_read_u32(m, profile + 0x40u, &optional) != VF2_OK ||
+        vf2_model2a_read_u32(m, optional, &optional) != VF2_OK ||
+        optional != 0u ||
+        vf2_model2a_read_u32(m, fighter + 0x18u, &facing) != VF2_OK) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+
+    status = hybrid_execute_player_prefix(m, cpu);
+    if (status == VF2_OK) {
+        /* The fight setup supplied -1.0 rather than the scheduler
+         * fixture's zero; the LDT at 0x14108 leaves it in r4. */
+        cpu->registers[4] = facing;
+    }
+    return status;
 }
 
 static vf2_status hybrid_execute_player_1ab74_prefix(

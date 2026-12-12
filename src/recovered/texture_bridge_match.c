@@ -22862,6 +22862,7 @@ vf2_status execute_main_final_cluster(
 {
     vf2_hybrid_bridge_report a={0},b={0},d={0},e={0},f={0}; uint64_t i=cpu->executed_instructions,c=cpu->procedure_calls,r=cpu->procedure_returns;
     const uint32_t start_depth=cpu->local_frame_depth;
+    const int split_stage_two = fr_stage_two_dispatch_supported(machine, cpu);
     vf2_status status;
     /* Menu value shadow-sync (measured from the row-11 post-edit
      * release): when the live menu bytes (0x500234-0x500239,
@@ -22951,7 +22952,23 @@ vf2_status execute_main_final_cluster(
     if(status!=VF2_OK||cpu->ip!=UINT32_C(0x0000a008))return status==VF2_OK?VF2_ERROR_UNSUPPORTED:status;
     status=vf2_i960_cpu_enter_procedure(cpu,VF2_FRAME_SCRATCH_CLEAR_ENTRY,UINT32_C(0x0000a00c)); if(status==VF2_OK)status=execute_frame_scratch_clear(machine,cpu,&e);
     if(status!=VF2_OK||cpu->ip!=UINT32_C(0x0000a00c))return status==VF2_OK?VF2_ERROR_UNSUPPORTED:status;
-    status=vf2_i960_cpu_enter_procedure(cpu,VF2_FRAME_DISPATCH_TICK_ENTRY,UINT32_C(0x0000a010)); if(status==VF2_OK)status=execute_frame_dispatch_tick(machine,cpu,&f);
+    status=vf2_i960_cpu_enter_procedure(cpu,VF2_FRAME_DISPATCH_TICK_ENTRY,UINT32_C(0x0000a010));
+    if (status == VF2_OK && split_stage_two) {
+        /* The shadow/display cluster charges six CALLs and the
+         * explicit no-op RET at 0x29744. */
+        cpu->executed_instructions += UINT64_C(7);
+        report->kind = VF2_HYBRID_BRIDGE_MAIN_FINAL_CLUSTER;
+        report->entry_address = VF2_MAIN_FINAL_CLUSTER_ENTRY;
+        report->exit_address = cpu->ip;
+        report->bytes_written = a.bytes_written + b.bytes_written +
+                                d.bytes_written + e.bytes_written;
+        report->recovered_instruction_count = cpu->executed_instructions - i;
+        report->recovered_procedure_calls = cpu->procedure_calls - c;
+        report->recovered_procedure_returns = cpu->procedure_returns - r;
+        report->cpu_poststate_applied = 1;
+        return VF2_OK;
+    }
+    if(status==VF2_OK)status=execute_frame_dispatch_tick(machine,cpu,&f);
     if(status!=VF2_OK)return status;
     if(cpu->ip!=UINT32_C(0x000000b0) &&
        cpu->ip!=UINT32_C(0x0000a010))return VF2_ERROR_UNSUPPORTED;

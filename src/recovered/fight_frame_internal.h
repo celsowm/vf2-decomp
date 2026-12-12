@@ -235,6 +235,9 @@ vf2_status fr_round_match_end_preflight(vf2_model2a *m, vf2_i960_cpu *cpu);
 /* Entered ROUND_MASK_INT on the observed stage-two route, stopping at the
  * first fighter bootstrap call. Unsupported variants are read-only. */
 vf2_status fr_stage_two_setup_prefix(vf2_model2a *m, vf2_i960_cpu *cpu);
+int fr_stage_two_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
+vf2_status fr_stage_two_dispatch_prefix(vf2_model2a *m, vf2_i960_cpu *cpu);
+vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu);
 int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_round_dispatch_a6c0(vf2_model2a *m, vf2_i960_cpu *cpu);
 

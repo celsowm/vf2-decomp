@@ -6843,7 +6843,23 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
     memset(&local_report, 0, sizeof(local_report));
     local_report.entry_address = cpu->ip;
 
-    if (cpu->ip == UINT32_C(0x0000d4ac)) {
+    if (cpu->ip == VF2_FRAME_DISPATCH_TICK_ENTRY &&
+        fr_stage_two_dispatch_supported(machine, cpu)) {
+        const uint64_t before = cpu->executed_instructions;
+        const uint64_t calls = cpu->procedure_calls;
+        const uint64_t returns = cpu->procedure_returns;
+
+        status = fr_stage_two_dispatch_prefix(machine, cpu);
+        if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_BRIDGE;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count =
+                cpu->executed_instructions - before;
+            local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
+            local_report.recovered_procedure_returns =
+                cpu->procedure_returns - returns;
+        }
+    } else if (cpu->ip == UINT32_C(0x0000d4ac)) {
         const uint64_t before = cpu->executed_instructions;
         const uint64_t calls = cpu->procedure_calls;
 
@@ -6855,16 +6871,34 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
                 cpu->executed_instructions - before;
             local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
         }
-    } else if (cpu->ip == VF2_NATIVE_PLAYER_TASK_ENTRY &&
+    } else if ((cpu->ip == VF2_NATIVE_PLAYER_TASK_ENTRY ||
+                cpu->ip == UINT32_C(0x00014288) ||
+                cpu->ip == UINT32_C(0x0001428c) ||
+                cpu->ip == UINT32_C(0x000142c0) ||
+                cpu->ip == UINT32_C(0x00014310) ||
+                cpu->ip == UINT32_C(0x000143e4) ||
+                cpu->ip == UINT32_C(0x000143fc)) &&
                cpu->local_frame_depth > 0u &&
                cpu->local_frame_depth <= VF2_I960_MAX_LOCAL_FRAMES &&
                (cpu->local_frames[cpu->local_frame_depth - 1u].registers[2] ==
                     UINT32_C(0x0000d764) ||
                 cpu->local_frames[cpu->local_frame_depth - 1u].registers[2] ==
                     UINT32_C(0x0000d774))) {
-        /* ROUND_MASK_INT calls the bootstrap synchronously. The scheduler
-         * task recovery below uses a different return contract. */
-        status = VF2_ERROR_UNSUPPORTED;
+        const uint64_t before = cpu->executed_instructions;
+        const uint64_t calls = cpu->procedure_calls;
+        const uint64_t returns = cpu->procedure_returns;
+
+        /* The scheduler task recovery uses a different return contract. */
+        status = vf2_stage_two_fighter_prefix(machine, cpu);
+        if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_BRIDGE;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count =
+                cpu->executed_instructions - before;
+            local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
+            local_report.recovered_procedure_returns =
+                cpu->procedure_returns - returns;
+        }
     } else if (cpu->ip == UINT32_C(0x0004bb14)) {
         const uint64_t start_instructions = cpu->executed_instructions;
         const uint64_t start_calls = cpu->procedure_calls;

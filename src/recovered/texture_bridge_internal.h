@@ -402,6 +402,7 @@ vf2_status execute_interrupt_initial_cluster(vf2_model2a *machine, vf2_i960_cpu 
 /* Selector 9 phase 2 (round setup) translated in fight_frame_round.c:
  * the check reads only; the run starts at 0xa6c0's entry. */
 int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
+int fr_stage_two_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_round_dispatch_a6c0(vf2_model2a *m, vf2_i960_cpu *cpu);
 int fr_stage_scroll_supported(vf2_model2a *m);
 /* 0x24534 with its frame entered: runs the scroll update and its ret. */

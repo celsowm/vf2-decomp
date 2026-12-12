@@ -16,9 +16,9 @@
  * and the start of round two through the first frame of its camera
  * script and its round banner. It follows the voice queue and the
  * remainder of the round through phases 16 and 17, then the match-end
- * statistics and the next stage entry. Then it checks the recovered
- * phase-zero prefix in isolation and runs the remaining initialization
- * on the original i960 as a witness for later recovery.
+ * statistics and the next stage entry, then follows the native phase-zero
+ * dispatcher and first fighter bootstrap to 0x143fc. The original i960
+ * alone runs the rest of phase zero as a witness for later recovery.
  */
 
 #include <stdio.h>
@@ -83,16 +83,14 @@ static int load(vf2_model2a *machine, vf2_i960_cpu *cpu,
            vf2_model2a_attach_main_data(machine, data, data_size) == VF2_OK;
 }
 
-/* Exercise the native prefix with the already-entered ROUND_MASK_INT
- * frame on both machines. The production dispatcher still refuses phase
- * zero because the calls that follow are not recovered end to end. */
+/* Advance from the natural win into the phase-zero setup without an
+ * interpreter handoff until the synchronous fighter bootstraps. */
 static void check_stage_two_setup(vf2_i960_cpu *reference_cpu,
                                   vf2_i960_cpu *native_cpu,
                                   vf2_native_runtime_state *state)
 {
-    const vf2_i960_run_options to_round_mask = {
-        .stop_address = UINT32_C(0x0000d4ac), .max_steps = 512u,
-    };
+    vf2_native_differential_report dispatch;
+    vf2_native_differential_report fighter;
     const vf2_i960_run_options to_dispatch_return = {
         .stop_address = PHASE16_RETURN, .max_steps = 130000u,
     };
@@ -105,18 +103,22 @@ static void check_stage_two_setup(vf2_i960_cpu *reference_cpu,
     uint8_t phase = 0u;
     uint8_t stage = 0u;
 
-    CHECK(vf2_i960_run(reference_cpu, &reference_machine, &to_round_mask,
-                       &result) == VF2_OK);
-    CHECK(result.halt_reason == VF2_I960_HALT_STOP_ADDRESS);
-    CHECK(result.executed_instructions == UINT64_C(286));
-    CHECK(vf2_i960_run(native_cpu, &native_machine, &to_round_mask,
-                       &result) == VF2_OK);
-    CHECK(result.halt_reason == VF2_I960_HALT_STOP_ADDRESS);
-    CHECK(result.executed_instructions == UINT64_C(286));
-    CHECK(vf2_i960_compare_live_state(reference_cpu, &reference_machine,
-                                      native_cpu, &native_machine, &diff) ==
-          VF2_OK && diff.equal);
+    interpreted = native_cpu->interpreted_instructions;
+    CHECK(vf2_native_differential_run_until(
+        &reference_machine, reference_cpu, &native_machine, native_cpu,
+        state, UINT32_C(0x0000d4ac), 2u, &dispatch) == VF2_OK);
+    CHECK(dispatch.reached_stop && dispatch.diff.equal);
+    CHECK(dispatch.blocks_compared == 2u);
+    CHECK(dispatch.reference_instructions_executed == UINT64_C(286));
+    CHECK(native_cpu->interpreted_instructions == interpreted);
     if (failures != 0) {
+        fprintf(stderr, "stage-two dispatch: entry=0x%x ref=0x%x native=0x%x "
+                        "%s offset=%zu expected=0x%x actual=0x%x steps=%llu\n",
+                dispatch.last_step.entry_address, dispatch.final_reference_address,
+                dispatch.final_native_address, dispatch.diff.component,
+                dispatch.diff.first_offset, dispatch.diff.expected_value,
+                dispatch.diff.actual_value,
+                (unsigned long long)dispatch.reference_instructions_executed);
         return;
     }
 
@@ -163,7 +165,28 @@ static void check_stage_two_setup(vf2_i960_cpu *reference_cpu,
     printf("native-select-lockstep: 116 native instructions of "
            "ROUND_MASK_INT match through the first fighter call\n");
 
-    /* Do not treat a nested bootstrap as a scheduler-owned fighter task. */
+    /* Reuse the native fighter blocks without using the scheduler-owned
+     * task completion or running any interpretive continuation. */
+    CHECK(vf2_native_differential_run_until(
+        &reference_machine, reference_cpu, &native_machine, native_cpu,
+        state, UINT32_C(0x000143fc), 6u, &fighter) == VF2_OK);
+    CHECK(fighter.reached_stop && fighter.diff.equal);
+    CHECK(fighter.blocks_compared == 6u);
+    CHECK(fighter.reference_instructions_executed == UINT64_C(11870));
+    CHECK(native_cpu->interpreted_instructions == interpreted);
+    if (failures != 0) {
+        fprintf(stderr, "stage-two first fighter: entry=0x%x ref=0x%x native=0x%x "
+                        "%s offset=%zu expected=0x%x actual=0x%x steps=%llu\n",
+                fighter.last_step.entry_address, fighter.final_reference_address,
+                fighter.final_native_address, fighter.diff.component,
+                fighter.diff.first_offset, fighter.diff.expected_value,
+                fighter.diff.actual_value,
+                (unsigned long long)fighter.reference_instructions_executed);
+        return;
+    }
+    printf("native-select-lockstep: 11870 native instructions through "
+           "the first fighter bootstrap to 0x143fc\n");
+
     before = native_cpu->executed_instructions;
     CHECK(vf2_native_runtime_step(&native_machine, native_cpu, state, NULL) ==
           VF2_ERROR_UNSUPPORTED);
@@ -178,7 +201,7 @@ static void check_stage_two_setup(vf2_i960_cpu *reference_cpu,
     CHECK(vf2_i960_run(reference_cpu, &reference_machine,
                        &to_dispatch_return, &result) == VF2_OK);
     CHECK(result.halt_reason == VF2_I960_HALT_STOP_ADDRESS);
-    CHECK(result.executed_instructions == UINT64_C(121148));
+    CHECK(result.executed_instructions == UINT64_C(109278));
     CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
                            &phase, sizeof(phase)) == VF2_OK && phase == 1u);
     CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500054),
@@ -645,6 +668,6 @@ cleanup:
                 failures);
         return 1;
     }
-    printf("native-select-lockstep: equal through the stage-2 dispatcher entry\n");
+    printf("native-select-lockstep: equal through stage-2 fighter entry 0x143fc\n");
     return 0;
 }

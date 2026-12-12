@@ -2569,6 +2569,95 @@ static void service_check_1344(fr_ctx *x)
     }
 }
 
+/* The observed post-win mode_control path. The selector-9 handler
+ * is entered with phase 0 and also performs the short join check. */
+int fr_stage_two_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    vf2_i960_cpu scratch;
+    fr_ctx x = {m, cpu, VF2_OK};
+    uint32_t flags = 0u;
+    const uint32_t flag_mask = (1u << 1u) | (1u << 5u) | (1u << 17u) |
+                               (1u << 21u) | (1u << 23u);
+
+    if (cpu->local_frame_depth > VF2_I960_MAX_LOCAL_FRAMES - 4u ||
+        fr_ldob(&x, UINT32_C(0x0050002a)) != 9u ||
+        fr_ldob(&x, RD_PHASE) != 0u ||
+        fr_ldob(&x, UINT32_C(0x00500031)) != 17u ||
+        fr_ldob(&x, UINT32_C(0x00500054)) != 2u) {
+        return 0;
+    }
+    flags = fr_ld(&x, RD_FLAGS);
+    if (fr_ldob(&x, UINT32_C(0x00500067)) > 11u ||
+        fr_ldob(&x, UINT32_C(0x0050004c)) != 0u ||
+        fr_ldob(&x, UINT32_C(0x0050004e)) != 0u ||
+        (flags & flag_mask) != ((1u << 1u) | (1u << 5u)) ||
+        (fr_ld(&x, UINT32_C(0x00508000)) & (1u << 5u)) != 0u ||
+        (fr_ld(&x, UINT32_C(0x00500700)) & UINT32_C(0x00171730)) ==
+            UINT32_C(0x00171730) ||
+        fr_ld(&x, UINT32_C(0x0000a71c)) != UINT32_C(0x0000d380) ||
+        fr_ld(&x, UINT32_C(0x0000cfbc)) != UINT32_C(0x0000d4ac) ||
+        x.status != VF2_OK) {
+        return 0;
+    }
+
+    /* The read-only join check exercises the branch helpers' CC writes. */
+    scratch = *cpu;
+    x.cpu = &scratch;
+    return service_short_path(&x, 0) && x.status == VF2_OK;
+}
+
+vf2_status fr_stage_two_dispatch_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {m, cpu, VF2_OK};
+
+    if (cpu->ip != UINT32_C(0x0000a6c0) || cpu->local_frame_depth == 0u ||
+        !fr_stage_two_dispatch_supported(m, cpu)) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+
+    /* mode_control: mirror selector 9 and enter its handler. */
+    cpu->registers[15] = fr_ld(&x, UINT32_C(0x00508000));
+    (void)fr_bit(&x, 5u, cpu->registers[15]);
+    cpu->registers[3] = 9u;
+    cpu->registers[4] = 1u << 9u;
+    cpu->registers[5] = UINT32_C(0x0000d380);
+    fr_stob(&x, UINT32_C(0x0050002b), 9u);
+    fr_st(&x, UINT32_C(0x0050002c), 1u << 9u);
+    if (x.status != VF2_OK) {
+        return x.status;
+    }
+    fr_n(&x, 8u);
+    x.status = vf2_i960_cpu_enter_procedure(cpu, UINT32_C(0x0000d380),
+                                              UINT32_C(0x0000a6f4));
+
+    /* ROUND_MASK_INT shares selector 9's input debounce and join check.
+     * Save the real return PCs; the frames stay live at the next block. */
+    fr_stob(&x, UINT32_C(0x0050406a), 0u);
+    fr_n(&x, 2u);
+    cpu->ip = UINT32_C(0x0000d390);
+    fr_call(&x, UINT32_C(0x000313d8), input_hold_313d8);
+    cpu->registers[14] = 0u; /* Own side from the final mode check. */
+    cpu->registers[15] = fr_ld(&x, RD_FLAGS);
+    FR_G(&x, 0) = 2u;
+    fr_n(&x, 17u);
+    cpu->ip = UINT32_C(0x0000d404);
+    fr_call(&x, UINT32_C(0x00001344), service_check_1344);
+    fr_cmpi(&x, 0u, FR_G(&x, 0));
+
+    cpu->registers[15] = 0u;
+    cpu->registers[3] = 0u;
+    cpu->registers[4] = 1u;
+    cpu->registers[5] = UINT32_C(0x0000d4ac);
+    fr_stob(&x, UINT32_C(0x00500031), 0u);
+    fr_st(&x, UINT32_C(0x00500034), 1u);
+    if (x.status != VF2_OK) {
+        return x.status;
+    }
+    fr_n(&x, 8u);
+    return vf2_i960_cpu_enter_procedure(cpu, UINT32_C(0x0000d4ac),
+                                        UINT32_C(0x0000d4a8));
+}
+
 /* Read-only walk of the 0xd380 head: 1 when it reaches 0x1344. */
 static int head_reaches_1344(fr_ctx *x)
 {

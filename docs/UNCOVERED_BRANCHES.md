@@ -79,29 +79,29 @@ losing route (`0xf544`) still refuses without changing CPU or RAM;
 versus and stage 11 or later are also gated. This proves the advance
 to the stage-2 setup boundary, not stage-2 loading or gameplay.
 
-### Stage-2 setup: native prefix only
+### Stage-2 setup: native through the first fighter's 0x143fc boundary
 
-On the same unmodified match route, the original reaches the selector-9
-phase-0 handler `ROUND_MASK_INT` (`0xd4ac`) after **286 instructions**
-from the `0x9ff8` cluster entry. The handler calls fighter initialization
-(`0x13f08`) for both slots, from `0xd760` and `0xd770`. After another
-**121,264 instructions** the dispatcher returns to `0xa010`, with stage 2
-in phase 1. The native path still refuses phase 0 at `0xa6c0`.
+On the observed one-player winning route, `0x9ff8` reaches the entered
+selector-9 phase-0 handler `ROUND_MASK_INT` (`0xd4ac`) in **286 native
+instructions**, split at `mode_control` (`0xa6c0`) to preserve both live
+call frames. The next **116 native instructions** select the opponent,
+set up the fighter and hair descriptors, save the register area, and
+enter the first `0x13f08` call.
 
-From the already-entered `ROUND_MASK_INT` frame, the native runtime
-now matches **116 instructions** through the first call to `0x13f08`,
-including the opponent ID, both fighter and hair task descriptors,
-the saved register stack area, and the new local frame. No interpreter
-step is used in this block. The test verifies that the unported
-bit-21 route and the not-yet-ported synchronous fighter bootstrap
-refuse without changing state. The bootstrap returns to its caller,
-not to the scheduler, so the scheduler task port is not reused as-is.
+The first fighter's synchronous bootstrap then matches **11,870 native
+instructions** through `0x143fc`. This reuses the measured fighter
+prefix and geometry routines while preserving the live selector and
+round-mask frames; it does not use the scheduler task return or its
+interpreted continuation. The ROM-backed lockstep test starts at
+fighter select and reaches this boundary without forcing the stage,
+phase or instruction pointer. It checks the native interpreter counter
+across the entire **12,272-instruction** stage-2 corridor.
 
-The select fixture reaches the handler entry with reference execution
-on both sides; only the 116-instruction prefix is compared natively
-inside this phase. The remainder, from the first fighter bootstrap
-until the dispatcher returns, still runs only on the reference side.
-The natural native route still stops before entering phase 0.
+The next native block is the first fighter's call to `0x1ab74`.
+The original alone runs the remaining **109,278 instructions** to
+`0xa010` with stage 2 in phase 1. A separate coverage probe of the original
+can reach phase 9 (`0xe474`); the native route has not reached stage-2
+control or gameplay.
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 
