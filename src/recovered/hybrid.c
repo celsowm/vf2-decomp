@@ -26922,12 +26922,13 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
         hybrid_read_u16(m, defender + 0x1acu, &hp) != VF2_OK)
         return false;
     if (scan == 0u && response != 22u && (state & 8u)) return true;
-    if (hp <= 45u || hp > 176u) return false;
+    if (hp > 176u) return false;
     if (scan == 1u)
         return (attacker == 0x00512980u &&
                 ((move == 0x01ffu && state == 0x5u && hp_scale == 19u) ||
                  (move == 0x02d4u && (state == 0x200u || state == 0x103u) && hp_scale == 15u) ||
-                 (move == 0x02d3u && state == 0x20005u && hp_scale == 25u))) ||
+                 (move == 0x02d3u && state == 0x20005u && hp_scale == 25u) ||
+                 (move == 0x0134u && state == 0x101u && hp_scale == 30u))) ||
                (attacker == 0x00510980u &&
                 ((move == 0x0014u && (state == 0x4u || state == 0x20005u) && hp_scale == 12u) ||
                  (move == 0x002du && state == 0x2000u && hp_scale == 20u)));
@@ -30835,7 +30836,24 @@ coli_22bc0_common:
         }
         body += child + UINT64_C(1);
         if (walk != 0u) {
-            return VF2_ERROR_UNSUPPORTED;
+            uint8_t record[6];
+            float velocity;
+            for (uint32_t i = 0u; i < 6u; ++i) {
+                if (hybrid_read_u8(machine, walk + 1u + i, &record[i]) != VF2_OK)
+                    return VF2_ERROR_UNSUPPORTED;
+            }
+            /* The action override is unaligned: the angle is zero-extended,
+             * and the following four bytes encode a little-endian float. */
+            r6 = (uint32_t)record[0] | ((uint32_t)record[1] << 8u);
+            scale_bits = (uint32_t)record[2] | ((uint32_t)record[3] << 8u) |
+                         ((uint32_t)record[4] << 16u) | ((uint32_t)record[5] << 24u);
+            velocity = coli_bits_to_float(r9) * coli_bits_to_float(scale_bits);
+            memcpy(&r9, &velocity, sizeof(r9));
+            g0 = walk;
+            /* The authored route also executes the setup branch to the
+             * common tail, omitted by the ordinary response accounting. */
+            body += UINT64_C(19);
+            goto coli_float_tail;
         }
     }
 
@@ -31017,7 +31035,8 @@ coli_float_tail:
              * shape reaching this tail. Reported via cc_out; the
              * execute wrapper applies it with AC bits in lockstep. */
             if (phase != 0u && measured_stage_two) {
-                /* Unvoiced nonfatal 0x18a54 call, including its persistent tally. */
+                /* Zero-voice-command 0x18a54 call, including its tally and
+                 * the terminal health flag when the result is not positive. */
                 uint16_t hp = 0u;
                 uint32_t base = 0u, row = 0u, command = 0u;
                 uint8_t tally = 0u, typ = 0u;
@@ -31026,7 +31045,6 @@ coli_float_tail:
                     vf2_model2a_read_u32(machine, 0x50016cu, &base) != VF2_OK ||
                     base != 0x599000u ||
                     hybrid_read_u16(machine, g8 + 0x1acu, &hp) != VF2_OK ||
-                    hp <= r11 ||
                     hybrid_read_u8(machine, base + 0x3001u, &tally) != VF2_OK)
                     return VF2_ERROR_UNSUPPORTED;
                 if (r11 > 40u) {
@@ -31040,8 +31058,19 @@ coli_float_tail:
                                  (((tally & 15u) + r11 % 10u) & 15u));
                 if (hybrid_write_u8(machine, 0x1d03001u, tally) != VF2_OK ||
                     hybrid_write_u8(machine, 0x59c001u, tally) != VF2_OK ||
-                    hybrid_write_u16(machine, g7 + 0x1e20u, (uint16_t)r11) != VF2_OK ||
-                    hybrid_write_u16(machine, g8 + 0x1acu, (uint16_t)(hp - r11)) != VF2_OK)
+                    hybrid_write_u16(machine, g7 + 0x1e20u, (uint16_t)r11) != VF2_OK)
+                    return VF2_ERROR_UNSUPPORTED;
+                uint32_t remaining = 0u;
+                if (hp <= r11) {
+                    uint32_t flags = 0u;
+                    if (vf2_model2a_read_u32(machine, g8, &flags) != VF2_OK ||
+                        vf2_model2a_write_u32(machine, g8, flags | 32u) != VF2_OK)
+                        return VF2_ERROR_UNSUPPORTED;
+                    body += 4u;
+                } else {
+                    remaining = hp - r11;
+                }
+                if (hybrid_write_u16(machine, g8 + 0x1acu, (uint16_t)remaining) != VF2_OK)
                     return VF2_ERROR_UNSUPPORTED;
                 body += 33u + (r11 > 40u ? 5u : 0u);
                 g0 = r11;

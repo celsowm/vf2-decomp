@@ -787,7 +787,7 @@ static unsigned selector_field_size(uint32_t field)
 {
     switch (field) {
     case 1u: case 12u: return 3u;
-    case 2u: return 7u;
+    case 2u: case 17u: return 7u;
     case 3u: return 14u;
     case 4u: return 17u;
     case 10u: return 6u;
@@ -799,6 +799,12 @@ static unsigned selector_field_size(uint32_t field)
 static void selector_extended_field(fr_ctx *x, uint32_t player, uint32_t action,
                                     uint32_t cursor, uint32_t field)
 {
+    if (field == 17u) {
+        /* Collision-only angle and velocity override: selector setup
+         * advances past it without changing fighter animation fields. */
+        fr_n(x, 5u);
+        return;
+    }
     if (field == 3u) {
         static const uint16_t offsets[] = {
             0x80eu, 0x80fu, 0x816u, 0x817u, 0x818u, 0x819u,
