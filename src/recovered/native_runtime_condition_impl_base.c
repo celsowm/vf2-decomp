@@ -602,53 +602,19 @@ static void accumulate_custom_bridge(
     report->recovered_procedure_returns = bridge->recovered_procedure_returns;
 }
 
-static vf2_status apply_post_timer_condition(
-    vf2_model2a *machine,
-    vf2_i960_cpu *cpu
-)
-{
-    uint32_t selector_mask = 0u;
-    const vf2_status status = vf2_model2a_read_u32(
-        machine, VF2_FRAME_SELECTOR_MASK, &selector_mask
-    );
-
-    if (status != VF2_OK) {
-        return status;
-    }
-    if ((selector_mask & UINT32_C(0x00030000)) != 0u) {
-        set_runtime_less_condition(cpu);
-    } else if ((selector_mask & UINT32_C(0x000cffc0)) == 0u) {
-        set_runtime_equal_condition(cpu);
-    }
-    return VF2_OK;
-}
-
 static vf2_status apply_repeated_bridge_condition(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu,
     uint32_t entry
 )
 {
-    uint8_t selector = 0u;
-    vf2_status status = VF2_OK;
-
+    (void)machine;
     if (entry == VF2_INTERRUPT_PLAYER_LAYER_ENTRY &&
         cpu->ip == VF2_INTERRUPT_GAME_INPUT_ENTRY) {
-        status = read_frame_selector(machine, &selector);
-        if (status != VF2_OK) {
-            return status;
-        }
-        if (selector == UINT8_C(17)) {
-            set_runtime_less_condition(cpu);
-        } else if (selector == UINT8_C(1) || selector == UINT8_C(16)) {
-            set_runtime_greater_condition(cpu);
-        }
+        /* Computed by the 0x23f6c video commit (0x240d8 compare). */
     } else if (entry == VF2_MAIN_POST_TIMER_ENTRY &&
                cpu->ip == VF2_MAIN_CLEAR_PREFIX_ENTRY) {
-        status = apply_post_timer_condition(machine, cpu);
-        if (status != VF2_OK) {
-            return status;
-        }
+        /* Left by the 0x112f8 counter advance (0x113e0 compare). */
     } else if (entry == VF2_TEXTURE_STREAM_HEADER_CALL_ENTRY &&
                cpu->ip == VF2_TEXTURE_STREAM_RESUME_GATE_ENTRY) {
         set_runtime_greater_condition(cpu);

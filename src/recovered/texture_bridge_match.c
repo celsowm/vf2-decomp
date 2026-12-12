@@ -620,23 +620,41 @@ vf2_status execute_system_memory_diagnostic(
     return VF2_OK;
 }
 
+static uint32_t frame_counter_shift_left(uint32_t value, uint32_t count)
+{
+    return count >= 32u ? 0u : value << count;
+}
+
+static uint32_t frame_counter_shift_right(uint32_t value, uint32_t count)
+{
+    return count >= 32u ? 0u : value >> count;
+}
+
+/* 0x112f8, the per-frame counter / sample averager. A faithful
+ * translation of every path, with the exact instruction count each
+ * path retires (the RET included) and the condition code of its last
+ * compare. g0 is a global and survives the RET, so the averaging path
+ * leaves it as the ROM does. */
 vf2_status execute_frame_counter_advance(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu,
     vf2_hybrid_bridge_report *report
 )
 {
+    const uint32_t samples = UINT32_C(0x0050d100);
     uint32_t mode = 0u;
     uint32_t counter = 0u;
     uint32_t mask = 0u;
-    uint32_t sample_index = 0u;
+    uint32_t slot = 0u;
+    uint32_t g0 = 0u;
+    uint32_t level = 0u;
     uint32_t timing_base = 0u;
-    uint32_t timing_slot = 0u;
-    uint32_t average = 0u;
-    uint32_t sample_sum = 0u;
-    uint16_t sample = 0u;
-    uint16_t slot_value = 0u;
+    uint64_t instructions = 0u;
+    uint64_t changed = 0u;
+    size_t bytes = 0u;
     uint8_t shift = 0u;
+    uint8_t timing = 0u;
+    uint8_t value = 0u;
     vf2_status status = VF2_OK;
 
     if (cpu->local_frame_depth == 0u) {
@@ -646,21 +664,11 @@ vf2_status execute_frame_counter_advance(
     if (status != VF2_OK) {
         return status;
     }
-    cpu->registers[4] = mode;
-    cpu->registers[3] = mode & UINT32_C(0x00030000);
-    if (cpu->registers[3] != 0u) {
-        status = finish_recovered_procedure(machine, cpu, UINT64_C(5));
-        if (status != VF2_OK) {
-            return status;
-        }
-        report->kind = VF2_HYBRID_BRIDGE_FRAME_COUNTER_ADVANCE;
-        report->entry_address = VF2_FRAME_COUNTER_ADVANCE_ENTRY;
-        report->exit_address = cpu->ip;
-        report->iterations = UINT64_C(1);
-        report->recovered_instruction_count = UINT64_C(5);
-        report->recovered_procedure_returns = UINT64_C(1);
-        report->cpu_poststate_applied = 1;
-        return VF2_OK;
+    if ((mode & UINT32_C(0x00030000)) != 0u) {
+        /* 0x11308 cmpobne 0, r3 -> RET at 0x113f0. */
+        set_unsigned_condition(cpu, 0u, mode & UINT32_C(0x00030000));
+        instructions = UINT64_C(5);
+        goto done;
     }
     status = vf2_model2a_read_u32(machine, UINT32_C(0x0050d000), &counter);
     if (status == VF2_OK) {
@@ -673,134 +681,124 @@ vf2_status execute_frame_counter_advance(
             machine, UINT32_C(0x0050d006), &shift, sizeof(shift)
         );
     }
-    if (status != VF2_OK || shift >= UINT8_C(27)) {
-        return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
+    if (status != VF2_OK) {
+        return status;
     }
-    mask = (UINT32_C(1) << shift) - UINT32_C(1);
+    changed += 1u;
+    bytes += 4u;
+    slot = frame_counter_shift_right(counter, shift) & UINT32_C(0xff);
+    mask = frame_counter_shift_left(UINT32_C(1), shift) - UINT32_C(1);
+    instructions = UINT64_C(16);
+    if ((counter & mask) == 0u) {
+        uint32_t index = 0u;
+        uint16_t sample = 0u;
+
+        for (index = 0u; index < UINT32_C(256); ++index) {
+            status = read_u16(machine, samples + index * 2u, &sample);
+            if (status != VF2_OK) {
+                return status;
+            }
+            /* LDOS zero-extends the 16-bit sample. */
+            g0 += (uint32_t)sample;
+        }
+        instructions += UINT64_C(2) + UINT64_C(256) * UINT64_C(4) +
+                        UINT64_C(4);
+        level = frame_counter_shift_right(g0, (uint32_t)shift + 5u);
+        if ((int32_t)level > 7) {
+            level = 7u;
+            instructions += 1u;
+        }
+        value = (uint8_t)level;
+        status = vf2_model2a_write(
+            machine, UINT32_C(0x0050d004), &value, sizeof(value)
+        );
+        instructions += UINT64_C(5);
+        g0 = frame_counter_shift_right(g0, shift);
+        if ((int32_t)g0 > 0xff) {
+            g0 = UINT32_C(0xff);
+            instructions += 1u;
+        }
+        value = (uint8_t)g0;
+        if (status == VF2_OK) {
+            status = vf2_model2a_write(
+                machine, UINT32_C(0x01d03000), &value, sizeof(value)
+            );
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_write(
+                machine, UINT32_C(0x0059c000), &value, sizeof(value)
+            );
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_read_u32(
+                machine, UINT32_C(0x0050016c), &timing_base
+            );
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_read(
+                machine, timing_base + UINT32_C(0x3342), &timing,
+                sizeof(timing)
+            );
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_read(
+                machine,
+                UINT32_C(0x00011510) + level + (uint32_t)timing * 8u,
+                &value, sizeof(value)
+            );
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_write(
+                machine, UINT32_C(0x0050d005), &value, sizeof(value)
+            );
+        }
+        if (status == VF2_OK) {
+            status = write_u16(machine, samples + slot * 2u, 0u);
+        }
+        if (status != VF2_OK) {
+            return status;
+        }
+        instructions += UINT64_C(8);
+        changed += 5u;
+        bytes += 6u;
+        cpu->registers[VF2_I960_G0_REGISTER] = g0;
+    }
+    /* 0x113cc reloads the mode word. */
     status = vf2_model2a_read_u32(machine, UINT32_C(0x0050002c), &mode);
     if (status != VF2_OK) {
         return status;
     }
-    sample_index = (counter >> shift) & UINT32_C(0xff);
-    if ((counter & mask) == 0u) {
-        status = vf2_model2a_read_u32(
-            machine, UINT32_C(0x0050016c), &timing_base
-        );
-        if (status == VF2_OK) {
-            status = vf2_model2a_read(
-                machine, timing_base + UINT32_C(0x3342), &timing_slot,
-                sizeof(uint8_t)
-            );
-        }
-        if (status != VF2_OK) {
-            return status;
-        }
-        for (sample_index = 0u; sample_index < UINT32_C(256); ++sample_index) {
-            status = vf2_model2a_read(
-                machine, UINT32_C(0x0050d100) + sample_index * 2u,
-                &sample, sizeof(sample)
-            );
-            if (status != VF2_OK) {
-                return status;
-            }
-            {
-                const uint32_t extended_sample =
-                    (sample & UINT16_C(0x8000)) != 0u
-                        ? UINT32_C(0xffff0000) | (uint32_t)sample
-                        : (uint32_t)sample;
-                sample_sum += extended_sample;
-            }
-        }
-        average = sample_sum >> (shift + UINT32_C(5));
-        if (average > UINT32_C(7)) {
-            average = UINT32_C(7);
-        }
-        status = vf2_model2a_write(
-            machine, UINT32_C(0x0050d004), &average, sizeof(uint8_t)
-        );
-        if (status == VF2_OK) {
-            average = sample_sum >> shift;
-            if (average > UINT32_C(0xff)) {
-                average = UINT32_C(0xff);
-            }
-            status = vf2_model2a_write(
-                machine, UINT32_C(0x01d03000), &average, sizeof(uint8_t)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(
-                machine, UINT32_C(0x0059c000), &average, sizeof(uint8_t)
-            );
-        }
-        if (status == VF2_OK) {
-            timing_slot = UINT32_C(0x00011510) + average + timing_slot * 8u;
-            status = vf2_model2a_read(
-                machine, timing_slot, &sample, sizeof(uint8_t)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write(
-                machine, UINT32_C(0x0050d005), &sample, sizeof(uint8_t)
-            );
-        }
-        if (status != VF2_OK) {
-            return status;
-        }
-        sample = 0u;
-        status = vf2_model2a_write(
-            machine, UINT32_C(0x0050d100) + ((counter >> shift) & 0xffu) * 2u,
-            &sample, sizeof(sample)
-        );
-        if (status != VF2_OK) {
-            return status;
-        }
-    }
+    instructions += UINT64_C(4);
+    set_unsigned_condition(cpu, 0u, mode & UINT32_C(0x000cffc0));
     if ((mode & UINT32_C(0x000cffc0)) != 0u) {
-        status = finish_recovered_procedure(machine, cpu, UINT64_C(5));
+        uint16_t entry = 0u;
+        status = read_u16(machine, samples + slot * 2u, &entry);
+        if (status == VF2_OK) {
+            status = write_u16(
+                machine, samples + slot * 2u, (uint16_t)(entry + 1u)
+            );
+        }
         if (status != VF2_OK) {
             return status;
         }
-        report->kind = VF2_HYBRID_BRIDGE_FRAME_COUNTER_ADVANCE;
-        report->entry_address = VF2_FRAME_COUNTER_ADVANCE_ENTRY;
-        report->exit_address = cpu->ip;
-        report->iterations = UINT64_C(1);
-        report->recovered_instruction_count = UINT64_C(5);
-        report->recovered_procedure_returns = UINT64_C(1);
-        report->cpu_poststate_applied = 1;
-        return VF2_OK;
+        instructions += UINT64_C(3);
+        changed += 1u;
+        bytes += 2u;
     }
-    if ((counter & mask) == 0u) {
-        status = vf2_model2a_read(
-            machine, UINT32_C(0x0050d100) + ((counter >> shift) & 0xffu) * 2u,
-            &slot_value, sizeof(slot_value)
-        );
-        if (status == VF2_OK) {
-            slot_value = (uint16_t)(slot_value + UINT16_C(1));
-            status = vf2_model2a_write(
-                machine,
-                UINT32_C(0x0050d100) + ((counter >> shift) & 0xffu) * 2u,
-                &slot_value, sizeof(slot_value)
-            );
-        }
-    }
-    if (status != VF2_OK) {
-        return status;
-    }
-    status = finish_recovered_procedure(
-        machine, cpu, (counter & mask) == 0u ? UINT64_C(75) : UINT64_C(21)
-    );
-    if (status != VF2_OK) {
-        return status;
-    }
+    instructions += UINT64_C(1); /* RET at 0x113f0 */
 
+done:
+    status = finish_recovered_procedure(machine, cpu, instructions);
+    if (status != VF2_OK) {
+        return status;
+    }
     report->kind = VF2_HYBRID_BRIDGE_FRAME_COUNTER_ADVANCE;
     report->entry_address = VF2_FRAME_COUNTER_ADVANCE_ENTRY;
     report->exit_address = cpu->ip;
     report->iterations = UINT64_C(1);
-    report->changed_values = (counter & mask) == 0u ? UINT64_C(6) : UINT64_C(1);
-    report->bytes_written = (counter & mask) == 0u ? 6u : 4u;
-    report->recovered_instruction_count =
-        (counter & mask) == 0u ? UINT64_C(75) : UINT64_C(21);
+    report->changed_values = changed;
+    report->bytes_written = bytes;
+    report->recovered_instruction_count = instructions;
     report->recovered_procedure_returns = UINT64_C(1);
     report->cpu_poststate_applied = 1;
     return VF2_OK;
@@ -894,6 +892,8 @@ vf2_status execute_frame_shadow_verify(
             return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
         }
     }
+    /* Every live/shadow CMPOBNE at 0x530..0x5e0 compared equal. */
+    set_equal_condition(cpu);
     status = finish_recovered_procedure(machine, cpu, UINT64_C(28));
     if (status != VF2_OK) {
         return status;
@@ -946,6 +946,9 @@ vf2_status execute_frame_buffer_gate(
         (second & (UINT32_C(1) << 5u)) != 0u) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
     }
+    /* The last bit test (0x110d8 BBC 5) found the bit clear. */
+    cpu->compare_result = VF2_I960_COMPARE_NONE;
+    cpu->arithmetic_control &= ~UINT32_C(7);
     status = finish_recovered_procedure(machine, cpu, UINT64_C(9));
     if (status != VF2_OK) {
         return status;
@@ -20336,110 +20339,13 @@ vf2_status execute_frame_dispatch_tick(
         return VF2_OK;
     }
     if (selector == UINT8_C(7)) {
-        uint32_t counter_value = 0u;
-        uint32_t input_flags = 0u;
-        uint32_t pointer = 0u;
-        uint32_t descriptor = 0u;
-
-        if (target != UINT32_C(0x0000c7ec)) {
-            return VF2_ERROR_UNSUPPORTED;
-        }
-        status = vf2_model2a_read_u32(machine, UINT32_C(0x00500024),
-                                      &counter_value);
-        if (status == VF2_OK) {
-            --counter_value;
-            status = vf2_model2a_write_u32(machine, UINT32_C(0x00500024),
-                                           counter_value);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(machine, UINT32_C(0x00500708),
-                                          &input_flags);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(machine, UINT32_C(0x00500704),
-                                          &descriptor);
-        }
-        if (status == VF2_OK && (int32_t)counter_value <= 0 &&
-            counter_value == UINT32_MAX &&
-            (input_flags & (UINT32_C(1) | (UINT32_C(1) << 1u))) == 0u &&
-            (descriptor & ((UINT32_C(1) << 3u) |
-                           (UINT32_C(1) << 27u))) == 0u) {
-            status = vf2_model2a_read_u32(machine, UINT32_C(0x00500834),
-                                          &pointer);
-            if (status == VF2_OK) {
-                status = vf2_model2a_read_u32(machine, pointer, &descriptor);
-            }
-            if (status == VF2_OK) {
-                status = vf2_model2a_write_u32(
-                    machine, pointer, descriptor | (UINT32_C(1) << 18u)
-                );
-            }
-            if (status == VF2_OK) {
-                status = vf2_model2a_write_u32(machine,
-                                               UINT32_C(0x00500024),
-                                               UINT32_C(0x3f));
-            }
-            if (status == VF2_OK) {
-                status = vf2_model2a_read_u32(machine, UINT32_C(0x00500068),
-                                              &descriptor);
-            }
-            if (status == VF2_OK) {
-                status = vf2_model2a_write_u32(
-                    machine, UINT32_C(0x00500068),
-                    descriptor | (UINT32_C(1) << 15u)
-                );
-            }
-        }
-        if (status == VF2_OK && counter_value == 0u) {
-            selector = UINT8_C(8);
-            status = vf2_model2a_write(
-                machine, UINT32_C(0x0050002a), &selector, sizeof(selector)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(machine, UINT32_C(0x0050083c),
-                                          &pointer);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(machine, pointer, &descriptor);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(
-                machine, pointer, descriptor & ~(UINT32_C(1) << 1u)
-            );
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(machine, UINT32_C(0x00500840),
-                                          &pointer);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_read_u32(machine, pointer, &descriptor);
-        }
-        if (status == VF2_OK) {
-            status = vf2_model2a_write_u32(
-                machine, pointer, descriptor & ~(UINT32_C(1) << 1u)
-            );
-        }
-        if (status != VF2_OK) {
-            return status;
-        }
-        cpu->registers[3] = (uint32_t)selector;
-        account_nested_procedure(cpu, UINT64_C(1), UINT64_C(1));
-        status = finish_recovered_procedure(machine, cpu, UINT64_C(80));
-        if (status != VF2_OK) {
-            return status;
-        }
-        report->kind = VF2_HYBRID_BRIDGE_FRAME_DISPATCH_TICK;
-        report->entry_address = VF2_FRAME_DISPATCH_TICK_ENTRY;
-        report->exit_address = cpu->ip;
-        report->iterations = UINT64_C(1);
-        report->changed_values = UINT64_C(7);
-        report->bytes_written = 28u;
-        report->recovered_instruction_count = UINT64_C(80);
-        report->recovered_procedure_calls = UINT64_C(1);
-        report->recovered_procedure_returns = UINT64_C(2);
-        report->cpu_poststate_applied = 1;
-        return VF2_OK;
+        /* The fighter-select handler 0xc7ec reloads 0x00500024 with
+         * 0x53f and calls 0x1344, 0xcf04, 0x2954c, 0x8ef0, 0x219d8,
+         * 0x1fffc and 0x4b410. The earlier measured shortcut skipped
+         * all of that and diverged from the original in a lockstep run
+         * from the select screen, so this state refuses until the
+         * handler is translated in full. */
+        return VF2_ERROR_UNSUPPORTED;
     }
     if (selector == UINT8_C(8)) {
         uint32_t pointer = 0u;
