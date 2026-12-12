@@ -89,6 +89,15 @@ static void test_tgp_tables_and_scalar_services(void)
         CHECK(vf2_tgp_scalar_command(&tgp, 0x59u, pairs, 4u, &value, 1u) == VF2_OK);
         CHECK(value == float_bits(14.0f));
     }
+    {
+        const uint32_t pairs[6] = {float_bits(1.0f), float_bits(2.0f),
+                                   float_bits(3.0f), float_bits(4.0f),
+                                   float_bits(-5.0f), float_bits(6.0f)};
+        uint32_t sum[3];
+        CHECK(vf2_tgp_scalar_command(&tgp, 0x5cu, pairs, 6u, sum, 3u) == VF2_OK);
+        CHECK(sum[0] == float_bits(3.0f) && sum[1] == float_bits(7.0f) &&
+              sum[2] == float_bits(1.0f));
+    }
 
     write_le32(tables + 0x4000u * 4u, UINT32_C(0x12345678));
     write_le32(tables + 0x4080u * 4u, UINT32_C(0x56780000));
