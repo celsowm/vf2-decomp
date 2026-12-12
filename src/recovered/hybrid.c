@@ -5631,6 +5631,13 @@ static vf2_status hybrid_mirror_player_curve(vf2_model2a *machine, uint32_t base
     return status;
 }
 
+void fr_mirror_pose_28af8(fr_ctx *x)
+{
+    if (x->status == VF2_OK)
+        x->status = hybrid_mirror_player_curve(x->m, FR_G(x, 5));
+    fr_n(x, (0x28cd8u - 0x28af8u) / 4u);
+}
+
 static vf2_status hybrid_execute_player_28918_body(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu

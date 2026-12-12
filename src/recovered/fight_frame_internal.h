@@ -223,6 +223,7 @@ vf2_status fr_result_select_pose(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_result_prepare_pose(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_result_restore_pose(vf2_model2a *machine, vf2_i960_cpu *cpu);
 uint32_t fr_result_pose_child_return(const vf2_i960_cpu *cpu);
+void fr_mirror_pose_28af8(fr_ctx *x);
 vf2_status fr_active_curve_unpack(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_replay_slow_blend(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_replay_reset_blend(vf2_model2a *machine, vf2_i960_cpu *cpu);

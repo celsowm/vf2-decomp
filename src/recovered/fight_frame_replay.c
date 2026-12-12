@@ -595,7 +595,8 @@ int fr_replay_curve_address(const vf2_i960_cpu *cpu)
                     cpu->ip == 0x28338u;
     case 2u: return (cpu->ip == 0x28918u && cpu->local_frames[base + 1u].registers[2] == 0x28274u) ||
                     (cpu->ip == 0x28780u && cpu->local_frames[base + 1u].registers[2] == 0x2826cu) ||
-                    (cpu->ip == 0x2776cu && cpu->local_frames[base + 1u].registers[2] == 0x28338u);
+                    ((cpu->ip == 0x2776cu || cpu->ip == 0x2779cu) &&
+                     cpu->local_frames[base + 1u].registers[2] == 0x28338u);
     case 3u: return cpu->ip == 0x28848u &&
                     cpu->local_frames[base + 1u].registers[2] == 0x28338u &&
                     cpu->local_frames[base + 2u].registers[2] == 0x2779cu;
@@ -617,6 +618,111 @@ uint32_t fr_replay_curve_diagnostic_return(const vf2_i960_cpu *cpu)
         if (cpu->ip == 0x28918u && caller == 0x28274u) return 0x28274u;
     }
     return 0u;
+}
+
+/* Scale the two planar channels against the first record of the bank. */
+static void blend_scale_axes(fr_ctx *x, uint32_t base)
+{
+    const uint32_t scale_x = fr_ld(x, base);
+    const uint32_t scale_z = fr_ld(x, base + 8u);
+    fr_n(x, 5u);
+    if ((scale_x | scale_z) == 0u) return;
+    fr_n(x, 1u);
+    for (unsigned i = 0u; i < 8u; ++i) {
+        const uint32_t row = base + 12u * i;
+        fr_fifo(x, 0x0a001414u);
+        fr_fifo(x, fr_ld(x, row));
+        fr_fifo(x, scale_x);
+        fr_st(x, row, fr_fifo_read(x));
+        fr_fifo(x, 0x0a001414u);
+        fr_fifo(x, fr_ld(x, row + 8u));
+        fr_fifo(x, scale_z);
+        fr_st(x, row + 8u, fr_fifo_read(x));
+    }
+    fr_n(x, 17u * 8u);
+}
+
+static vf2_status blend_prepare_delta(fr_ctx *x, uint32_t player)
+{
+    static const uint8_t keys[] = {0u, 0x80u, 3u, 4u, 0x83u};
+    static const uint16_t offsets[] = {0x1e0u, 0x2d0u, 0x3c0u, 0x5a0u, 0x4b0u};
+    uint32_t *r = x->cpu->registers;
+    const uint32_t key = fr_ldob(x, player + 0x814u);
+    unsigned pick = 0u;
+    while (pick < sizeof(keys) && key != keys[pick]) ++pick;
+    if (x->status != VF2_OK || (pick < sizeof(keys) && (!r[6] || (r[5] & 64u))))
+        return VF2_ERROR_UNSUPPORTED; /* separate rotation-adjusted pose path */
+
+    if (pick == sizeof(keys)) {
+        fr_cmpo(x, 0x83u, key);
+        fr_stob(x, player + 0xbddu, fr_ldob(x, player + 0xbddu) & ~2u);
+        fr_n(x, 16u);
+        return x->status == VF2_OK ? vf2_i960_cpu_return_procedure(x->cpu, x->m) : x->status;
+    }
+
+    const uint32_t bank_a = 0x50e000u, bank_b = 0x50e0f0u, delta = r[6] + 0xf0u;
+    const uint32_t reference = r[6] + offsets[pick];
+    for (unsigned word = 0u; word < 60u; ++word)
+        fr_st(x, bank_a + word * 4u, fr_ld(x, reference + word * 4u));
+    FR_G(x, 0) = reference + 240u;
+    fr_n(x, 3u + 2u * pick + (pick == 3u ? 1u : 2u) + 2u + 20u * 6u);
+    blend_scale_axes(x, bank_b + 0x90u);
+    blend_scale_axes(x, bank_a + 0x90u);
+
+    const int axis_flip = (fr_ld(x, player + 0x804u) & (1u << 21u)) != 0u;
+    const uint32_t flags = fr_ld(x, player);
+    const int mirrored = (flags & 0x40u) != 0u;
+    fr_n(x, 6u + (axis_flip ? 1u : 0u) + (mirrored ? 1u : 0u));
+    if (axis_flip != mirrored) {
+        FR_G(x, 5) = bank_a;
+        fr_cc(x, VF2_I960_COMPARE_EQUAL);
+        fr_n(x, 1u);
+        x->cpu->ip = 0x2792cu;
+        fr_call(x, 0x28af8u, fr_mirror_pose_28af8);
+    }
+
+    const uint32_t duration = fr_ldos(x, player + 0x800u);
+    const uint32_t span = duration - r[7];
+    const unsigned shift = span == 8u ? 3u : span == 4u ? 2u : 1u;
+    FR_G(x, 6) = duration;
+    FR_G(x, 4) = flags;
+    FR_G(x, 3) = 0u;
+    fr_n(x, 1u + (span == 4u || span == 8u ? 5u : 6u) + 11u);
+    fr_fifo(x, 0x00800101u);
+    for (unsigned i = 0u; i < 12u; ++i) {
+        const uint32_t pose = player + 0xbe8u + 6u * i;
+        const uint32_t a = bank_a + 12u * i, b = bank_b + 12u * i;
+        fr_fifo(x, 0x2a805555u);
+        fr_fifo(x, fr_ldis(x, pose + 4u));
+        fr_fifo(x, fr_ldis(x, pose));
+        fr_fifo(x, fr_ldis(x, pose + 2u));
+        for (unsigned j = 0u; j < 3u; ++j)
+            fr_fifo(x, 0u - fr_ldis(x, b + 4u * j));
+        for (unsigned j = 0u; j < 3u; ++j)
+            fr_fifo(x, fr_ldis(x, a + 8u - 4u * j));
+        for (unsigned j = 0u; j < 3u; ++j)
+            FR_G(x, j) = fr_fifo_read_short(x);
+        FR_G(x, 0) = (uint32_t)((int32_t)(0u - FR_G(x, 0)) >> shift);
+        FR_G(x, 1) = (uint32_t)((int32_t)FR_G(x, 1) >> shift);
+        FR_G(x, 2) = (uint32_t)((int32_t)(0u - FR_G(x, 2)) >> shift);
+        fr_stos(x, delta + 12u * i + 4u, FR_G(x, 0));
+        fr_stos(x, delta + 12u * i, FR_G(x, 1));
+        fr_stos(x, delta + 12u * i + 8u, FR_G(x, 2));
+    }
+    fr_n(x, 34u * 12u);
+    fr_fifo(x, 0x0b801717u);
+    fr_fifo(x, 1u << shift);
+    const uint32_t scale = fr_divr(fr_fifo_read(x), 0x3f800000u);
+    fr_n(x, 9u);
+    for (unsigned i = 36u; i < 60u; ++i) {
+        const uint32_t a = fr_ld(x, bank_a + 4u * i);
+        const uint32_t b = fr_ld(x, bank_b + 4u * i);
+        fr_st(x, delta + 4u * i, fr_mulr(scale, fr_subr(b, a)));
+    }
+    fr_fifo(x, 0x01000202u);
+    fr_cc(x, VF2_I960_COMPARE_EQUAL);
+    fr_n(x, 10u * 24u + 3u);
+    return x->status == VF2_OK ? vf2_i960_cpu_return_procedure(x->cpu, x->m) : x->status;
 }
 
 vf2_status fr_replay_curve_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
@@ -683,6 +789,8 @@ vf2_status fr_replay_curve_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
         break;
     case 0x28274u: case 0x28338u:
         return fr_active_animation_apply(machine, cpu);
+    case 0x2779cu:
+        return blend_prepare_delta(&x, player);
     case 0x2776cu:
         r[5] = fr_ldob(&x, player + 0xbe4u);
         fr_cmpo(&x, 1u, r[5]);
