@@ -63,6 +63,19 @@ static void test_boot_rom(uint8_t *rom)
     rom[0x8e02u] = 0x00u; rom[0x8e03u] = 0x00u;
 }
 
+/* Synthetic B0 jump-table entry: JMP (d16,PC) at 0x13DE + 4*entry,
+ * the same form the original table uses. */
+static void put_b0_jump(uint8_t *image, unsigned entry, uint32_t target)
+{
+    const size_t at = UINT32_C(0x13de) + (size_t)entry * 4u;
+    const uint16_t displacement =
+        (uint16_t)((int32_t)target - (int32_t)(at + 2u));
+    image[at] = 0x4eu;
+    image[at + 1u] = 0xfau;
+    image[at + 2u] = (uint8_t)(displacement >> 8u);
+    image[at + 3u] = (uint8_t)displacement;
+}
+
 /* V3c first-tone probe (synthetic, ROM-free): one 8-bit square-wave
  * voice (64-sample forward loop, 1 sample/frame ~= 689 Hz at
  * 44.1 kHz), attack 31, level bypass, near-center pan. Renders 512
@@ -1914,6 +1927,8 @@ static void test_ad21_b_class_drain(void)
     static const uint8_t sample[2] = {0u, 0u};
     unsigned i;
     test_boot_rom(rom);
+    put_b0_jump(rom, 0x2au, UINT32_C(0x194a));
+    put_b0_jump(rom, 0x07u, UINT32_C(0x16ba));
     EXPECT_TRUE(vf2_sound_board_initialize(&board, rom, sizeof(rom),
                                            sample, sizeof(sample)) == VF2_OK);
     for (i = 0u; i < 12u; ++i) {
@@ -1939,7 +1954,9 @@ static void test_ad21_b_class_drain(void)
         EXPECT_TRUE(report.payload == packet[1]);
         EXPECT_TRUE(report.command_class == 0xb0u);
         EXPECT_TRUE(report.descriptors_matched == 1u);
-        EXPECT_TRUE(report.handler_address == UINT32_C(0x13cc));
+        EXPECT_TRUE(report.handler_address ==
+                    (packet[1] == 0x2au ? UINT32_C(0x194a)
+                                        : UINT32_C(0x16ba)));
         EXPECT_TRUE(report.selected_value == (uint8_t)(packet[1] & 0x7fu));
         EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
     }
@@ -1964,6 +1981,8 @@ static void test_ad21_ba_does_not_stage(void)
             0xbau, selectors[i], (uint8_t)(i == 0u ? 0u : 0x7fu), 0u
         };
         test_boot_rom(rom);
+        put_b0_jump(rom, 0x2au, UINT32_C(0x194a));
+        put_b0_jump(rom, 0x07u, UINT32_C(0x16ba));
         EXPECT_TRUE(vf2_sound_board_initialize(&board, rom, sizeof(rom),
                                                sample, sizeof(sample)) == VF2_OK);
         descriptor = board.sound_ram + VF2_SOUND_COMMAND_DESCRIPTOR_BASE;
@@ -1980,7 +1999,8 @@ static void test_ad21_ba_does_not_stage(void)
         EXPECT_TRUE(report.command == 0xbau);
         EXPECT_TRUE(report.payload == selectors[i]);
         EXPECT_TRUE(report.command_class == 0xb0u);
-        EXPECT_TRUE(report.handler_address == UINT32_C(0x13cc));
+        EXPECT_TRUE(report.handler_address ==
+                    (i == 0u ? UINT32_C(0x194a) : UINT32_C(0x16ba)));
         EXPECT_TRUE(report.selected_value == selectors[i]);
         EXPECT_TRUE(report.descriptors_matched == 1u);
         EXPECT_TRUE(board.sound_ram[0x5000u] == 0x55u);
@@ -3842,12 +3862,15 @@ int main(void)
         descriptor[0] = 0x80u;
         descriptor[1] = 1u;
         descriptor[2] = 1u;
+        /* v0885: table arms run natively, so the table entry must be
+           there (entry 01 -> 0x15de as in the original). */
+        put_b0_jump(audio_rom, 0x01u, UINT32_C(0x15de));
         {
             const uint8_t packet[4] = {0xb1u, 0x01u, 0x50u, 0u};
             EXPECT_TRUE(vf2_sound_board_emit_command(&board, packet) == VF2_OK);
         }
         EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &dispatch) == VF2_OK);
-        EXPECT_TRUE(dispatch.handler_address == 0x13ccu);
+        EXPECT_TRUE(dispatch.handler_address == 0x15deu);
         EXPECT_TRUE(dispatch.channel == 1u);
         EXPECT_TRUE(dispatch.selected_value == 0x01u);
         EXPECT_TRUE(dispatch.descriptors_matched == 1u);
@@ -3864,12 +3887,13 @@ int main(void)
         descriptor[0] = 0x80u;
         descriptor[1] = 15u;
         descriptor[2] = 15u;
+        put_b0_jump(audio_rom, 0x01u, UINT32_C(0x15de));
         {
             const uint8_t packet[4] = {0xbfu, 0x01u, 0x02u, 0u};
             EXPECT_TRUE(vf2_sound_board_emit_command(&board, packet) == VF2_OK);
         }
         EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &dispatch) == VF2_OK);
-        EXPECT_TRUE(dispatch.handler_address == 0x13ccu);
+        EXPECT_TRUE(dispatch.handler_address == 0x15deu);
         EXPECT_TRUE(dispatch.channel == 15u);
         EXPECT_TRUE(dispatch.selected_value == 0x01u);
         EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
@@ -4100,8 +4124,10 @@ int main(void)
         EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
         EXPECT_TRUE(dispatch.cursor_after == 4u);
 
-        /* B0 entries 0x7d/0x7e are table-default (dead 0x1c0a): consume
-           with no voice effects. */
+        /* B0 entries 0x7d/0x7e are table-default (0x13dc RTS, as in
+           the original table): consume with no voice effects. */
+        put_b0_jump(audio_rom, 0x7du, UINT32_C(0x13dc));
+        put_b0_jump(audio_rom, 0x7eu, UINT32_C(0x13dc));
         EXPECT_TRUE(vf2_sound_board_initialize(&board, audio_rom, sizeof(audio_rom),
                                    sample_rom, sizeof(sample_rom)) == VF2_OK);
         descriptor = board.sound_ram + VF2_SOUND_COMMAND_DESCRIPTOR_BASE;
@@ -4113,7 +4139,7 @@ int main(void)
             EXPECT_TRUE(vf2_sound_board_emit_command(&board, packet) == VF2_OK);
         }
         EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &dispatch) == VF2_OK);
-        EXPECT_TRUE(dispatch.handler_address == 0x13ccu);
+        EXPECT_TRUE(dispatch.handler_address == 0x13dcu);
         EXPECT_TRUE(dispatch.selected_value == 0x7du);
         EXPECT_TRUE(dispatch.voices_cleared == 0u);
         EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
@@ -4130,7 +4156,7 @@ int main(void)
             EXPECT_TRUE(vf2_sound_board_emit_command(&board, packet) == VF2_OK);
         }
         EXPECT_TRUE(vf2_sound_board_dispatch_next(&board, &dispatch) == VF2_OK);
-        EXPECT_TRUE(dispatch.handler_address == 0x13ccu);
+        EXPECT_TRUE(dispatch.handler_address == 0x13dcu);
         EXPECT_TRUE(dispatch.selected_value == 0x7eu);
         EXPECT_TRUE(dispatch.voices_cleared == 0u);
         EXPECT_TRUE(board.sound_ram[VF2_SOUND_COMMAND_COUNT] == 0u);
