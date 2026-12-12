@@ -61,7 +61,7 @@ int fr_active_wrapper_address(uint32_t address)
 
 static int action_selector_return(uint32_t address)
 {
-    return address == 0x15284u || address == 0x14afcu || address == 0x14b14u || address == 0x15690u || address == 0x1579cu || address == 0x15db8u || address == 0x15d9cu || address == 0x14f00u || address == 0x149ccu || address == 0x14a84u || address == 0x14be0u ||
+    return address == 0x15284u || address == 0x14afcu || address == 0x14b14u || address == 0x15690u || address == 0x1579cu || address == 0x15db8u || address == 0x15d9cu || address == 0x14f00u || address == 0x15018u || address == 0x15028u || address == 0x149ccu || address == 0x14a84u || address == 0x14be0u ||
            address == 0x14c70u || address == 0x14de8u || address == 0x14e10u ||
            address == 0x14e68u || address == 0x14ca8u || address == 0x14d0cu ||
            address == 0x14d44u || address == 0x14da8u;
@@ -69,7 +69,8 @@ static int action_selector_return(uint32_t address)
 
 static int action_sync_return(uint32_t address)
 {
-    return address == 0x14ca8u || address == 0x14cb8u || address == 0x14cd4u ||
+    return address == 0x15018u || address == 0x15020u || address == 0x14fd8u ||
+           address == 0x14ca8u || address == 0x14cb8u || address == 0x14cd4u ||
            address == 0x14d44u || address == 0x14d54u || address == 0x14d70u;
 }
 
@@ -221,6 +222,8 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
             (child_resume == 0x14a64u && cpu->ip == 0x1b654u) ||
             (child_resume == 0x14ec8u && cpu->ip == 0x1b668u) ||
             (child_resume == 0x14ef8u && cpu->ip == 0x1b654u) ||
+            (child_resume == 0x14fd8u && cpu->ip == 0x1b668u) ||
+            (child_resume == 0x15020u && cpu->ip == 0x1b654u) ||
             (child_resume == 0x14a74u && cpu->ip == 0x1b74cu))
             return child_resume;
     }
@@ -1787,6 +1790,69 @@ static vf2_status action_counter_motion(fr_ctx *x)
     return action_return(x);
 }
 
+/* When the partner has no follow-up collision record (or the current
+ * fighter is already committed), select the ordinary synchronized pose. */
+static vf2_status action_counter_fallback(fr_ctx *x, uint32_t player)
+{
+    uint32_t *const r = x->cpu->registers;
+    const uint32_t selectors = FR_G(x, 6);
+    r[15] = fr_ld(x, FR_G(x, 8) + 0x6b4u);
+    fr_n(x, 2u);
+    if (fr_bit(x, 1u, r[15])) {
+        r[15] = fr_ld(x, player + 0x5b8u);
+        (void)fr_bit(x, 0u, r[15]);
+        fr_n(x, 2u);
+    }
+    r[7] = fr_ld(x, player + 0x1a4u);
+    r[6] = fr_ld(x, player);
+    fr_n(x, 3u);
+    if (fr_bit(x, 3u, r[7])) {
+        FR_G(x, 0) = fr_ldos(x, selectors + 0x14u);
+        r[15] = fr_ld(x, player + 0x804u);
+        fr_n(x, 3u);
+        if (fr_bit(x, 13u, r[15])) {
+            r[6] |= 1u << 13u;
+            r[14] = fr_ldos(x, player + 0x802u);
+            fr_cmpo(x, 0u, r[14]);
+            fr_n(x, 3u);
+            if (r[14] == 0u) {
+                fr_n(x, 1u);
+                if (!fr_bit(x, 0u, r[6])) return action_return(x);
+                fr_n(x, 1u);
+            } else {
+                fr_n(x, 1u);
+                if (fr_bit(x, 0u, r[6])) return action_return(x);
+                r[14] = fr_ldos(x, player + 0x810u);
+                fr_n(x, 2u);
+                if (!fr_bit(x, 7u, r[14])) return action_sync_finish(x, player);
+                fr_n(x, 1u);
+                return action_return(x);
+            }
+        } else {
+            fr_n(x, 1u);
+            if (!fr_bit(x, 0u, r[6])) {
+                r[14] = fr_ldos(x, player + 0x810u);
+                fr_n(x, 2u);
+                if (!fr_bit(x, 7u, r[14])) {
+                    FR_G(x, 0) = fr_ldos(x, selectors + 0x1au);
+                    fr_n(x, 1u);
+                    return action_enter(x, 0x1b668u, 0x14fd8u);
+                }
+            }
+        }
+    } else {
+        FR_G(x, 0) = fr_ldos(x, selectors + 0x1au);
+        fr_n(x, 2u);
+        if (!fr_bit(x, 0u, r[6])) {
+            r[14] = fr_ldos(x, player + 0x810u);
+            fr_n(x, 2u);
+            return fr_bit(x, 7u, r[14]) ? action_enter(x, 0x1b654u, 0x15020u) :
+                                           action_enter(x, 0x19ef8u, 0x15018u);
+        }
+    }
+    return action_enter(x, 0x19ef8u, 0x15028u);
+}
+
 static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {m, cpu, VF2_OK};
@@ -1811,18 +1877,22 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (request == 0u || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
         const uint32_t index = fr_ldob(&x, player + 0x19fu);
         const uint32_t target = fr_ld(&x, 0x1b80cu + 8u * index);
+        const int fallback = target == 0x14f04u &&
+            (!(fr_ld(&x, FR_G(&x, 8) + 0x6b4u) & 2u) ||
+             (fr_ld(&x, player + 0x5b8u) & 1u));
         const int impact = target == 0x1564cu;
         if (x.status != VF2_OK || (target != 0x151e0u && target != 0x14a88u && target != 0x149ecu && target != 0x149b8u && target != 0x14b54u &&
                                          target != 0x14be4u && target != 0x14dc4u &&
                                          target != 0x14c74u && target != 0x14d10u && target != 0x14dacu &&
                                          !(target == 0x14e78u && (fr_ld(&x, FR_G(&x, 8) + 0x6b4u) & 1u)) &&
-                                         !impact && !(target == 0x157dcu && grapple_wait_supported(&x, player))))
+                                         !impact && !fallback && !(target == 0x157dcu && grapple_wait_supported(&x, player))))
             return VF2_ERROR_UNSUPPORTED;
         r[14] = request;
         r[3] = index;
         r[4] = target;
         fr_cmpo(&x, 0u, request);
         fr_n(&x, 5u);
+        if (fallback) return action_counter_fallback(&x, player);
         if (impact) return action_impact(&x, player, cpu->ip);
         if (target == 0x149ecu) return action_ordinary(&x, player);
         if (target == 0x14a88u) return action_sync_motion(&x, player);
@@ -1871,7 +1941,7 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
     case 0x14ae4u: case 0x14afcu: case 0x14b04u:
         fr_n(&x, 1u);
         return action_sync_motion_tail(&x, player);
-    case 0x14ec8u: case 0x14ef8u: case 0x14f00u:
+    case 0x14ec8u: case 0x14ef8u: case 0x14f00u: case 0x15028u:
         return action_return(&x);
     case 0x14e84u: {
         const uint32_t selectors = FR_G(&x, 6);

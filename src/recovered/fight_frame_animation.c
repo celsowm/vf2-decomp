@@ -606,7 +606,7 @@ static unsigned animation_event_size(uint32_t kind)
 {
     switch (kind) {
     case 1u: return 3u;
-    case 9u: case 13u: case 16u: return 4u;
+    case 5u: case 6u: case 7u: case 9u: case 13u: case 16u: return 4u;
     case 10u: return 9u;
     case 4u: case 18u: return 7u;
     default: return 0u;
@@ -662,6 +662,14 @@ vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (kind == 1u) {
             fr_st(&x, player + 0x1a4u, fr_ld(&x, player + 0x1a4u) ^ (1u << 21u));
             fr_n(&x, 5u);
+            continue;
+        }
+        if (kind >= 5u && kind <= 7u) {
+            const uint32_t mask = 1u << (fr_ldob(&x, record + 3u) & 31u);
+            const uint32_t flags = fr_ld(&x, player + 0x1a4u);
+            fr_st(&x, player + 0x1a4u,
+                  kind == 5u ? flags | mask : kind == 6u ? flags & ~mask : flags ^ mask);
+            fr_n(&x, 6u);
             continue;
         }
         if (kind == 10u) {
