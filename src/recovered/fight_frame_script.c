@@ -1,5 +1,5 @@
-/* Camera script handler 0x21c08 of the camera task (mode 16), which the
- * task body 0x1d458 calls through the mode table at 0x6e2e4.
+/* Camera script handlers 0x21bec (mode 15, start) and 0x21c08
+ * (mode 16, continue), called through the mode table at 0x6e2e4.
  *
  * A camera script is a list of 32-byte keys: position (x, y, z) at +0,
  * target at +0xc, the key's frame at +0x1c and its step type at +0x1e.
@@ -219,6 +219,68 @@ int fr_camera_script_supported(fr_ctx *x)
     return x->status == VF2_OK && fr_ldob(x, key + 0x1eu) <= 2u;
 }
 
+/* 0x21c2c: enter the setup table for a newly active key. */
+static void setup_key(fr_ctx *x, uint32_t key)
+{
+    const uint32_t type = fr_ldob(x, key + 0x1eu);
+
+    fr_n(x, 3u);
+    if (type == 0u) {
+        setup_jump(x, key);
+    } else if (type == 1u) {
+        setup_line(x, key);
+    } else {
+        setup_curve(x, key);
+    }
+}
+
+/* 0x21c3c: count the frame and enter the apply table. */
+static void apply_key(fr_ctx *x, uint32_t key)
+{
+    const uint32_t task = FR_G(x, 13);
+    uint32_t type = 0u;
+
+    fr_stos(x, task + SCRIPT_FRAME, fr_ldos(x, task + SCRIPT_FRAME) + 1u);
+    type = fr_ldob(x, key + 0x1eu);
+    fr_n(x, 6u);
+    if (type == 1u) {
+        apply_step(x, key, 0);
+    } else if (type == 2u) {
+        apply_step(x, key, 1);
+    }
+}
+
+int fr_camera_script_start_supported(fr_ctx *x)
+{
+    const uint32_t key = fr_ld(x, FR_G(x, 13) + SCRIPT_KEY);
+    const uint32_t type = fr_ldob(x, key + 0x1eu);
+
+    /* All eight round-start scripts at 0x6e328 begin with a curve. */
+    return x->status == VF2_OK && type == 2u;
+}
+
+/* 0x21bec: reset the cursor counters, then set up and apply the first
+ * key directly. Unlike the continuation, do not compare frame numbers
+ * or advance the key pointer before setup. */
+void fr_camera_script_start_21bec(fr_ctx *x)
+{
+    const uint32_t task = FR_G(x, 13);
+    uint32_t key = 0u;
+
+    if (!fr_camera_script_start_supported(x)) {
+        fr_unsupported(x);
+        return;
+    }
+    fr_stob(x, task + 0x40u, 16u);
+    fr_stob(x, task + SCRIPT_KEYS_PASSED, 0u);
+    fr_stos(x, task + SCRIPT_FRAME, 0u);
+    key = fr_ld(x, task + SCRIPT_KEY);
+    FR_G(x, 0) = key;
+    fr_n(x, 7u);
+    setup_key(x, key);
+    apply_key(x, key);
+}
+
 /* 0x21c08: camera script, one frame. */
 void fr_camera_script_21c08(fr_ctx *x)
 {
@@ -226,7 +288,6 @@ void fr_camera_script_21c08(fr_ctx *x)
     uint32_t key = fr_ld(x, task + SCRIPT_KEY);
     const uint32_t frame = fr_ldos(x, task + SCRIPT_FRAME);
     const uint32_t key_end = fr_ldos(x, key + 0x3cu);
-    uint32_t type = 0u;
 
     if (!fr_camera_script_supported(x)) {
         fr_unsupported(x);
@@ -240,24 +301,8 @@ void fr_camera_script_21c08(fr_ctx *x)
         FR_G(x, 0) = key;
         fr_st(x, task + SCRIPT_KEY, key);
         fr_stob(x, task + SCRIPT_KEYS_PASSED, fr_ldob(x, task + SCRIPT_KEYS_PASSED) + 1u);
-        type = fr_ldob(x, key + 0x1eu);
-        fr_n(x, 8u);
-        if (type == 0u) {
-            setup_jump(x, key);
-        } else if (type == 1u) {
-            setup_line(x, key);
-        } else {
-            setup_curve(x, key);
-        }
+        fr_n(x, 5u);
+        setup_key(x, key);
     }
-
-    /* 0x21c3c: count the frame and run the apply handler. */
-    fr_stos(x, task + SCRIPT_FRAME, fr_ldos(x, task + SCRIPT_FRAME) + 1u);
-    type = fr_ldob(x, key + 0x1eu);
-    fr_n(x, 6u);
-    if (type == 1u) {
-        apply_step(x, key, 0);
-    } else if (type == 2u) {
-        apply_step(x, key, 1);
-    }
+    apply_key(x, key);
 }

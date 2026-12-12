@@ -165,6 +165,8 @@ int fr_osage_dsp_supported(fr_ctx *x);
 
 /* fight_frame_script.c */
 void fr_camera_script_21c08(fr_ctx *x);
+void fr_camera_script_start_21bec(fr_ctx *x);
+int fr_camera_script_start_supported(fr_ctx *x);
 /* Nonzero when the camera script's step type is one of the ported ones. */
 int fr_camera_script_supported(fr_ctx *x);
 /* Nonzero when no object in object_control's slots is live. */

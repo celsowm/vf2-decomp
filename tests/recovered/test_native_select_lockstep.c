@@ -12,13 +12,9 @@
  * codes), the 0x530 shadow verify and the 0x110b0 buffer gate. This
  * test pins the fixed corridor: 13 blocks / 807 instructions to the
  * 0x9ff8 final cluster with full state equality after every block.
- * It then follows the select screen for about 64 more frames (7667
- * blocks / 3.34M instructions) until the select timer reaches zero and
- * the handler forces a pick and the fight starts; the run then follows
- * the first two fight frames, including both hair tasks, the round
- * setup that the next frame's dispatcher starts and the round's opening
- * frames, the round result, the close of the round and the replay
- * (13762 blocks / 12.3M instructions), up to the camera mode after it.
+ * It then follows the timer's forced pick, the first round and replay,
+ * and the start of round two through the first frame of its camera
+ * script. The next refusal is the game-display task.
  */
 
 #include <stdio.h>
@@ -34,12 +30,10 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)19203u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20775202)
-/* The camera task's body, refused while the camera runs the round-start
- * sweep (mode 15), which has no translation yet. */
-#define NEXT_TASK UINT32_C(0x0001d458)
-#define NEXT_TASK_REFUSAL UINT32_C(0x0001d458)
+#define EXPECTED_FIGHT_BLOCKS ((size_t)19207u)
+#define EXPECTED_FIGHT_INSTRUCTIONS UINT64_C(20784188)
+/* The game-display task after the first round-two camera sweep step. */
+#define NEXT_TASK UINT32_C(0x0002b1f8)
 
 static int failures = 0;
 
@@ -180,13 +174,14 @@ int main(int argc, char **argv)
      * (0x51e7c, fight_frame_sampling.c) records both sides' moves for
      * the CPU opponent. The next frame's game-info task (0x1645c,
      * fight_frame_info.c) fills in each fighter's view of itself and of
-     * its opponent. The run ends at the camera task (0x1d458), which
-     * refuses while the camera runs the round-start sweep (mode 15). */
+     * its opponent. The camera task (0x1d458) starts the selected
+     * round-start script through 0x21bec (mode 15 -> 16) and finishes
+     * the in-fight draw. The next refusal is the game-display task. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
         &state, UINT32_MAX, 40000u, &report);
-    printf("native-select-lockstep: second fight frame stop after %zu blocks, "
+    printf("native-select-lockstep: round-two display boundary after %zu blocks, "
            "%llu instructions, ref=0x%x native=0x%x\n",
            report.blocks_compared,
            (unsigned long long)report.reference_instructions_executed,
@@ -202,16 +197,34 @@ int main(int argc, char **argv)
     }
     CHECK(status == VF2_ERROR_UNSUPPORTED);
     CHECK(report.diff.equal);
-    CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
+    CHECK(report.blocks_compared == EXPECTED_FIGHT_BLOCKS);
     CHECK(report.reference_instructions_executed ==
-          EXPECTED_TIMER_INSTRUCTIONS);
+          EXPECTED_FIGHT_INSTRUCTIONS);
     CHECK(report.final_reference_address == NEXT_TASK);
-    CHECK(report.final_native_address == NEXT_TASK_REFUSAL);
+    CHECK(report.final_native_address == NEXT_TASK);
     {
+        uint32_t camera = 0u;
+        uint8_t camera_mode = 0u;
+        uint8_t passed = UINT8_MAX;
+        uint8_t frame_bytes[2] = {0u, 0u};
         uint32_t replay = 0u;
         uint32_t flags = 0u;
         uint8_t selector = 0u;
         uint8_t phase = 0u;
+
+        /* The round-start handler set up the first key rather than
+         * advancing through a stale frame index from the first round. */
+        CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500814),
+                                   &camera) == VF2_OK);
+        CHECK(vf2_model2a_read(&reference_machine, camera + 0x40u,
+                               &camera_mode, sizeof(camera_mode)) == VF2_OK);
+        CHECK(vf2_model2a_read(&reference_machine, camera + 0x294u,
+                               &passed, sizeof(passed)) == VF2_OK);
+        CHECK(vf2_model2a_read(&reference_machine, camera + 6u,
+                               frame_bytes, sizeof(frame_bytes)) == VF2_OK);
+        CHECK(camera_mode == 16u);
+        CHECK(passed == 0u);
+        CHECK(frame_bytes[0] == 1u && frame_bytes[1] == 0u);
 
         /* Phase 15 stopped the replay task; the second round's start
          * left selector 9 in phase 5. */
@@ -246,7 +259,6 @@ int main(int argc, char **argv)
                 failures);
         return 1;
     }
-    printf("native-select-lockstep: select screen equal through the forced "
-           "pick and the hand-over to the fight\n");
+    printf("native-select-lockstep: equal through the first round-two camera frame\n");
     return 0;
 }

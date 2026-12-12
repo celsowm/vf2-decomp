@@ -5956,7 +5956,7 @@ execute_recurring_camera_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
         status = VF2_OK;
     }
 
-    /* A fight frame (camera script mode 16) runs the translated body when
+    /* A fight frame runs the translated body when
      * every branch it takes is ported; the check writes nothing. */
     {
         fr_ctx check;

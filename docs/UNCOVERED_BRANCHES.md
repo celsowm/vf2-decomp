@@ -1,5 +1,23 @@
 # Mapping of Uncovered and Unobserved Branches (v0.1.3)
 
+## Round-two camera start (mode 15)
+
+The round-start handler at `0x219d8` selects one of eight camera key
+lists and sets mode 15. All eight lists in the verified VF2 2.1 ROM
+start with a curve key. The camera mode table dispatches mode 15 to
+`0x21bec`: switch to mode 16, clear the frame and key-transition
+counters, then set up and apply the first key directly. This shares
+the setup and apply paths with the mode-16 continuation at `0x21c08`,
+but does not run its frame comparison or advance the key pointer.
+
+Rebuild the private fight fixtures with `scripts/fight_fixtures.sh`,
+then run `ctest --test-dir build -R '^vf2_native_select_lockstep_differential$'`
+with the verified ROM configured. The select-to-fight differential now
+checks **19,207 blocks / 20,784,188 instructions** after the initial
+13-block select prefix. At the new boundary, the camera is in mode 16
+at frame 1 with zero key transitions. The next refusal is the
+game-display task at `0x2b1f8`, not the camera task at `0x1d458`.
+
 ## v0733 `block_coverage.py` factory: per-function coverage report
 
 The factory chain previously had two complementary ranking views
