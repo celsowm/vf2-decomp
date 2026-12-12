@@ -232,6 +232,7 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
 {
     const uint32_t task = FR_G(x, 13);
     const uint32_t initial_sp = x->cpu->registers[1];
+    const uint32_t phase = fr_ldob(x, 0x00500030u);
     uint32_t i = 0u;
     cm_pattern p;
 
@@ -245,7 +246,7 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
                         (((FR_G(x, 0) == 1u || FR_G(x, 0) == 4u) && FR_G(x, 4) == 0x36004u) ||
                          (FR_G(x, 0) == 1u && (FR_G(x, 4) == 0x36220u || FR_G(x, 4) == 0x3624eu)) ||
                          (FR_G(x, 0) == 2u && FR_G(x, 4) == 0x362b0u))))) ||
-        fr_ldob(x, 0x00500054u) != 2u || fr_ldob(x, 0x00500030u) != 9u ||
+        fr_ldob(x, 0x00500054u) != 2u || (phase != 9u && phase != 13u) ||
         initial_sp < VF2_WORK_RAM_BASE ||
         initial_sp > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - 0x180u ||
         (entry == CM_PATTERN_PRESS && fr_ld(x, cm_g7(x, 0x121cu)) != 0u)) {
