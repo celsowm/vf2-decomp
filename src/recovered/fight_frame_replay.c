@@ -334,3 +334,117 @@ vf2_status fr_replay_frame_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
     }
     return x.status;
 }
+
+/* Recognize the scheduler -> replay -> animation call chain, rather
+ * than taking over every use of the shared player animation engine. */
+static uint32_t replay_curve_owner(const vf2_i960_cpu *cpu)
+{
+    uint32_t resume;
+    if (cpu == NULL || cpu->local_frame_depth < 3u ||
+        cpu->local_frame_depth > 5u ||
+        cpu->local_frames[1].registers[2] != 0x10dccu)
+        return 0u;
+    resume = cpu->local_frames[2].registers[2];
+    if (resume != 0x3ae08u && resume != 0x3aec4u) return 0u;
+    if (cpu->local_frame_depth >= 4u && cpu->local_frames[3].registers[2] != 0x27d04u)
+        return 0u;
+    return resume;
+}
+
+int fr_replay_curve_address(const vf2_i960_cpu *cpu)
+{
+    if (replay_curve_owner(cpu) == 0u) return 0;
+    switch (cpu->local_frame_depth) {
+    case 3u: return cpu->ip == 0x27ce0u || cpu->ip == 0x27d00u;
+    case 4u: return cpu->ip == 0x28184u || cpu->ip == 0x28268u ||
+                    cpu->ip == 0x2826cu || cpu->ip == 0x28270u || cpu->ip == 0x28274u;
+    case 5u: return cpu->ip == 0x28918u && cpu->local_frames[4].registers[2] == 0x28274u;
+    default: return 0;
+    }
+}
+
+uint32_t fr_replay_curve_diagnostic_return(const vf2_i960_cpu *cpu)
+{
+    const uint32_t resume = replay_curve_owner(cpu);
+    if (resume == 0u) return 0u;
+    if (cpu->local_frame_depth == 3u && cpu->ip == 0x27d04u) return resume;
+    if (cpu->local_frame_depth == 4u &&
+        (cpu->ip == 0x28184u || cpu->ip == 0x28274u)) return 0x27d04u;
+    if (cpu->local_frame_depth == 5u) {
+        if (cpu->ip == 0x28780u && cpu->local_frames[4].registers[2] == 0x2826cu) return 0x2826cu;
+        if (cpu->ip == 0x28918u && cpu->local_frames[4].registers[2] == 0x28274u) return 0x28274u;
+    }
+    return 0u;
+}
+
+vf2_status fr_replay_curve_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    uint32_t player, *r;
+
+    if (!machine || !fr_replay_curve_address(cpu)) return VF2_ERROR_UNSUPPORTED;
+    player = FR_G(&x, 7);
+    r = cpu->registers;
+    switch (cpu->ip) {
+    case 0x27ce0u:
+        r[15] = fr_ldos(&x, player + 0x1aau);
+        fr_cmpo(&x, 1u, r[15]);
+        fr_n(&x, 2u);
+        cpu->ip = 0x27d00u;
+        if (r[15] != 1u) break;
+        r[15] = fr_ldos(&x, player + 0xc4eu);
+        fr_cmpo(&x, 1u, r[15]);
+        fr_n(&x, 2u);
+        if (r[15] != 1u) break;
+        r[15] = fr_ldos(&x, player + 0xc4cu);
+        r[14] = fr_ldos(&x, player + 0x1a8u);
+        fr_cmpo(&x, r[14], r[15]);
+        fr_n(&x, 3u);
+        if (r[14] == r[15]) {
+            fr_n(&x, 1u);
+            return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
+        }
+        break;
+    case 0x27d00u:
+        fr_n(&x, 1u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0x28184u, 0x27d04u);
+    case 0x28184u: {
+        const uint32_t mode = fr_ld(&x, 0x500068u);
+        const uint32_t curve = fr_ld(&x, player + 0x854u);
+        const uint32_t scratch = fr_ld(&x, player + 0xbd8u);
+
+        if (x.status != VF2_OK || (mode & 0x120000u) != 0u || curve || !scratch)
+            return VF2_ERROR_UNSUPPORTED;
+        FR_G(&x, 6) = fr_ldos(&x, player + 0x1aau);
+        r[6] = scratch;
+        FR_G(&x, 5) = scratch + 0x690u;
+        r[10] = curve;
+        fr_cmpo(&x, 1u, FR_G(&x, 6));
+        fr_n(&x, 9u);
+        cpu->ip = 0x28270u;
+        if (FR_G(&x, 6) == 1u) {
+            r[15] = fr_ldob(&x, player + 0xbddu);
+            fr_n(&x, 2u);
+            cpu->ip = fr_bit(&x, 0u, r[15]) ? 0x28274u : 0x28268u;
+        }
+        break;
+    }
+    case 0x28268u:
+        fr_n(&x, 1u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0x28780u, 0x2826cu);
+    case 0x28270u:
+        fr_n(&x, 1u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0x28918u, 0x28274u);
+    case 0x2826cu:
+        fr_n(&x, 1u);
+        cpu->ip = 0x28274u;
+        break;
+    case 0x28274u:
+        return fr_active_animation_apply(machine, cpu);
+    case 0x28918u:
+        return vf2_stage_two_active_animation_curve(machine, cpu);
+    default:
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    return x.status;
+}

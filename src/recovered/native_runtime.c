@@ -6209,12 +6209,14 @@ execute_second_scheduler_wrapper_interpreter(
          !active_display_needs_diagnostic(machine, cpu) &&
          fr_active_wrapper_child_return(machine, cpu) == 0u &&
          fr_result_pose_child_return(cpu) == 0u &&
-         fr_replay_diagnostic_return(cpu) == 0u) ||
+         fr_replay_diagnostic_return(cpu) == 0u &&
+         fr_replay_curve_diagnostic_return(cpu) == 0u) ||
         cpu->local_frame_depth == 0u) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
     boundary.resume_address = fr_active_wrapper_child_return(machine, cpu);
     if (!boundary.resume_address) boundary.resume_address = fr_result_pose_child_return(cpu);
+    if (!boundary.resume_address) boundary.resume_address = fr_replay_curve_diagnostic_return(cpu);
     if (!boundary.resume_address) boundary.resume_address = fr_replay_diagnostic_return(cpu);
     if (active_camera_needs_diagnostic(machine, cpu) || active_display_needs_diagnostic(machine, cpu))
         boundary.resume_address = cpu->ip == 0x2b25cu ? 0x2b260u :
@@ -7511,7 +7513,24 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
             local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
         }
-    } else if (state->split_stage_two_wrapper && fr_replay_diagnostic_return(cpu) != 0u) {
+    } else if (state->split_stage_two_wrapper && fr_replay_curve_address(cpu)) {
+        const uint64_t before = cpu->executed_instructions;
+        const uint64_t calls = cpu->procedure_calls;
+        const uint64_t returns = cpu->procedure_returns;
+
+        status = fr_replay_curve_step(machine, cpu);
+        if (status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before &&
+            fr_replay_curve_diagnostic_return(cpu) != 0u) {
+            status = execute_second_scheduler_wrapper_interpreter(machine, cpu, &local_report);
+        } else if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count = cpu->executed_instructions - before;
+            local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
+            local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
+        }
+    } else if (state->split_stage_two_wrapper &&
+               (fr_replay_curve_diagnostic_return(cpu) != 0u || fr_replay_diagnostic_return(cpu) != 0u)) {
         status = execute_second_scheduler_wrapper_interpreter(machine, cpu, &local_report);
     } else if (state->split_stage_two_wrapper &&
                (cpu->ip == 0x3aed0u || cpu->ip == 0x3af9cu || cpu->ip == 0x3af78u ||

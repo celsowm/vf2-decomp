@@ -223,6 +223,9 @@ uint32_t fr_result_pose_child_return(const vf2_i960_cpu *cpu);
 int fr_replay_frame_address(uint32_t ip);
 vf2_status fr_replay_frame_step(vf2_model2a *machine, vf2_i960_cpu *cpu);
 uint32_t fr_replay_diagnostic_return(const vf2_i960_cpu *cpu);
+int fr_replay_curve_address(const vf2_i960_cpu *cpu);
+uint32_t fr_replay_curve_diagnostic_return(const vf2_i960_cpu *cpu);
+vf2_status fr_replay_curve_step(vf2_model2a *machine, vf2_i960_cpu *cpu);
 
 /* fight_frame_coli.c: fa_coli, the collision task 0x221e8. Supported
  * when 0x508000 bit 5 is set or neither fighter is attacking; the check

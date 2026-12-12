@@ -21,7 +21,8 @@ vf2_status fr_active_animation_apply(vf2_model2a *machine, vf2_i960_cpu *cpu)
     uint32_t source, target[4];
 
     if (!machine || !cpu || cpu->ip != 0x28274u ||
-        cpu->local_frame_depth != 5u)
+        (cpu->local_frame_depth != 5u &&
+         !(cpu->local_frame_depth == 4u && fr_replay_curve_address(cpu))))
         return VF2_ERROR_UNSUPPORTED;
     player = FR_G(&x, 7);
     rival = FR_G(&x, 8);
