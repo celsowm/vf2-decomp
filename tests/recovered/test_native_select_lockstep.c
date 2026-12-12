@@ -30,6 +30,7 @@
 #include "vf2/i960/executor.h"
 #include "vf2/i960/snapshot.h"
 #include "vf2/model2a.h"
+#include "vf2/tgp_fighter_device.h"
 #include "vf2/native_differential.h"
 #include "vf2/native_runtime.h"
 #include "vf2/platform.h"
@@ -362,6 +363,87 @@ done:
  * the ROM run the input and CPU opponent to the active collision task.
  * Resume both implementations at that exact boundary, with cloned TGP
  * state. No synthetic hit, hit flags, or health changes are supplied. */
+/* Seed the native FIFO once from the same mid-match checkpoint as the
+ * interpreter. Thereafter the two machines execute independent device
+ * calls: only the comparison lane uses the dumped TGP program. */
+static void check_stage_two_native_device(vf2_i960_cpu *reference_cpu, vf2_i960_cpu *native_cpu,
+                                           vf2_tgp_lle device[2])
+{
+    static vf2_tgp_fighter_device native;
+    static vf2_tgp tables;
+    vf2_model2a *machines[2] = {&reference_machine, &native_machine};
+    vf2_i960_cpu *cores[2] = {reference_cpu, native_cpu};
+    vf2_hybrid_frame_wait_state wait[2];
+    uint32_t opponents[2] = {0u, 0u}, health[2] = {0u, 0u};
+    unsigned frame = 0u;
+    int reached_contact = 0;
+
+    vf2_tgp_lle_detach(&native_machine);
+    CHECK(vf2_tgp_initialize(&tables, device[0].tables, device[0].tables_size,
+                             NULL, 0u) == VF2_OK);
+    CHECK(vf2_tgp_fighter_attach(&native, &native_machine, &tables) == VF2_OK);
+    if (failures != 0) goto cleanup;
+    memcpy(native.affine.stack, device[0].data + 0x3a0u, sizeof(native.affine.stack));
+    memcpy(native.affine.units, device[0].data + 0x220u, sizeof(native.affine.units));
+    memcpy(native.affine.inner, device[0].data + 0x40u, sizeof(native.affine.inner));
+    native.affine.depth = (device[0].data[0x3fu] - 0x1a0u) / 12u;
+    native.affine.motion_cursor = device[0].data[0x3du] % VF2_TGP_AFFINE_MOTION_WORDS;
+
+    for (unsigned side = 0u; side < 2u; ++side) {
+        uint32_t player = 0u;
+
+        CHECK(vf2_model2a_read_u32(machines[side], 0x00500804u, &player) == VF2_OK);
+        CHECK(vf2_model2a_read_u32(machines[side], 0x00500808u, &opponents[side]) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(machines[side], player + 0x18u, 0xbe4ccccdu) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(machines[side], opponents[side] + 0x18u, 0x3e4ccccdu) == VF2_OK);
+        CHECK(vf2_hybrid_frame_wait_initialize(&wait[side], 4u) == VF2_OK);
+    }
+    for (unsigned n = 0u; failures == 0 && n < 4000000u; ++n) {
+        vf2_hybrid_frame_wait_report events[2];
+
+        for (unsigned side = 0u; side < 2u; ++side)
+            CHECK(vf2_hybrid_frame_wait_observe(machines[side], cores[side], &wait[side],
+                                               &events[side]) == VF2_OK);
+        CHECK(events[0].interrupt_injected == events[1].interrupt_injected);
+        if (events[0].interrupt_injected) continue;
+        if (reference_cpu->ip == PHASE16_RETURN) {
+            const uint32_t input = (frame >= 12u && (frame - 12u) % 20u < 5u)
+                ? VF2_PLATFORM_BUTTON_KICK : 0u;
+
+            for (unsigned side = 0u; side < 2u; ++side)
+                CHECK(vf2_model2a_set_input(machines[side], input) == VF2_OK);
+            ++frame;
+        }
+        if (frame == 28u && reference_cpu->ip == 0x221e8u) reached_contact = 1;
+        if (reached_contact && reference_cpu->ip == 0x10dccu) break;
+        for (unsigned side = 0u; side < 2u; ++side)
+            CHECK(vf2_i960_step(cores[side], machines[side], NULL) == VF2_OK);
+        CHECK(native.error == VF2_OK);
+        CHECK(reference_cpu->ip == native_cpu->ip);
+        CHECK(memcmp(reference_cpu->registers, native_cpu->registers,
+                     sizeof(reference_cpu->registers)) == 0);
+        if (failures != 0)
+            fprintf(stderr, "stage-two native TGP: frame %u step %u opcode %02x "
+                            "after %zu commands, reference %x native %x (%s)\n",
+                    frame, n, native.opcode, native.commands, reference_cpu->ip, native_cpu->ip,
+                    vf2_status_string(native.error));
+    }
+    CHECK(frame == 28u && reached_contact && native_cpu->ip == 0x10dccu);
+    CHECK(native.commands >= 24000u && native.pending == 0 && native.error == VF2_OK);
+    for (unsigned side = 0u; side < 2u; ++side) {
+        CHECK(vf2_model2a_read_u32(machines[side], opponents[side] + 0x1acu,
+                                   &health[side]) == VF2_OK);
+        CHECK((health[side] & 0xffffu) == 131u);
+    }
+    if (failures == 0)
+        printf("stage-two native TGP: %zu C commands across %u frames, opponent health %u/%u\n",
+               native.commands, frame, health[0] & 0xffffu, health[1] & 0xffffu);
+
+cleanup:
+    vf2_tgp_fighter_detach(&native);
+    CHECK(vf2_tgp_lle_attach(&device[1], &native_machine) == VF2_OK);
+}
+
 static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
                                         vf2_i960_cpu *native_cpu,
                                         vf2_native_runtime_state *state,
@@ -470,6 +552,13 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
     CHECK(vf2_i960_snapshot_restore(&initial, native_cpu, &native_machine) == VF2_OK);
     device[0] = initial_devices[0];
     device[1] = initial_devices[1];
+    if (failures == 0) {
+        check_stage_two_native_device(reference_cpu, native_cpu, device);
+        CHECK(vf2_i960_snapshot_restore(&initial, reference_cpu, &reference_machine) == VF2_OK);
+        CHECK(vf2_i960_snapshot_restore(&initial, native_cpu, &native_machine) == VF2_OK);
+        device[0] = initial_devices[0];
+        device[1] = initial_devices[1];
+    }
     *state = saved_state;
 
 done:

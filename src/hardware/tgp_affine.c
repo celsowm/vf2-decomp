@@ -1,4 +1,5 @@
 #include "vf2/tgp_affine.h"
+#include "vf2/tgp_scalar.h"
 #include "tgp_sqrt.h"
 
 #include <math.h>
@@ -123,7 +124,8 @@ vf2_status vf2_tgp_affine_command(vf2_tgp_affine_state *state, uint32_t opcode,
     switch (opcode) {
     case 0x01u: case 0x02u: case 0x03u: case 0x0cu: case 0x0du: break;
     case 0x05u: out = 12u; break;
-    case 0x06u: case 0x0eu: required = 3u; break;
+    case 0x06u: case 0x07u: case 0x0eu: required = 3u; break;
+    case 0x43u: case 0x44u: case 0x45u: case 0x46u: required = 1u; break;
     case 0x0fu: out = 3u; break;
     case 0x0bu: required = 12u; break;
     case 0x11u: required = 9u; break;
@@ -170,6 +172,29 @@ vf2_status vf2_tgp_affine_command(vf2_tgp_affine_state *state, uint32_t opcode,
     case 0x06u:
         vf2_tgp_affine_point(current->words, args, current->words + 9u);
         break;
+    case 0x07u:
+        for (unsigned i = 0u; i < 9u; ++i)
+            current->words[i] = to_word(to_float(current->words[i]) * to_float(args[i / 3u]));
+        break;
+    case 0x43u: case 0x44u: case 0x45u: case 0x46u: {
+        vf2_tgp_affine *saved;
+
+        if (args[0] >= VF2_TGP_AFFINE_INNER_COUNT) return VF2_ERROR_OUT_OF_BOUNDS;
+        saved = &state->inner[args[0]];
+        if (opcode == 0x43u)
+            *saved = *current;
+        else if (opcode == 0x44u)
+            *current = *saved;
+        else if (opcode == 0x45u)
+            multiply(current, saved->words);
+        else {
+            vf2_tgp_affine combined = *saved;
+
+            multiply(&combined, current->words);
+            *current = combined;
+        }
+        break;
+    }
     case 0x0bu:
         multiply(current, args);
         break;
@@ -331,6 +356,11 @@ static void inverse_orthogonal_point(const vf2_tgp_affine *matrix,
     }
 }
 
+static float clamp_unit(float value)
+{
+    return value < -1.0f ? -1.0f : value > 1.0f ? 1.0f : value;
+}
+
 static vf2_status two_bone_pose(vf2_tgp_affine *active, vf2_model2a *machine,
                                 vf2_tgp *tgp, const uint32_t *args,
                                 uint32_t *result)
@@ -368,8 +398,8 @@ static vf2_status two_bone_pose(vf2_tgp_affine *active, vf2_model2a *machine,
     px = center[0] * inv_planar;
     py = to_float(negate_word(center[1])) * inv_planar;
     pz = center[2] * inv_distance;
-    rotate_columns(&pose, 0u, 1u, px, py);
-    rotate_columns(&pose, 2u, 0u, planar * inv_distance, pz);
+    rotate_columns(&pose, 0u, 1u, clamp_unit(px), clamp_unit(py));
+    rotate_columns(&pose, 2u, 0u, clamp_unit(planar * inv_distance), clamp_unit(pz));
 
     if (distance >= length_a + length_b) {
         /* An unreachable target leaves the limb aligned and straight. */
@@ -384,16 +414,12 @@ static vf2_status two_bone_pose(vf2_tgp_affine *active, vf2_model2a *machine,
         const float first = (sum_first - bb) / (2.0f * norm_first);
         const float second = (sum_second - dd) / (2.0f * norm_second);
         const volatile float cc_first = first * first, cc_second = second * second;
-        float first_sine, second_sine, first_cosine = first;
+        float first_sine, second_sine;
 
         status = vf2_tgp_table_sqrt(tgp, 1.0f - cc_first, NULL, &first_sine);
         if (status != VF2_OK) return status;
         if (args[16] == 0u) first_sine = -first_sine;
-        if (first_cosine < -1.0f) first_cosine = -1.0f;
-        if (first_cosine > 1.0f) first_cosine = 1.0f;
-        if (first_sine < -1.0f) first_sine = -1.0f;
-        if (first_sine > 1.0f) first_sine = 1.0f;
-        rotate_columns(&pose, 0u, 1u, first_cosine, first_sine);
+        rotate_columns(&pose, 0u, 1u, clamp_unit(first), clamp_unit(first_sine));
         *result = pose.words[5];
         status = store_global(machine, args[14], &pose);
         if (status != VF2_OK) return status;
@@ -423,6 +449,78 @@ vf2_status vf2_tgp_affine_pose_command(vf2_tgp_affine_state *state,
         (count != 0u && args == NULL))
         return VF2_ERROR_INVALID_ARGUMENT;
     active = &state->stack[state->depth];
+    if (opcode == 0x54u || opcode == 0x55u) {
+        static const unsigned axis_order[2][9] = {
+            {0u, 1u, 2u, 2u, 1u, 0u, 1u, 0u, 2u},
+            {2u, 0u, 1u, 0u, 1u, 2u, 2u, 1u, 0u}
+        };
+        static const unsigned pairs[3][2] = {{1u, 2u}, {2u, 0u}, {0u, 1u}};
+        const unsigned *order = axis_order[opcode - 0x54u];
+        uint32_t vector[2];
+        float inv;
+
+        if (count != 9u || tgp == NULL) return VF2_ERROR_INVALID_ARGUMENT;
+        if (reply == NULL || reply_capacity < 3u) return VF2_ERROR_OUT_OF_BOUNDS;
+        *active = identity;
+        for (unsigned i = 0u; i < 9u; ++i) {
+            const unsigned axis = order[i];
+
+            status = pose_rotate(active, tgp, pairs[axis][0], pairs[axis][1], args[i]);
+            if (status != VF2_OK) return status;
+        }
+        vector[0] = active->words[8];
+        vector[1] = active->words[6];
+        status = vf2_tgp_scalar_command(tgp, 0x27u, vector, 2u, reply, 1u);
+        if (status != VF2_OK) return status;
+        {
+            const float sine = to_float(active->words[7]);
+            const volatile float squared = sine * sine;
+
+            status = vf2_tgp_table_sqrt(tgp, 1.0f - squared, &inv, NULL);
+            if (status != VF2_OK) return status;
+            vector[0] = UINT32_C(0x3f800000);
+            vector[1] = to_word(sine * inv);
+        }
+        status = vf2_tgp_scalar_command(tgp, 0x27u, vector, 2u, reply + 1u, 1u);
+        if (status != VF2_OK) return status;
+        vector[0] = active->words[4];
+        vector[1] = active->words[1];
+        return vf2_tgp_scalar_command(tgp, 0x27u, vector, 2u, reply + 2u, 1u);
+    }
+    if (opcode == 0x34u) {
+        uint32_t offset;
+
+        if (count != 1u || machine == NULL) return VF2_ERROR_INVALID_ARGUMENT;
+        if (reply == NULL || reply_capacity == 0u) return VF2_ERROR_OUT_OF_BOUNDS;
+        offset = (args[0] >> 2u) & VF2_TGP_BUFFER_WORD_MASK;
+        status = validate_matrix_buffer(machine, offset);
+        if (status == VF2_OK) status = store_global(machine, offset, active);
+        if (status == VF2_OK) reply[0] = 0u;
+        return status;
+    }
+    if (opcode == 0x41u || opcode == 0x42u) {
+        const unsigned base = opcode == 0x41u ? 0u : 6u;
+        const float x = to_float(active->words[base]);
+        const float z = to_float(active->words[base + 2u]);
+        const volatile float xx = x * x, zz = z * z;
+        float scale, nx, nz;
+
+        if (count != 0u || tgp == NULL) return VF2_ERROR_INVALID_ARGUMENT;
+        status = vf2_tgp_table_sqrt(tgp, xx + zz, &scale, NULL);
+        if (status != VF2_OK) return status;
+        nx = x * scale;
+        nz = z * scale;
+        active->words[3] = to_word(nx);
+        active->words[5] = to_word(nz);
+        if (opcode == 0x41u) {
+            active->words[6] = negate_word(nz);
+            active->words[8] = to_word(nx);
+        } else {
+            active->words[0] = to_word(nz);
+            active->words[2] = negate_word(nx);
+        }
+        return VF2_OK;
+    }
     if (opcode == 0x6fu) {
         uint32_t offset[3];
 

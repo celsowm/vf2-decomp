@@ -76,16 +76,17 @@ enum {
 static unsigned area_bucket(float value)
 {
     const volatile float scaled = value * 16.0f;
-    const float shifted = scaled + 31.5f;
+    const volatile float centered = scaled + 32.0f;
+    const float shifted = centered - 0.5f;
+    const uint32_t bucket = shifted >= -2147483648.0f && shifted < 2147483648.0f
+        ? (uint32_t)(int32_t)shifted : UINT32_C(0x80000000);
 
-    if (shifted <= 0.0f) return 0u;
-    if (shifted >= (float)(AREA_BUCKET_COUNT - 1u)) return AREA_BUCKET_COUNT - 1u;
-    return (unsigned)shifted;
+    return bucket & (AREA_BUCKET_COUNT - 1u);
 }
 
 static vf2_status read_bounds(const vf2_model2a *machine, unsigned side, unsigned point,
                               unsigned axis, float radius, unsigned *lower,
-                              unsigned *upper)
+                              unsigned *upper, int *eligible)
 {
     const uint32_t source = VF2_BUFFER_RAM_BASE + 4u *
         (AREA_POSITION_WORD + side * POSE_SIDE_STRIDE + 3u * point + axis);
@@ -99,8 +100,23 @@ static vf2_status read_bounds(const vf2_model2a *machine, unsigned side, unsigne
     a = from_bits(current);
     b = from_bits(previous);
     if (!isfinite(a) || !isfinite(b)) return VF2_ERROR_UNSUPPORTED;
-    *lower = area_bucket((a < b ? a : b) - radius);
-    *upper = area_bucket((a > b ? a : b) + radius);
+    {
+        const float lo = (a < b ? a : b) - radius;
+        const float hi = (a > b ? a : b) + radius;
+
+        /* Side A wraps to the low six bucket bits. For B the device instead
+         * rejects the interval if either shifted edge is outside [0, 64). */
+        if (eligible != NULL) {
+            const volatile float lower_scaled = lo * 16.0f;
+            const volatile float upper_scaled = hi * 16.0f;
+            const float lower_shifted = lower_scaled + 32.0f;
+            const float upper_shifted = upper_scaled + 32.0f;
+
+            *eligible = lower_shifted >= 0.0f && upper_shifted < 64.0f;
+        }
+        *lower = area_bucket(lo);
+        *upper = area_bucket(hi);
+    }
     return VF2_OK;
 }
 
@@ -131,7 +147,7 @@ vf2_status vf2_tgp_collision_area(vf2_model2a *machine)
 
         for (i = 0u; i < POSE_POINTS; ++i) {
             unsigned lower, upper;
-            const vf2_status status = read_bounds(machine, 0u, i, axis, radii[i], &lower, &upper);
+            const vf2_status status = read_bounds(machine, 0u, i, axis, radii[i], &lower, &upper, NULL);
 
             if (status != VF2_OK) return status;
             starts[lower] |= UINT32_C(1) << i;
@@ -141,10 +157,12 @@ vf2_status vf2_tgp_collision_area(vf2_model2a *machine)
         for (i = AREA_BUCKET_COUNT - 1u; i > 0u; --i) ends[i - 1u] |= ends[i];
         for (i = 0u; i < POSE_POINTS; ++i) {
             unsigned lower, upper;
-            const vf2_status status = read_bounds(machine, 1u, i, axis, radii[i], &lower, &upper);
+            int eligible;
+            const vf2_status status =
+                read_bounds(machine, 1u, i, axis, radii[i], &lower, &upper, &eligible);
 
             if (status != VF2_OK) return status;
-            masks[i] &= starts[upper] & ends[lower];
+            masks[i] &= eligible ? starts[upper] & ends[lower] : 0u;
         }
     }
     for (i = 0u; i < POSE_POINTS; ++i) {

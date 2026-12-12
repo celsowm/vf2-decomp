@@ -16,6 +16,29 @@ static uint32_t decode_word(const uint8_t *p)
            (uint32_t)p[2] << 16u | (uint32_t)p[3] << 24u;
 }
 
+static int equal_float_word(uint32_t a, uint32_t b)
+{
+    const uint32_t magnitude = UINT32_C(0x7fffffff);
+
+    /* An IEEE NaN payload need not survive different host compiler
+     * allocations in the instruction-level reference implementation. */
+    return a == b || ((a & magnitude) > 0x7f800000u && (b & magnitude) > 0x7f800000u);
+}
+
+static int equal_float_words(const uint32_t *a, const uint32_t *b, size_t count)
+{
+    for (size_t i = 0u; i < count; ++i)
+        if (!equal_float_word(a[i], b[i])) return 0;
+    return 1;
+}
+
+static int equal_float_bytes(const uint8_t *a, const uint8_t *b, size_t count)
+{
+    for (size_t i = 0u; i < count; ++i)
+        if (!equal_float_word(decode_word(a + 4u * i), decode_word(b + 4u * i))) return 0;
+    return 1;
+}
+
 static vf2_status read_oracle(void *context, uint32_t address,
                               void *destination, size_t n)
 {
@@ -114,13 +137,16 @@ static size_t matrix_input_words(uint32_t op)
 {
     switch (op) {
     case 0x01u: case 0x02u: case 0x03u: case 0x05u: case 0x0cu: case 0x0du:
-    case 0x0fu: case 0x12u: case 0x6cu: case 0x6du: case 0x6eu: case 0x6fu: return 0u;
-    case 0x1au: case 0x21u: case 0x22u: case 0x67u: return 1u;
+    case 0x0fu: case 0x12u: case 0x41u: case 0x42u: case 0x6cu: case 0x6du: case 0x6eu: case 0x6fu: return 0u;
+    case 0x17u: case 0x18u: case 0x1au: case 0x21u: case 0x22u: case 0x34u: case 0x43u: case 0x44u:
+    case 0x45u: case 0x46u: case 0x67u: return 1u;
     case 0x13u: case 0x14u: case 0x15u: case 0x16u: case 0x24u: case 0x25u:
     case 0x27u: case 0x2du: case 0x35u: case 0x36u: case 0x37u: case 0x69u: return 2u;
-    case 0x06u: case 0x0eu: case 0x29u: case 0x3fu: case 0x5bu: case 0x6au: return 3u;
+    case 0x06u: case 0x07u: case 0x0eu: case 0x29u: case 0x2eu: case 0x30u: case 0x3fu: case 0x5bu: case 0x6au: return 3u;
+    case 0x2bu: case 0x2fu: case 0x31u: case 0x5eu: return 4u;
     case 0x32u: case 0x3du: return 6u;
-    case 0x11u: case 0x62u: return 9u;
+    case 0x63u: return 7u;
+    case 0x11u: case 0x54u: case 0x55u: case 0x62u: return 9u;
     case 0x0bu: return 12u;
     case 0x6bu: return 17u;
     default: return SIZE_MAX;
@@ -130,12 +156,14 @@ static size_t matrix_input_words(uint32_t op)
 static size_t matrix_reply_words(uint32_t op)
 {
     switch (op) {
-    case 0x13u: case 0x14u: case 0x15u: case 0x16u: case 0x1au: case 0x21u: case 0x22u:
-    case 0x24u: case 0x25u: case 0x27u: case 0x2du: case 0x32u: case 0x6bu: return 1u;
+    case 0x13u: case 0x14u: case 0x15u: case 0x16u: case 0x17u: case 0x18u: case 0x1au: case 0x21u: case 0x22u:
+    case 0x24u: case 0x25u: case 0x27u: case 0x2bu: case 0x2du: case 0x2eu: case 0x2fu:
+    case 0x31u: case 0x32u: case 0x34u: case 0x6bu: return 1u;
     case 0x5bu: return 2u;
     case 0x05u: return 12u;
     case 0x12u: return 9u;
-    case 0x0fu: case 0x29u: case 0x6au: return 3u;
+    case 0x0fu: case 0x29u: case 0x30u: case 0x54u: case 0x55u: case 0x5eu:
+    case 0x63u: case 0x6au: return 3u;
     default: return 0u;
     }
 }
@@ -146,9 +174,7 @@ static vf2_status compare_matrix_state(const vf2_tgp_affine_state *state,
     const size_t offset = 0x3a0u + state->depth * 12u;
 
     if ((size_t)device->data[ORACLE_MATRIX] + 0x200u != offset ||
-        memcmp(state->stack[state->depth].words, device->data + offset,
-               12u * sizeof(uint32_t)) != 0 ||
-        memcmp(state->units, device->data + 0x220u, sizeof(state->units)) != 0) {
+        !equal_float_words(state->stack[state->depth].words, device->data + offset, 12u)) {
         fprintf(stderr, "TGP affine state differs after opcode %02x at stack slot %zu\n",
                 opcode, state->depth);
         for (unsigned i = 0u; i < 12u; ++i)
@@ -157,6 +183,11 @@ static vf2_status compare_matrix_state(const vf2_tgp_affine_state *state,
                         state->stack[state->depth].words[i], device->data[offset + i]);
         return VF2_ERROR_UNSUPPORTED;
     }
+    for (unsigned side = 0u; side < 2u; ++side)
+        for (unsigned unit = 0u; unit < VF2_TGP_AFFINE_UNIT_COUNT; ++unit)
+            if (!equal_float_words(state->units[side][unit].words,
+                      device->data + 0x220u + side * 0xc0u + unit * 12u, 12u))
+                return VF2_ERROR_UNSUPPORTED;
     return VF2_OK;
 }
 
@@ -179,6 +210,7 @@ static vf2_status start_affine_command(vf2_test_tgp_collision_oracle *probe, uin
     }
     if (!probe->affine_seeded_units) {
         memcpy(probe->affine.units, device->data + 0x220u, sizeof(probe->affine.units));
+        memcpy(probe->affine.inner, device->data + 0x40u, sizeof(probe->affine.inner));
         probe->affine.motion_cursor = device->data[0x3du] % VF2_TGP_AFFINE_MOTION_WORDS;
         probe->affine_seeded_units = 1;
     }
@@ -196,6 +228,7 @@ static vf2_status start_affine_command(vf2_test_tgp_collision_oracle *probe, uin
     probe->affine_opcode = opcode;
     probe->affine_used = 0u;
     probe->affine_total = words;
+    probe->affine_fifo_offset = device->out_count;
     probe->affine_pending = 1;
     return VF2_OK;
 }
@@ -208,7 +241,7 @@ static vf2_status compare_write(void *context, uint32_t address,
     vf2_status status;
     uint32_t word, before = 0u, matrix[12];
     uint32_t base = 0u, historical = 0u, reply[4], reply_offset = 0u;
-    uint32_t matrix_reply[12], matrix_reply_offset = 0u;
+    uint32_t matrix_reply[12];
     int execute_affine;
     size_t matrix_out = 0u;
     int select = 0, transform = 0, area = 0, relative = 0, narrow = 0;
@@ -243,7 +276,6 @@ static vf2_status compare_write(void *context, uint32_t address,
     execute_affine = probe->affine_pending && probe->affine_used == probe->affine_total;
     if (execute_affine) {
         matrix_out = matrix_reply_words(probe->affine_opcode);
-        matrix_reply_offset = device->out_count;
         status = vf2_tgp_affine_command(&probe->affine, probe->affine_opcode,
                                          probe->affine_args, probe->affine_total,
                                          matrix_reply, 12u);
@@ -328,30 +360,47 @@ static vf2_status compare_write(void *context, uint32_t address,
         if (probe->affine_opcode >= 0x6cu && probe->affine_opcode <= 0x6fu &&
             probe->affine.motion_cursor != device->data[0x3du] % VF2_TGP_AFFINE_MOTION_WORDS)
             return VF2_ERROR_UNSUPPORTED;
+        if (probe->affine_opcode == 0x43u) {
+            const size_t index = probe->affine_args[0];
+
+            if (!equal_float_words(probe->affine.inner[index].words,
+                                   device->data + 0x40u + 12u * index, 12u))
+                return VF2_ERROR_UNSUPPORTED;
+        }
+        if (probe->affine_opcode == 0x34u) {
+            const size_t byte = 4u * ((probe->affine_args[0] >> 2u) & VF2_TGP_BUFFER_WORD_MASK);
+
+            if (!equal_float_bytes(probe->shadow.buffer_ram + byte,
+                                   device->machine->buffer_ram + byte, 12u))
+                return VF2_ERROR_UNSUPPORTED;
+        }
         if (probe->affine_opcode == 0x67u) {
             const size_t byte = 4u * probe->affine_args[0];
 
-            if (memcmp(probe->shadow.buffer_ram + byte,
-                       device->machine->buffer_ram + byte, 12u * 4u) != 0)
+            if (!equal_float_bytes(probe->shadow.buffer_ram + byte,
+                                   device->machine->buffer_ram + byte, 12u))
                 return VF2_ERROR_UNSUPPORTED;
         }
         if (probe->affine_opcode == 0x6bu) {
             for (unsigned j = 14u; j < 16u; ++j) {
                 const size_t byte = 4u * probe->affine_args[j];
 
-                if (memcmp(probe->shadow.buffer_ram + byte,
-                           device->machine->buffer_ram + byte, 12u * 4u) != 0) {
+                if (!equal_float_bytes(probe->shadow.buffer_ram + byte,
+                                       device->machine->buffer_ram + byte, 12u)) {
                     fprintf(stderr, "TGP IK global buffer differs at slot %zu\n", byte / 4u);
                     return VF2_ERROR_UNSUPPORTED;
                 }
             }
         }
-        if (device->out_count != matrix_reply_offset + matrix_out)
+        if (device->out_count != probe->affine_fifo_offset + matrix_out) {
+            fprintf(stderr, "TGP opcode %02x emitted %u queued words, expected %zu\n",
+                    probe->affine_opcode, device->out_count, probe->affine_fifo_offset + matrix_out);
             return VF2_ERROR_UNSUPPORTED;
+        }
         for (unsigned i = 0u; i < matrix_out; ++i) {
-            const uint32_t idx = (device->out_head + matrix_reply_offset + i) % VF2_TGP_LLE_FIFO_CAPACITY;
+            const uint32_t idx = (device->out_head + probe->affine_fifo_offset + i) % VF2_TGP_LLE_FIFO_CAPACITY;
 
-            if (device->fifo_out[idx] != matrix_reply[i]) {
+            if (!equal_float_word(device->fifo_out[idx], matrix_reply[i])) {
                 fprintf(stderr, "TGP affine reply %02x word %u: %08x != %08x\n",
                         probe->affine_opcode, i, matrix_reply[i], device->fifo_out[idx]);
                 return VF2_ERROR_UNSUPPORTED;

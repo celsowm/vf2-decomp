@@ -18,6 +18,7 @@ typedef struct vf2_test_tgp_collision_oracle {
     uint32_t affine_opcode;
     size_t affine_used;
     size_t affine_total;
+    uint32_t affine_fifo_offset;
     size_t affine_checks;
     size_t affine_chained;
     size_t affine_pose_points;

@@ -11,6 +11,7 @@ enum {
     VF2_TGP_AFFINE_WORDS = 12,
     VF2_TGP_AFFINE_STACK_DEPTH = 8,
     VF2_TGP_AFFINE_UNIT_COUNT = 16,
+    VF2_TGP_AFFINE_INNER_COUNT = 8,
     VF2_TGP_AFFINE_MOTION_BASE = 0x3800,
     VF2_TGP_AFFINE_MOTION_WORDS = 64
 };
@@ -24,6 +25,7 @@ typedef struct vf2_tgp_affine {
 typedef struct vf2_tgp_affine_state {
     vf2_tgp_affine stack[VF2_TGP_AFFINE_STACK_DEPTH];
     vf2_tgp_affine units[2][VF2_TGP_AFFINE_UNIT_COUNT];
+    vf2_tgp_affine inner[VF2_TGP_AFFINE_INNER_COUNT];
     size_t depth;
     size_t motion_cursor;
 } vf2_tgp_affine_state;
