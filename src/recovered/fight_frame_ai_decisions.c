@@ -679,6 +679,55 @@ static void side_orient_command(fr_ctx *x)
     fr_n(x, 5u);
 }
 
+/* The AI chooses one of the authored defensive input tables, then
+ * orients its left/right bits for the fighter's facing. */
+static void side_defense_table(fr_ctx *x)
+{
+    uint32_t table, resume;
+    const uint32_t state = ai(x);
+    if (!side_autonomous(x)) {
+        const int block = fr_bit(x, 0u, fr_ldos(x, state + 0x80u));
+        fr_stob(x, own(x) + 0x1200u, block ? 1u : 16u);
+        fr_n(x, 4u);
+        return;
+    }
+
+    const uint32_t timer = fr_ldos(x, state + 0x84u);
+    fr_cmpo(x, 0u, timer);
+    fr_n(x, 2u);
+    if (timer != 0u) {
+        table = 0x4367cu; resume = 0x41ef4u;
+    } else {
+        const uint32_t reaction = fr_ldos(x, state + 0x8au);
+        int ready = reaction >= 192u;
+        fr_cmpi(x, reaction, 192u);
+        fr_n(x, 3u);
+        if (!ready) {
+            ready = fr_bit(x, 4u, fr_ldob(x, opponent(x) + 0x821u));
+            fr_n(x, 2u);
+        }
+        if (ready) {
+            table = 0x4361cu; resume = 0x41e64u;
+        } else if (side_test_bit(x, 14u, opponent(x) + 0x1a4u) ||
+                   side_test_bit(x, 16u, opponent(x) + 0x1a4u) ||
+                   !side_near(x, 0x3ff33333u, 0)) {
+            table = 0x4365cu; resume = 0x41ec4u;
+        } else if (side_test_bit(x, 0u, own(x) + 0x5b8u)) {
+            table = 0x4363cu; resume = 0x41e94u;
+        } else {
+            table = 0x435fcu; resume = 0x41e34u;
+        }
+    }
+    const uint32_t roll = fr_ldob(x, state + 0xb1u) & 15u;
+    const uint32_t cadence = fr_ldos(x, state + 0x80u) & 1u;
+    FR_G(x, 5) = fr_ldob(x, table + 2u * roll + cadence);
+    fr_n(x, 7u);
+    x->cpu->ip = resume;
+    fr_call(x, 0x434f4u, side_orient_command);
+    fr_stob(x, own(x) + 0x1200u, FR_G(x, 5));
+    fr_n(x, 1u);
+}
+
 static void side_write_phrase(fr_ctx *x)
 {
     const uint32_t state = ai(x);
@@ -998,6 +1047,7 @@ vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x411f4u) act = side_guard_defensive;
         if (target == 0x40a10u) act = side_start_fixed_action;
         if (target == 0x42fbcu) act = side_start_close_or_default;
+        if (target == 0x41da4u) act = side_defense_table;
         if (target == 0x41398u && side_hold_defense_supported(&x)) act = side_hold_defense;
         if (act == NULL || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
         r[3] = action;
