@@ -166,6 +166,7 @@ int fr_osage_init_supported(fr_ctx *x);
 int fr_osage_dsp_supported(fr_ctx *x);
 
 /* fight_frame_script.c */
+void fr_camera_point_reset_1f24c(fr_ctx *x);
 void fr_camera_script_21c08(fr_ctx *x);
 void fr_camera_script_start_21bec(fr_ctx *x);
 int fr_camera_script_start_supported(fr_ctx *x);
@@ -272,7 +273,7 @@ vf2_status fr_active_display_hud(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_display_mode(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_display_events(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu);
-vf2_status fr_result_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu);
+vf2_status fr_stage_two_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_camera_heading(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_camera_allowance(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_camera_rotate(vf2_model2a *machine, vf2_i960_cpu *cpu);

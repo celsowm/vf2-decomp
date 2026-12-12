@@ -152,7 +152,7 @@ static int seed_orbit(vf2_model2a *m, vf2_i960_cpu *cpu, const struct orbit_case
         return 0;
 #define WORD(a,v) if (vf2_model2a_write_u32(m, (a), (v)) != VF2_OK) return 0
 #define BYTE(a,v) if (write_byte(m, (a), (v)) != VF2_OK) return 0
-    BYTE(0x500030u, 17u);
+    BYTE(0x500030u, c->mode >= 15u ? 5u : c->mode == 1u ? 7u : 17u);
     BYTE(0x500054u, 2u);
     BYTE(0x500064u, c->profile);
     BYTE(0x50004cu, c->side);
@@ -171,6 +171,7 @@ static int seed_orbit(vf2_model2a *m, vf2_i960_cpu *cpu, const struct orbit_case
     WORD(REPLAY + 0x74u, FIGHTER_A);
     WORD(REPLAY + 0x78u, FIGHTER_B);
     BYTE(FIGHTER_B + 4u, 1u);
+    WORD(FIGHTER_A, c->mode == 1u ? c->loser_pose : 0u);
     WORD(FIGHTER_B + 0x1acu, c->loser_pose);
     WORD(FIGHTER_B + 0x1a4u, c->loser_action);
     for (unsigned side = 0u; side < 2u; ++side) {
@@ -183,6 +184,23 @@ static int seed_orbit(vf2_model2a *m, vf2_i960_cpu *cpu, const struct orbit_case
         WORD(p + 0x260u, 0x3f000000u);
         WORD(p + 0x264u, 0x40000000u);
         WORD(p + 0x268u, 0x40200000u);
+    }
+    if (c->mode >= 15u) {
+        const uint32_t keys = 0x535800u;
+        WORD(CAMERA + 0x210u, keys);
+        WORD(CAMERA + 0x214u, 0x40400000u);
+        WORD(CAMERA + 0x230u, 0x42000000u);
+        BYTE(CAMERA + 6u, c->choice);
+        for (unsigned k = 0u; k < 3u; ++k) {
+            const uint32_t key = keys + 32u * k;
+            WORD(key + 0x00u, 0x3f800000u + (k << 22));
+            WORD(key + 0x04u, 0x40000000u);
+            WORD(key + 0x08u, 0x40400000u);
+            WORD(key + 0x0cu, 0x3f800000u);
+            WORD(key + 0x10u, 0x3f800000u);
+            WORD(key + 0x14u, 0u);
+            WORD(key + 0x1cu, (k == 2u ? 0u : 2u << 16) | (32u * k));
+        }
     }
 #undef WORD
 #undef BYTE
@@ -263,7 +281,12 @@ int main(int argc, char **argv)
         {7, 1, 0, 8, 6, 0, 1, 0, 0},      /* orbit the loser instead */
         {8, 0, 0, 1, 2, 0, 1, 0, 0x40000000},
         {8, 0, 0, 8, 4, 0, 1, 0, 0x41000000}, /* beyond dolly cap */
-        {8, 0, 0, 10, 9, 8, 1, 0, 0x40000000}
+        {8, 0, 0, 10, 9, 8, 1, 0, 0x40000000},
+        {1, 0, 0, 3, 2, 0, 0, 0, 0},      /* wait for the fighters */
+        {1, 0, 0, 3, 2, 0, 0x80, 0, 0},   /* reset both tracking points */
+        {15, 0, 0, 3, 2, 0, 0, 0, 0},     /* start a camera script */
+        {16, 0, 3, 3, 2, 0, 0, 0, 0},     /* interpolate within a key */
+        {16, 0, 32, 3, 2, 0, 0, 0, 0}     /* enter the next key at its boundary */
     };
     uint8_t *tables = NULL;
     size_t tables_size = 0u;

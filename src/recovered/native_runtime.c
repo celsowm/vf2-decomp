@@ -6184,14 +6184,14 @@ static int active_camera_needs_diagnostic(vf2_model2a *machine, const vf2_i960_c
              cpu->local_frames[2].registers[2] == 0x1d4d8u)) &&
            cpu->registers[29] == 0x00515400u &&
            vf2_model2a_read(machine, 0x00500054u, &stage, 1u) == VF2_OK && stage == 2u &&
-           vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK && phase >= 9u && phase <= 14u &&
+           vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK && phase >= 7u && phase <= 14u &&
            vf2_model2a_read(machine, cpu->registers[29] + 0x40u, &mode, 1u) == VF2_OK &&
            mode == 2u;
 }
 
-/* Late-round camera modes share the same task. Modes 5–8 compose in C;
- * other result presentations stay visible as isolated diagnostic work. */
-static int result_camera_needs_diagnostic(vf2_model2a *machine, const vf2_i960_cpu *cpu)
+/* The round intro and result presentation share the camera task.
+ * Unknown mode variants remain isolated in the diagnostic runner. */
+static int stage_two_camera_scope(vf2_model2a *machine, const vf2_i960_cpu *cpu)
 {
     uint8_t stage = 0u, phase = 0u;
 
@@ -6235,7 +6235,7 @@ execute_second_scheduler_wrapper_interpreter(
          !native_next_round_side_task(cpu->ip) &&
          !(cpu->ip == 0x13f08u && fr_active_wrapper_supported(machine, cpu)) &&
          !active_camera_needs_diagnostic(machine, cpu) &&
-         !result_camera_needs_diagnostic(machine, cpu) &&
+         !stage_two_camera_scope(machine, cpu) &&
          !active_display_needs_diagnostic(machine, cpu) &&
          fr_active_wrapper_child_return(machine, cpu) == 0u &&
          fr_result_pose_child_return(cpu) == 0u &&
@@ -6248,7 +6248,7 @@ execute_second_scheduler_wrapper_interpreter(
     if (!boundary.resume_address) boundary.resume_address = fr_result_pose_child_return(cpu);
     if (!boundary.resume_address) boundary.resume_address = fr_replay_curve_diagnostic_return(cpu);
     if (!boundary.resume_address) boundary.resume_address = fr_replay_diagnostic_return(cpu);
-    if (active_camera_needs_diagnostic(machine, cpu) || result_camera_needs_diagnostic(machine, cpu) ||
+    if (active_camera_needs_diagnostic(machine, cpu) || stage_two_camera_scope(machine, cpu) ||
         active_display_needs_diagnostic(machine, cpu))
         boundary.resume_address = cpu->ip == 0x2b25cu ? 0x2b260u :
                                   cpu->local_frames[1].registers[2];
@@ -7287,7 +7287,7 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
                 bridge_report.recovered_procedure_returns;
         }
     } else if (state->split_stage_two_wrapper && (active_camera_needs_diagnostic(machine, cpu) ||
-                                                result_camera_needs_diagnostic(machine, cpu))) {
+                                                stage_two_camera_scope(machine, cpu))) {
         const uint64_t before = cpu->executed_instructions;
         const uint64_t calls = cpu->procedure_calls;
         const uint64_t returns = cpu->procedure_returns;
@@ -7310,10 +7310,10 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             status = vf2_i960_cpu_return_procedure(cpu, machine);
             if (status == VF2_OK)
                 ++cpu->executed_instructions;
-        } else if (result_camera_needs_diagnostic(machine, cpu)) {
-            status = fr_result_camera_prefix(machine, cpu);
-        } else
+        } else if (active_camera_needs_diagnostic(machine, cpu)) {
             status = fr_active_camera_prefix(machine, cpu);
+        } else
+            status = fr_stage_two_camera_prefix(machine, cpu);
         if (status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before) {
             status = execute_second_scheduler_wrapper_interpreter(machine, cpu, &local_report);
         } else if (status == VF2_OK) {

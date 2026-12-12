@@ -1155,7 +1155,7 @@ static void wait_df38(fr_ctx *x)
  * not translated). The point is the fighter's +0x18/+0x1c/+0x20 position,
  * or +0x1f4/+0x1f8/+0x1fc when 0x1a4 bit 5 is set; with 0x1a4 bit 4 clear
  * the height is +0x1c plus 0.9. */
-static void camera_point_reset_1f24c(fr_ctx *x)
+void fr_camera_point_reset_1f24c(fr_ctx *x)
 {
     const uint32_t fighter = FR_G(x, 7);
     const uint32_t block = FR_G(x, 5);
@@ -1223,11 +1223,11 @@ static void fight_ready_deb0(fr_ctx *x)
     if (fr_bit(x, 7u, fr_ld(x, FR_G(x, 7)))) {
         FR_G(x, 5) = camera + 0x1bcu;
         fr_n(x, 1u);
-        fr_call(x, UINT32_C(0x0001f24c), camera_point_reset_1f24c);
+        fr_call(x, UINT32_C(0x0001f24c), fr_camera_point_reset_1f24c);
         FR_G(x, 7) = fr_ld(x, UINT32_C(0x00500808));
         FR_G(x, 5) = camera + 0x1e4u;
         fr_n(x, 2u);
-        fr_call(x, UINT32_C(0x0001f24c), camera_point_reset_1f24c);
+        fr_call(x, UINT32_C(0x0001f24c), fr_camera_point_reset_1f24c);
     }
     fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
     fr_n(x, 4u);

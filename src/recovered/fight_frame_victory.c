@@ -593,15 +593,47 @@ static void result_orbit_6b410(fr_ctx *x)
     fr_call(x, 0x6afe0u, look_6afe0);
 }
 
-vf2_status fr_result_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
+/* Hand off from the scripted intro to the camera that tracks both fighters. */
+static void camera_reset_1f148(fr_ctx *x)
+{
+    const uint32_t camera = FR_G(x, 13);
+    fr_st(x, camera + 0x18u, 0u);
+    fr_st(x, camera + 0x1cu, 0x3f4f5c29u);
+    fr_st(x, camera + 0x20u, 0xc0a0a3d7u);
+    fr_stos(x, camera + 0x24u, fr_ldis(x, camera + 0xf8u));
+    fr_stos(x, camera + 0x26u, 0u);
+    fr_st(x, camera + 0x178u, 0u);
+    fr_stob(x, camera + 0x1aau, 0u);
+    fr_stob(x, camera + 0x2d0u, 0u);
+    FR_G(x, 7) = fr_ld(x, 0x500804u);
+    fr_n(x, 16u);
+    if (!fr_bit(x, 7u, fr_ld(x, FR_G(x, 7)))) return;
+
+    FR_G(x, 5) = camera + 0x1bcu;
+    fr_n(x, 1u);
+    x->cpu->ip = 0x1f1a0u;
+    fr_call(x, 0x1f24cu, fr_camera_point_reset_1f24c);
+    FR_G(x, 7) = fr_ld(x, 0x500808u);
+    FR_G(x, 5) = camera + 0x1e4u;
+    fr_n(x, 2u);
+    x->cpu->ip = 0x1f1b0u;
+    fr_call(x, 0x1f24cu, fr_camera_point_reset_1f24c);
+    fr_stob(x, camera + 0x40u, fr_ldob(x, camera + 0x40u) + 1u);
+    fr_n(x, 3u);
+}
+
+vf2_status fr_stage_two_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {machine, cpu, VF2_OK};
     uint32_t *r, mode;
     static const struct { uint32_t address; fr_body body; } modes[] = {
-        {0x6b19cu, result_camera_begin_6b19c},
-        {0x6b27cu, result_camera_6b27c},
-        {0x6b2e8u, result_orbit_begin_6b2e8},
-        {0x6b410u, result_orbit_6b410}
+        [1] = {0x1f148u, camera_reset_1f148},
+        [5] = {0x6b19cu, result_camera_begin_6b19c},
+        [6] = {0x6b27cu, result_camera_6b27c},
+        [7] = {0x6b2e8u, result_orbit_begin_6b2e8},
+        [8] = {0x6b410u, result_orbit_6b410},
+        [15] = {0x21becu, fr_camera_script_start_21bec},
+        [16] = {0x21c08u, fr_camera_script_21c08}
     };
 
     if (machine == NULL || cpu == NULL || cpu->ip != 0x1d458u ||
@@ -612,7 +644,9 @@ vf2_status fr_result_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
         return VF2_ERROR_UNSUPPORTED;
 
     mode = fr_ldob(&x, FR_G(&x, 13) + 0x40u);
-    if ((mode < 5u || mode >= 5u + sizeof(modes) / sizeof(modes[0])) || x.status != VF2_OK)
+    if (mode >= sizeof(modes) / sizeof(modes[0]) || modes[mode].body == NULL ||
+        (mode == 15u && !fr_camera_script_start_supported(&x)) ||
+        (mode == 16u && !fr_camera_script_supported(&x)) || x.status != VF2_OK)
         return VF2_ERROR_UNSUPPORTED;
 
     r = cpu->registers;
@@ -626,10 +660,10 @@ vf2_status fr_result_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
     r[15] = fr_fifo_read(&x);
     fr_st(&x, FR_G(&x, 13) + 0x60u, r[15]);
     r[3] = mode;
-    r[4] = modes[mode - 5u].address;
+    r[4] = modes[mode].address;
     fr_cc(&x, VF2_I960_COMPARE_NONE);
     fr_n(&x, 23u);
     cpu->ip = 0x1d4d8u;
-    fr_call(&x, r[4], modes[mode - 5u].body);
+    fr_call(&x, r[4], modes[mode].body);
     return x.status;
 }
