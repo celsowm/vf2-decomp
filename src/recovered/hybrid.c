@@ -26944,12 +26944,12 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
     if (scan != 0u) return false;
     if (attacker == 0x00510980u && move == 0x0012u && (state == 0x103u || state == 0x20004u))
         return hp_scale == 12u;
-    if (attacker == 0x00512980u && ((move == 0x01f9u && state == 0x5u) ||
+    if (attacker == 0x00512980u && ((move == 0x01f9u && (state == 0x5u || state == 0x103u)) ||
                                      (move == 0x01f8u && state == 0x103u) ||
                                      (move == 0x01feu && (state == 0x103u || state == 0x5u))))
         return hp_scale == 10u;
     return hp_scale == 30u &&
-           ((attacker == 0x00510980u && move == 0x02e2u && (state == 0x103u || state == 0x121u || state == 0x200u || state == 0x5u)) ||
+           ((attacker == 0x00510980u && move == 0x02e2u && (state == 0x103u || state == 0x121u || state == 0x200u || state == 0x5u || state == 0x24u)) ||
             (attacker == 0x00512980u && move == 0x0201u && state == 0x5u));
 }
 
@@ -31132,7 +31132,7 @@ coli_float_tail:
         --body;
     }
     if (measured_stage_two && g7 == 0x00510980u && scan821 == 0u &&
-        flags_g8 == 5u && r8 == 34u) {
+        ((flags_g8 == 5u && r8 == 34u) || flags_g8 == 0x24u)) {
         /* Guarded second-round recoil takes the quick-strike join. */
         --body;
     }
