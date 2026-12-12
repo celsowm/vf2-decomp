@@ -26817,7 +26817,7 @@ static vf2_status coli_225cc_body(
     uint32_t *g0_out
 );
 
-/* Independent lockstep witnesses for the two Stage 2 damage routes.
+/* Independent lockstep witnesses for the recovered Stage 2 damage routes.
  * The resolver declines any other live profile before writing. */
 static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t defender)
 {
@@ -26831,12 +26831,15 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
           (attacker == 0x00512980u && defender == 0x00510980u)) ||
         hybrid_read_u16(m, attacker + 0x1a8u, &move) != VF2_OK ||
         hybrid_read_u8(m, attacker + 0x821u, &scan) != VF2_OK || scan != 0u ||
-        hybrid_read_u8(m, attacker + 0x822u, &hp_scale) != VF2_OK || hp_scale != 30u ||
+        hybrid_read_u8(m, attacker + 0x822u, &hp_scale) != VF2_OK ||
         vf2_model2a_read_u32(m, defender + 0x1a4u, &state) != VF2_OK ||
         hybrid_read_u16(m, defender + 0x1acu, &hp) != VF2_OK || hp <= 45u || hp > 176u)
         return false;
-    return (attacker == 0x00510980u && move == 0x02e2u && state == 0x103u) ||
-           (attacker == 0x00512980u && move == 0x0201u && state == 0x5u);
+    if (attacker == 0x00512980u && move == 0x01f9u && state == 0x5u)
+        return hp_scale == 10u;
+    return hp_scale == 30u &&
+           ((attacker == 0x00510980u && move == 0x02e2u && state == 0x103u) ||
+            (attacker == 0x00512980u && move == 0x0201u && state == 0x5u));
 }
 
 /* Body-only recovery of 0x225cc compact sibling (v0304).
@@ -28628,6 +28631,71 @@ static vf2_status coli_230d4_long_body(
     body += child + UINT64_C(1); /* child body + child ret */
     *body_out = body;
     return VF2_OK;
+}
+
+/* A surviving opponent keeps the reaction selected by the hit class,
+ * rather than taking the generic 0x22e24 knockdown path. */
+static vf2_status coli_stage_two_surviving_hit(vf2_model2a *machine,
+    uint32_t attacker, uint32_t defender, uint32_t hit_class, uint32_t power,
+    uint64_t *instructions)
+{
+    uint32_t reaction, timing;
+    uint32_t settings, parameter_base;
+    uint8_t delay, adjustment, operations;
+    uint64_t child;
+    vf2_status status = coli_230d4_long_body(machine, hit_class & 31u,
+                                            attacker, defender, &reaction, &child);
+    if (status != VF2_OK)
+        return status;
+    *instructions = child + 4u; /* branch, select, call and return */
+    status = vf2_model2a_write_u32(machine, defender + 0x198u, 0x0f000000u + reaction);
+    if (status != VF2_OK)
+        return status;
+    *instructions += 6u;
+    status = hybrid_read_u8(machine, attacker + (hit_class == 3u ? 0x85eu : 0x85du), &delay);
+    if (status != VF2_OK)
+        return status;
+    *instructions += hit_class == 3u;
+    timing = delay;
+    if (timing == 0u) {
+        status = hybrid_read_u8(machine, 0x23283u, &delay);
+        if (status != VF2_OK)
+            return status;
+        timing = power * 4u / 5u + delay;
+        *instructions += 4u;
+    }
+    status = vf2_model2a_read_u32(machine, 0x500068u, &settings);
+    if (status == VF2_OK)
+        status = hybrid_write_u16(machine, defender + 0x5deu,
+            (uint16_t)((settings & (1u << 20u)) ? timing << 1u : timing));
+    if (status != VF2_OK)
+        return status;
+    *instructions += 4u + ((settings & (1u << 20u)) != 0u);
+    status = hybrid_read_u8(machine, 0x50a0b7u, &adjustment);
+    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, 0x50016cu, &parameter_base);
+    if (status == VF2_OK) status = hybrid_read_u8(machine, parameter_base + 0x3351u, &operations);
+    if (status != VF2_OK)
+        return status;
+    uint32_t recovery = timing + adjustment;
+    *instructions += 5u;
+    if (!(operations & 64u)) {
+        *instructions += 2u;
+        if (hit_class == 34u) {
+            recovery = timing - 2u;
+            *instructions += 1u;
+        }
+    }
+    if ((operations & 64u) || hit_class != 34u) {
+        *instructions += 1u;
+        if (hit_class == 3u) {
+            recovery = timing - 2u;
+            *instructions += 1u;
+        }
+    }
+    recovery += 1u;
+    if (settings & (1u << 20u)) recovery <<= 1u;
+    *instructions += 7u + ((settings & (1u << 20u)) != 0u);
+    return hybrid_write_u8(machine, 0x50a0b6u, (uint8_t)recovery);
 }
 
 /* Measured 0x22d8c g0=5 path (v0339). Entry via bbs-11-taken from the
@@ -30462,7 +30530,16 @@ coli_22bc0_common:
                         }
                         body += UINT64_C(2); /* ldos + cmpoble */
                         if ((uint32_t)half > r11) {
-                            return VF2_ERROR_UNSUPPORTED;
+                            uint64_t timing_count = 0u;
+                            if (!measured_stage_two ||
+                                coli_stage_two_surviving_hit(machine, g7, g8,
+                                    r8, r11, &timing_count) != VF2_OK)
+                                return VF2_ERROR_UNSUPPORTED;
+                            body += timing_count;
+                            if (calls_out != NULL) *calls_out = 2u;
+                            if (rets_out != NULL) *rets_out = 2u;
+                            r6 = 0u;
+                            goto coli_float_tail;
                         }
                     }
                     if (skip_to_1ac != 2) {
@@ -30728,6 +30805,7 @@ coli_22bc0_common:
     }
     } /* end if (!skip_to_float) */
 
+coli_float_tail:
     /* Float tail 0x22fbc. */
     {
         uint32_t pos_bits = 0u;
