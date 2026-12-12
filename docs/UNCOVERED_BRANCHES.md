@@ -28,14 +28,27 @@ ROM list into the 16-entry ring, enqueues bit 13's reset-only commands,
 and drains one byte to the sound latch. The mode-1 overlay and bit-13
 digit sequences remain explicitly unsupported.
 
-The same ROM differential pins the next display block at **12,273
-instructions** and checks that a nonzero digit count refuses without
-mutation. The natural fixture continues three more blocks to
-`sound_queue_output` (`0x43abc`), now the first refusal. The observed
-entry is mode 0, with clear latch flag and zero countdown, but its
-read and write cursors differ by two words. The existing sound path
-only accepts an empty queue. No playback or full-round completion
-is claimed.
+The ROM differential pins the display block at **12,273 instructions**,
+checks that a nonzero digit count refuses without mutation, and reaches
+`sound_queue_output` (`0x43abc`) three blocks later.
+
+## Round-two sound queue and next dispatcher
+
+The `0x43abc` non-mode-1 path now pops one voice-script pointer at a
+time (including ring wrap), observes command delays, and handles
+stream opcodes 0 (end) and 1 (enqueue a command and load its delay).
+Opcode 1 reuses the recovered `0x43888` command ring writer, including
+its full-ring and hardware handshake behavior. The mode-1 event
+branch and other opcodes remain unsupported.
+
+The original-i960 differential checks the first queued voice in **103
+instructions** and verifies that a misaligned cursor refuses without
+mutation. It runs **5,704 more native blocks / 8,351,185 instructions**
+through the second round to the selector-9 phase-16 cluster entry
+(`0x9ff8`). Both original voice slots are clear and the cursors agree.
+This proves queue behavior, not audible playback. The following
+cluster currently reports a bounds error while executing its
+dispatcher (`0xa6c0`).
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 

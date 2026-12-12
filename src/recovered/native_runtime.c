@@ -6232,16 +6232,6 @@ execute_sound_continuation_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
     const uint64_t start_instructions = cpu->executed_instructions;
     const uint64_t start_calls = cpu->procedure_calls;
     const uint64_t start_returns = cpu->procedure_returns;
-    const uint32_t registry = cpu->registers[29];
-    uint8_t mode = 0u;
-    uint8_t global_flag = 0u;
-    uint8_t zero_byte = 0u;
-    uint8_t counter_bytes[2] = {0u, 0u};
-    uint8_t zero_counter[2] = {0u, 0u};
-    int16_t counter = 0;
-    uint32_t read_pointer = 0u;
-    uint32_t write_pointer = 0u;
-    uint32_t value = 0u;
     vf2_status status = VF2_OK;
 
     if (cpu->ip != VF2_NATIVE_SOUND_CONTINUATION_ENTRY ||
@@ -6249,52 +6239,7 @@ execute_sound_continuation_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
         return VF2_ERROR_INVALID_ARGUMENT;
     }
 
-    status = vf2_model2a_read(machine, UINT32_C(0x00500f00), &mode, sizeof(mode));
-    if (status == VF2_OK) {
-        status = vf2_model2a_read(machine, UINT32_C(0x0050406b), &global_flag,
-                                  sizeof(global_flag));
-    }
-    if (status == VF2_OK) {
-        status = vf2_model2a_read(machine, UINT32_C(0x00504070), counter_bytes,
-                                  sizeof(counter_bytes));
-    }
-    if (status == VF2_OK) {
-        counter =
-            (int16_t)((uint16_t)counter_bytes[0] | ((uint16_t)counter_bytes[1] << 8u));
-        status =
-            vf2_model2a_read_u32(machine, registry + UINT32_C(0x7c), &read_pointer);
-    }
-    if (status == VF2_OK) {
-        status =
-            vf2_model2a_read_u32(machine, registry + UINT32_C(0x78), &write_pointer);
-    }
-    if (status == VF2_OK && (mode == 1u || (global_flag & UINT8_C(1)) != 0u ||
-                             counter > 0 || read_pointer != write_pointer)) {
-        status = VF2_ERROR_UNSUPPORTED;
-    }
-    if (status == VF2_OK) {
-        status = vf2_model2a_read_u32(machine, read_pointer, &value);
-    }
-    if (status == VF2_OK) {
-        status = vf2_model2a_write(machine, UINT32_C(0x00504070), zero_counter,
-                                   sizeof(zero_counter));
-    }
-    if (status == VF2_OK) {
-        status = vf2_model2a_write_u32(machine, UINT32_C(0x00504074), value);
-    }
-    if (status == VF2_OK) {
-        status = vf2_model2a_write_u32(machine, read_pointer, 0u);
-    }
-    if (status == VF2_OK) {
-        status = vf2_model2a_write(machine, UINT32_C(0x0050406b), &zero_byte,
-                                   sizeof(zero_byte));
-    }
-    if (status == VF2_OK) {
-        status = vf2_i960_cpu_return_procedure(cpu, machine);
-    }
-    if (status == VF2_OK) {
-        cpu->executed_instructions += UINT64_C(20);
-    }
+    status = fr_sound_queue_output_run(machine, cpu);
     if (status == VF2_OK && cpu->ip != VF2_NATIVE_SCHEDULER_RETURN) {
         status = VF2_ERROR_UNSUPPORTED;
     }

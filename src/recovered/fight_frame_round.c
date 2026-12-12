@@ -94,6 +94,141 @@ static void sound_queue_43888(fr_ctx *x)
     fr_n(x, 3u);
 }
 
+/* 0x43abc, non-mode-1 sound_queue_output. The voice list is a second
+ * ring: its words are script pointers, not the 0x43888 command words.
+ * Opcodes 0 and 1 are an end marker and a command followed by a delay;
+ * validate the selected opcode and all its inputs before popping a slot. */
+vf2_status fr_sound_queue_output_run(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    const uint32_t task = cpu->registers[VF2_I960_G0_REGISTER + 13u];
+    const uint32_t first = task + 0x40u;
+    const uint32_t last = task + 0x74u;
+    fr_ctx x = {machine, cpu, VF2_OK};
+    const uint32_t mode = fr_ldob(&x, UINT32_C(0x00500f00));
+    const uint32_t latch = fr_ldob(&x, UINT32_C(0x0050406b));
+    const uint32_t counter = fr_ldos(&x, UINT32_C(0x00504070));
+    const int pop_slot = (latch & 1u) != 0u || counter == 0u;
+    uint32_t next_counter = counter;
+    uint32_t rd = 0u;
+    uint32_t wr = 0u;
+    uint32_t stream = 0u;
+    uint32_t opcode = 0u;
+    uint32_t command = 0u;
+    uint32_t delay = 0u;
+
+    if (mode == 1u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    if (pop_slot) {
+        rd = fr_ld(&x, task + 0x7cu);
+        wr = fr_ld(&x, task + 0x78u);
+        if (x.status != VF2_OK) {
+            return x.status;
+        }
+        if (rd < first || rd > last || ((rd - first) & 3u) != 0u ||
+            wr < first || wr > last || ((wr - first) & 3u) != 0u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        stream = fr_ld(&x, rd);
+        next_counter = 0u;
+    } else {
+        stream = fr_ld(&x, UINT32_C(0x00504074));
+        if (stream != 0u) {
+            --next_counter;
+        }
+    }
+
+    if ((!pop_slot || rd != wr) && stream != 0u && next_counter == 0u) {
+        if (stream < VF2_MAIN_DATA_BASE ||
+            stream - VF2_MAIN_DATA_BASE >= VF2_MAIN_DATA_PRIMARY_SIZE) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        opcode = fr_ldob(&x, stream);
+        if (x.status != VF2_OK) {
+            return x.status;
+        }
+        if (opcode > 1u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        if (opcode == 1u) {
+            if (stream - VF2_MAIN_DATA_BASE > VF2_MAIN_DATA_PRIMARY_SIZE - 7u) {
+                return VF2_ERROR_UNSUPPORTED;
+            }
+            command = fr_ld(&x, stream + 1u);
+            delay = fr_ldos(&x, stream + 5u);
+        }
+    }
+    if (x.status != VF2_OK) {
+        return x.status;
+    }
+
+    fr_n(&x, (latch & 1u) != 0u ? 4u : 6u);
+    if (pop_slot) {
+        /* 0x43cb4: install this slot, clear it and reset the latch/count.
+         * On an empty ring the hardware path does that but does not advance. */
+        fr_stos(&x, UINT32_C(0x00504070), 0u);
+        fr_st(&x, UINT32_C(0x00504074), stream);
+        fr_st(&x, rd, 0u);
+        fr_stob(&x, UINT32_C(0x0050406b), 0u);
+        fr_cmpo(&x, rd, wr);
+        fr_n(&x, 13u);
+        if (rd == wr) {
+            goto finish;
+        }
+        fr_st(&x, task + 0x7cu, rd == last ? first : rd + 4u);
+        fr_n(&x, rd == last ? 2u : 4u);
+    }
+
+    /* 0x43d08: a null stream returns. Otherwise a positive countdown
+     * is reduced before the next byte is dispatched. */
+    fr_cmpo(&x, 0u, stream);
+    fr_n(&x, 4u);
+    if (stream == 0u) {
+        goto finish;
+    }
+    fr_n(&x, 1u); /* compare 0 with the current countdown */
+    if (!pop_slot && counter != 0u) {
+        fr_stos(&x, UINT32_C(0x00504070), next_counter);
+        fr_cmpo(&x, 0u, next_counter);
+        fr_n(&x, 3u);
+        if (next_counter != 0u) {
+            goto finish;
+        }
+    } else {
+        fr_cmpo(&x, 0u, 0u);
+    }
+
+    fr_n(&x, 4u); /* fetch opcode, bump stream, table lookup and branch */
+    if (opcode == 0u) {
+        /* 0x43d4c: clear the active script and latch. */
+        fr_st(&x, UINT32_C(0x00504074), 0u);
+        fr_stob(&x, UINT32_C(0x0050406b), 0u);
+        fr_n(&x, 4u);
+    } else {
+        /* 0x43d68: non-mode-1 adds both prefix commands, even when the
+         * underlying 16-entry command ring is already full. */
+        FR_G(&x, 0) = UINT32_C(0x00ba7b00);
+        fr_n(&x, 3u);
+        fr_call(&x, UINT32_C(0x00043888), sound_queue_43888);
+        FR_G(&x, 0) = UINT32_C(0x00bb7b00);
+        fr_n(&x, 1u);
+        fr_call(&x, UINT32_C(0x00043888), sound_queue_43888);
+        FR_G(&x, 0) = command;
+        fr_n(&x, 1u);
+        fr_call(&x, UINT32_C(0x00043888), sound_queue_43888);
+        fr_stos(&x, UINT32_C(0x00504070), delay);
+        fr_st(&x, UINT32_C(0x00504074), stream + 7u);
+        fr_n(&x, 5u);
+    }
+
+finish:
+    if (x.status != VF2_OK) {
+        return x.status;
+    }
+    fr_n(&x, 1u);
+    return vf2_i960_cpu_return_procedure(cpu, machine);
+}
+
 /* 0x23ee8: halfword copy list at g0: {source, destination} pairs until a
  * zero source; the source's first word times 16 halfwords follow it. */
 static void copy_halves_23ee8(fr_ctx *x)

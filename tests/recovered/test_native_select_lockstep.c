@@ -14,7 +14,8 @@
  * 0x9ff8 final cluster with full state equality after every block.
  * It then follows the timer's forced pick, the first round and replay,
  * and the start of round two through the first frame of its camera
- * script and its round banner. The next refusal is the sound queue task.
+ * script and its round banner. It follows the voice queue and the
+ * remainder of the round up to the next-round dispatcher.
  */
 
 #include <stdio.h>
@@ -36,7 +37,11 @@
 #define DISPLAY_TASK UINT32_C(0x0002b1f8)
 #define DISPLAY_RETURN UINT32_C(0x00010dcc)
 #define DISPLAY_INSTRUCTIONS UINT64_C(12273)
-#define NEXT_TASK UINT32_C(0x00043abc)
+#define SOUND_TASK UINT32_C(0x00043abc)
+#define SOUND_INSTRUCTIONS UINT64_C(103)
+#define NEXT_ROUND_ENTRY UINT32_C(0x00009ff8)
+#define NEXT_ROUND_BLOCKS ((size_t)5704u)
+#define NEXT_ROUND_INSTRUCTIONS UINT64_C(8351185)
 #define DISPLAY_DIGITS UINT32_C(0x005000a2)
 #define DISPLAY_COUNTER UINT32_C(0x0050004a)
 #define DISPLAY_EVENT_BITS ((UINT32_C(1) << 13u) | (UINT32_C(1) << 16u))
@@ -269,12 +274,12 @@ int main(int argc, char **argv)
 
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
-        &state, UINT32_MAX, 16u, &report);
-    CHECK(status == VF2_ERROR_UNSUPPORTED && report.diff.equal);
+        &state, SOUND_TASK, 16u, &report);
+    CHECK(status == VF2_OK && report.reached_stop && report.diff.equal);
     CHECK(report.blocks_compared == 3u);
     CHECK(report.reference_instructions_executed == UINT64_C(107));
-    CHECK(report.final_reference_address == NEXT_TASK);
-    CHECK(report.final_native_address == NEXT_TASK);
+    CHECK(report.final_reference_address == SOUND_TASK);
+    CHECK(report.final_native_address == SOUND_TASK);
     {
         uint32_t camera = 0u;
         uint8_t camera_mode = 0u;
@@ -322,6 +327,83 @@ int main(int argc, char **argv)
         }
     }
 
+    if (failures == 0) {
+        const uint32_t sound_task = reference_cpu.registers[VF2_I960_G0_REGISTER + 13u];
+        const uint64_t instruction_before = native_cpu.executed_instructions;
+        const size_t blocks_before = state.blocks_executed;
+        uint32_t rd = 0u;
+        uint32_t wr = 0u;
+        uint32_t voice = 0u;
+        uint32_t word = 0u;
+        uint8_t phase = 0u;
+        vf2_i960_snapshot_diff diff;
+
+        CHECK(vf2_model2a_read_u32(&reference_machine, sound_task + 0x7cu,
+                                   &rd) == VF2_OK);
+        CHECK(vf2_model2a_read_u32(&reference_machine, sound_task + 0x78u,
+                                   &wr) == VF2_OK);
+        CHECK(wr == rd + 8u);
+        CHECK(vf2_model2a_read_u32(&reference_machine, rd, &voice) == VF2_OK);
+        CHECK(voice != 0u);
+
+        /* An invalid cursor must not pop or clear the active stream. */
+        CHECK(vf2_model2a_write_u32(&reference_machine, sound_task + 0x7cu,
+                                    rd + 1u) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(&native_machine, sound_task + 0x7cu,
+                                    rd + 1u) == VF2_OK);
+        CHECK(vf2_native_runtime_step(&native_machine, &native_cpu, &state,
+                                      NULL) == VF2_ERROR_UNSUPPORTED);
+        CHECK(vf2_i960_compare_live_state(&reference_cpu, &reference_machine,
+                                          &native_cpu, &native_machine,
+                                          &diff) == VF2_OK && diff.equal);
+        CHECK(native_cpu.executed_instructions == instruction_before);
+        CHECK(state.blocks_executed == blocks_before);
+        CHECK(vf2_model2a_write_u32(&reference_machine, sound_task + 0x7cu,
+                                    rd) == VF2_OK);
+        CHECK(vf2_model2a_write_u32(&native_machine, sound_task + 0x7cu,
+                                    rd) == VF2_OK);
+
+        status = vf2_native_differential_run_until(
+            &reference_machine, &reference_cpu, &native_machine, &native_cpu,
+            &state, DISPLAY_RETURN, 1u, &report);
+        CHECK(status == VF2_OK && report.reached_stop && report.diff.equal);
+        CHECK(report.blocks_compared == 1u);
+        CHECK(report.reference_instructions_executed == SOUND_INSTRUCTIONS);
+        CHECK(vf2_model2a_read_u32(&reference_machine, sound_task + 0x7cu,
+                                   &word) == VF2_OK);
+        CHECK(word == rd + 4u);
+        CHECK(vf2_model2a_read_u32(&reference_machine, rd, &word) == VF2_OK);
+        CHECK(word == 0u);
+        CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00504074),
+                                   &word) == VF2_OK);
+        CHECK(word == voice + 7u);
+
+        /* The other initial voice, later sound events and the second
+         * round finish all run in lockstep. Stop before entering the
+         * next dispatcher on the phase-16 frame. */
+        status = vf2_native_differential_run_until_after(
+            &reference_machine, &reference_cpu, &native_machine, &native_cpu,
+            &state, NEXT_ROUND_ENTRY, NEXT_ROUND_BLOCKS, 8000u, &report);
+        printf("native-select-lockstep: after sound, %zu blocks / %llu instructions "
+               "to ref=0x%x native=0x%x\n", report.blocks_compared,
+               (unsigned long long)report.reference_instructions_executed,
+               (unsigned)report.final_reference_address,
+               (unsigned)report.final_native_address);
+        CHECK(status == VF2_OK && report.reached_stop && report.diff.equal);
+        CHECK(report.blocks_compared == NEXT_ROUND_BLOCKS);
+        CHECK(report.reference_instructions_executed == NEXT_ROUND_INSTRUCTIONS);
+        CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
+                               &phase, sizeof(phase)) == VF2_OK);
+        CHECK(phase == 16u);
+        CHECK(vf2_model2a_read_u32(&reference_machine, rd + 4u, &word) == VF2_OK);
+        CHECK(word == 0u);
+        CHECK(vf2_model2a_read_u32(&reference_machine, sound_task + 0x7cu,
+                                   &rd) == VF2_OK);
+        CHECK(vf2_model2a_read_u32(&reference_machine, sound_task + 0x78u,
+                                   &wr) == VF2_OK);
+        CHECK(rd == wr);
+    }
+
 cleanup:
     vf2_model2a_shutdown(&reference_machine);
     vf2_model2a_shutdown(&native_machine);
@@ -333,6 +415,6 @@ cleanup:
                 failures);
         return 1;
     }
-    printf("native-select-lockstep: equal through the round-two HUD to the sound task\n");
+    printf("native-select-lockstep: equal through the round-two lifecycle to the next-round dispatcher\n");
     return 0;
 }

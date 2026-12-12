@@ -229,7 +229,8 @@ void fr_game_info_task_1645c(fr_ctx *x);
 int fr_game_info_task_supported(fr_ctx *x);
 vf2_status fr_game_info_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
 
-/* Selector 9 phase 2, the round setup (fight_frame_round.c). */
+/* Round setup, progression and voice output (fight_frame_round.c). */
+vf2_status fr_sound_queue_output_run(vf2_model2a *m, vf2_i960_cpu *cpu);
 int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_round_dispatch_a6c0(vf2_model2a *m, vf2_i960_cpu *cpu);
 
