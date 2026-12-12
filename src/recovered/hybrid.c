@@ -349,8 +349,6 @@ static vf2_status hybrid_execute_interpreted_task(
     vf2_recovered_task_report *report
 )
 {
-    vf2_i960_run_options options;
-    vf2_i960_run_result result;
     const uint64_t start_instructions = cpu->executed_instructions;
     const uint64_t start_calls = cpu->procedure_calls;
     const uint64_t start_returns = cpu->procedure_returns;
@@ -409,17 +407,20 @@ static vf2_status hybrid_execute_interpreted_task(
             return VF2_ERROR_UNSUPPORTED;
         }
     } else {
-        memset(&options, 0, sizeof(options));
-        options.stop_address = VF2_SCHEDULER_RETURN;
-        options.max_steps = VF2_INTERPRETED_TASK_STEP_LIMIT;
-        options.stop_on_self_branch = false;
-        memset(&result, 0, sizeof(result));
-        status = vf2_i960_run(cpu, machine, &options, &result);
+        /* Step with vf2_i960_step, not vf2_i960_run: the run loop is
+         * built with the legacy stepper (VF2_LEGACY_STEP_IN_RUN), whose
+         * condition codes after bbs/bbc and cmpob differ from the
+         * reference stepper and take other branches. */
+        size_t steps = 0u;
+        while (status == VF2_OK && cpu->ip != VF2_SCHEDULER_RETURN &&
+               steps < (size_t)VF2_INTERPRETED_TASK_STEP_LIMIT) {
+            status = vf2_i960_step(cpu, machine, NULL);
+            ++steps;
+        }
         if (status != VF2_OK) {
             return status;
         }
-        if (result.halt_reason != VF2_I960_HALT_STOP_ADDRESS ||
-            cpu->ip != VF2_SCHEDULER_RETURN) {
+        if (cpu->ip != VF2_SCHEDULER_RETURN) {
             return VF2_ERROR_UNSUPPORTED;
         }
     }
@@ -668,6 +669,10 @@ static vf2_status hybrid_execute_player_prefix(
     uint8_t byte_value = 0u;
     uint16_t short_value = 0u;
     size_t index = 0u;
+    /* Instructions on the measured path to 0x14288 are 842 (player
+     * side 0, no source block, byte 0x1b1 not 3, flag bit 6 clear);
+     * the other branches adjust it. */
+    int64_t path_adjust = 0;
     vf2_status status = VF2_OK;
 
     if (machine == NULL || cpu == NULL || cpu->ip != VF2_PLAYER_TASK_ENTRY ||
@@ -769,6 +774,10 @@ static vf2_status hybrid_execute_player_prefix(
         );
         value = byte_value == 1u
             ? UINT32_C(0x005207c8) : UINT32_C(0x00520000);
+        /* 0x13fa0 cmpobe 1 skips the B over the side-0 LDA. */
+        if (byte_value == 1u) {
+            path_adjust -= 1;
+        }
         cpu->registers[15] = value;
         status = vf2_model2a_write_u32(
             machine, player_base + UINT32_C(0x00000bd8), value
@@ -786,6 +795,7 @@ static vf2_status hybrid_execute_player_prefix(
     }
     if (status == VF2_OK && source != 0u) {
         const uint32_t source_offsets[4] = {0u, 4u, 0x88u, 0x8cu};
+        path_adjust += 8;
         const uint32_t player_offsets[4] = {0x4cu, 0x50u, 0x58u, 0x5cu};
         for (index = 0u; status == VF2_OK && index < 4u; ++index) {
             status = vf2_model2a_read_u32(
@@ -852,6 +862,9 @@ static vf2_status hybrid_execute_player_prefix(
             value = byte_value == 3u
                 ? value | (UINT32_C(1) << 3u)
                 : value & ~(UINT32_C(1) << 3u);
+            if (byte_value == 3u) {
+                path_adjust += 1;
+            }
             value &= ~(UINT32_C(1) << 4u);
             status = vf2_model2a_write_u32(
                 machine, player_base + UINT32_C(0x700), value
@@ -900,7 +913,8 @@ static vf2_status hybrid_execute_player_prefix(
             );
         }
     }
-    for (index = 0u; status == VF2_OK && index < 31u; ++index) {
+    /* 0x140ec..0x14104: 40 halfwords (addo 31, 9). */
+    for (index = 0u; status == VF2_OK && index < 40u; ++index) {
         status = hybrid_write_u16(
             machine, player_base + UINT32_C(0x140) +
                 (uint32_t)(index * 2u), 0u
@@ -1054,13 +1068,13 @@ static vf2_status hybrid_execute_player_prefix(
             status = hybrid_read_u8(
                 machine, player_base + UINT32_C(0x1b0), &byte_value
             );
+            path_adjust += 2;
             if (status == VF2_OK && byte_value == UINT8_C(0x12)) {
                 status = vf2_model2a_write_u32(
                     machine, player_base + UINT32_C(0x698),
                     UINT32_C(0x40200000)
                 );
-            } else if (status == VF2_OK) {
-                status = VF2_ERROR_UNSUPPORTED;
+                path_adjust += 2;
             }
         }
     }
@@ -1175,7 +1189,9 @@ static vf2_status hybrid_execute_player_prefix(
     }
     cpu->ip = UINT32_C(0x00014288);
     cpu->executed_instructions +=
-        byte_value == 8u ? UINT64_C(872) : UINT64_C(842);
+        (uint64_t)((int64_t)(byte_value == 8u ? UINT64_C(872)
+                                               : UINT64_C(842)) +
+                   path_adjust);
     return VF2_OK;
 }
 
@@ -4957,8 +4973,20 @@ static vf2_status hybrid_execute_player_14310(
     uint16_t player_selector = 0u;
     vf2_status status = VF2_OK;
 
+    uint8_t last_selector = 0u;
+
     if (machine == NULL || cpu == NULL || cpu->ip != UINT32_C(0x00014310) ||
         player == 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    /* 0x14310..0x14320: while the last frame ran selector 6 or 7 (bbs
+     * on mask 0xc0), the task returns at once through 0x14428. That
+     * exit is left to the task's interpreted bridge. */
+    status = hybrid_read_u8(machine, UINT32_C(0x0050002b), &last_selector);
+    if (status != VF2_OK) {
+        return status;
+    }
+    if (((UINT32_C(0xc0) >> (last_selector & 31u)) & 1u) != 0u) {
         return VF2_ERROR_UNSUPPORTED;
     }
     status = vf2_model2a_read_u32(machine, player, &player_flags);
@@ -33763,8 +33791,10 @@ vf2_status vf2_hybrid_first_dispatch_task_execute(
         break;
     }
 
+    /* A task that ended in the interpreted bridge already carries the
+     * condition code of its last instruction. */
     if (status == VF2_OK && local_report.kind == VF2_HYBRID_TASK_PLAYER &&
-        registry_address == UINT32_C(0x00512980)) {
+        registry_address == UINT32_C(0x00512980) && !interpreted_task) {
         cpu->arithmetic_control &= ~UINT32_C(7);
         cpu->compare_result = VF2_I960_COMPARE_NONE;
     }
