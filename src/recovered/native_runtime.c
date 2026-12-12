@@ -6193,14 +6193,18 @@ static int active_camera_needs_diagnostic(vf2_model2a *machine, const vf2_i960_c
  * Unknown mode variants remain isolated in the diagnostic runner. */
 static int stage_two_camera_scope(vf2_model2a *machine, const vf2_i960_cpu *cpu)
 {
-    uint8_t stage = 0u, phase = 0u;
+    uint8_t stage = 0u, phase = 0u, mode = 0u;
 
     return machine != NULL && cpu != NULL && cpu->local_frame_depth == 2u &&
            (cpu->ip == 0x1d458u || cpu->ip == 0x1d4d8u || cpu->ip == 0x1d660u) &&
            cpu->registers[29] == 0x515400u &&
            vf2_model2a_read(machine, 0x500054u, &stage, 1u) == VF2_OK && stage == 2u &&
            vf2_model2a_read(machine, 0x500030u, &phase, 1u) == VF2_OK &&
-           (phase == 17u || (phase >= 4u && phase <= 8u));
+           (phase == 17u || (phase >= 4u && phase <= 8u) ||
+            ((phase == 15u || phase == 16u) &&
+             (cpu->ip != 0x1d458u ||
+              (vf2_model2a_read(machine, cpu->registers[29] + 0x40u, &mode, 1u) == VF2_OK &&
+               mode == 3u))));
 }
 
 static int active_display_needs_diagnostic(vf2_model2a *machine, const vf2_i960_cpu *cpu)

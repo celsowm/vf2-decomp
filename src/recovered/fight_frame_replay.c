@@ -235,9 +235,126 @@ static vf2_status replay_apply_record(fr_ctx *x, uint32_t *r)
     return x->status;
 }
 
+/* Walk back from the KO through the winner's markers and the loser's
+ * reaction. The two lanes have different units within each 96-byte record. */
+static vf2_status find_replay_start(fr_ctx *x, uint32_t task)
+{
+    uint32_t *r = x->cpu->registers;
+    int reaction_found = 0;
+
+    if (fr_ld(x, task + 0x6cu) > RECORD_LAST ||
+        fr_ld(x, task + 0x70u) > RECORD_LAST ||
+        fr_ld(x, task + 0x7cu) > RECORD_LAST || x->status != VF2_OK)
+        return VF2_ERROR_UNSUPPORTED;
+
+    r[8] = 0u;
+    r[9] = 0x30u;
+    r[14] = fr_ldob(x, 0x50004du);
+    fr_cmpo(x, 0u, r[14]);
+    fr_n(x, 4u);
+    if (r[14] != 0u) {
+        r[15] = r[9];
+        r[9] = r[8];
+        r[8] = r[15];
+        fr_n(x, 3u);
+    }
+    r[11] = fr_ld(x, task + 0x6cu);
+    r[10] = fr_ld(x, task + 0x70u);
+    fr_st(x, task + 0x40u, r[10]);
+    fr_n(x, 3u);
+    for (;;) {
+        --r[10];
+        r[15] = 0u;
+        fr_cmpi(x, r[10], r[15]);
+        fr_n(x, 3u);
+        if ((int32_t)r[10] < 0) {
+            r[10] = RECORD_LAST;
+            fr_n(x, 1u);
+        }
+        fr_cmpo(x, r[10], r[11]);
+        fr_n(x, 1u);
+        if (r[10] == r[11]) break;
+
+        r[13] = 0x60u;
+        r[6] = r[13] * r[10];
+        r[4] = fr_ld(x, RECORD_RING + r[6] + r[9] + 0x10u);
+        fr_cmpo(x, 0u, r[4]);
+        fr_n(x, 4u);
+        if (r[4] == 0u) {
+            ++r[10];
+            r[15] = RECORD_LAST;
+            fr_cmpo(x, r[10], r[15]);
+            fr_n(x, 3u);
+            if (r[10] > RECORD_LAST) {
+                r[10] = 0u;
+                fr_n(x, 1u);
+            }
+        } else {
+            r[5] = r[4] & 0x4000u;
+            fr_cmpo(x, 0u, r[5]);
+            fr_n(x, 3u);
+            if (r[5] == 0u) continue;
+            fr_n(x, 1u);
+        }
+        fr_st(x, task + 0x40u, r[10]);
+        fr_n(x, 1u);
+        break;
+    }
+    r[10] = fr_ld(x, task + 0x7cu);
+    fr_n(x, 1u);
+    for (;;) {
+        r[12] = r[4];
+        --r[10];
+        r[15] = 0u;
+        fr_cmpi(x, r[10], r[15]);
+        fr_n(x, 4u);
+        if ((int32_t)r[10] < 0) {
+            r[10] = RECORD_LAST;
+            fr_n(x, 1u);
+        }
+        r[13] = 0x60u;
+        r[6] = r[13] * r[10];
+        fr_cmpo(x, r[10], r[11]);
+        fr_n(x, 3u);
+        if (r[10] == r[11]) break;
+        r[4] = fr_ldos(x, RECORD_RING + r[6] + r[8] + 0x22u);
+        fr_cmpo(x, 0u, r[4]);
+        fr_n(x, 2u);
+        if (r[4] == 0u) break;
+        fr_cmpo(x, r[12], r[4]);
+        fr_n(x, 1u);
+        if (r[12] == r[4]) continue;
+
+        r[13] = fr_ld(x, 0x0200d34cu + 4u * r[4]);
+        r[5] = fr_ld(x, r[13]);
+        fr_cmpo(x, 0u, r[5]);
+        fr_n(x, 3u);
+        if (r[5] == 0u) break;
+        r[15] = 0x41110u;
+        r[5] &= r[15];
+        fr_cmpo(x, 0u, r[5]);
+        fr_n(x, 3u);
+        if (reaction_found && r[5] == 0u) break;
+        reaction_found = r[5] != 0u;
+    }
+    ++r[10];
+    r[15] = RECORD_LAST;
+    fr_cmpo(x, r[10], r[15]);
+    fr_n(x, 3u);
+    if (r[10] > RECORD_LAST) {
+        r[10] = 0u;
+        fr_n(x, 1u);
+    }
+    fr_st(x, task + 0x6cu, r[10]);
+    fr_n(x, 2u);
+    return x->status == VF2_OK ? vf2_i960_cpu_return_procedure(x->cpu, x->m) : x->status;
+}
+
 int fr_replay_frame_address(uint32_t ip)
 {
-    return ip == 0x3aadcu || ip == 0x3ab14u || ip == 0x3ab2cu ||
+    return ip == 0x3a824u || ip == 0x3a90cu || ip == 0x3a910u ||
+           ip == 0x3a954u || ip == 0x3a974u || ip == 0x3a9a4u ||
+           ip == 0x3a9a8u || ip == 0x3aadcu || ip == 0x3ab14u || ip == 0x3ab2cu ||
            ip == 0x3abd0u || ip == 0x3ac04u || ip == 0x3ace8u ||
            ip == 0x3ae04u || ip == 0x3ae08u ||
            (ip >= 0x3aeb4u && ip <= 0x3aec8u && (ip & 3u) == 0u);
@@ -246,8 +363,13 @@ int fr_replay_frame_address(uint32_t ip)
 uint32_t fr_replay_diagnostic_return(const vf2_i960_cpu *cpu)
 {
     if (cpu == NULL) return 0u;
+    if (cpu->local_frame_depth == 3u && cpu->local_frames[1].registers[2] == 0x10dccu) {
+        if (cpu->ip == 0x3a2e0u && cpu->local_frames[2].registers[2] == 0x3a9a4u)
+            return 0x3a9a4u;
+    }
     if (cpu->local_frame_depth == 3u &&
-        (cpu->registers[30] == 0x3ab14u || cpu->registers[30] == 0x3ab2cu)) {
+        (cpu->registers[30] == 0x3ab14u || cpu->registers[30] == 0x3ab2cu ||
+         cpu->registers[30] == 0x3a954u || cpu->registers[30] == 0x3a974u)) {
         switch (cpu->local_frames[2].registers[2]) {
         case 0x3ae08u: return cpu->ip == 0x27ce0u ? 0x3ae08u : 0u;
         case 0x3aeb8u: return cpu->ip == 0x1a1e4u ? 0x3aeb8u : 0u;
@@ -267,12 +389,122 @@ vf2_status fr_replay_frame_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
     const uint32_t entry = cpu == NULL ? 0u : cpu->ip;
     uint32_t *r;
 
+    if (machine != NULL && entry == 0x3a9a8u && cpu->local_frame_depth == 3u &&
+        cpu->local_frames[1].registers[2] == 0x10dccu &&
+        cpu->local_frames[2].registers[2] == 0x3a90cu)
+        return find_replay_start(&x, FR_G(&x, 13));
+
     if (machine == NULL || cpu == NULL || cpu->local_frame_depth != 2u ||
         cpu->local_frames[1].registers[2] != 0x10dccu)
         return VF2_ERROR_UNSUPPORTED;
     r = cpu->registers;
     const uint32_t task = FR_G(&x, 13);
     switch (entry) {
+    case 0x3a824u:
+        r[14] = fr_ldob(&x, 0x50004du);
+        fr_cmpo(&x, 2u, r[14]);
+        fr_n(&x, 2u);
+        if (r[14] == 2u) {
+            fr_n(&x, 1u);
+            return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
+        }
+        r[3] = fr_ld(&x, task + 0x80u) | 3u;
+        fr_st(&x, task + 0x80u, r[3]);
+        fr_n(&x, 4u);
+        for (unsigned i = 0u; i < 3u; ++i) {
+            r[15] = fr_ld(&x, 0x50013cu + 4u * i);
+            fr_st(&x, 0x50a014u + 4u * i, r[15]);
+        }
+        r[7] = fr_ld(&x, 0x500804u);
+        r[8] = fr_ld(&x, 0x500808u);
+        r[3] = fr_ld(&x, 0x500814u);
+        fr_stob(&x, r[3] + 0x40u, 3u);
+        fr_st(&x, task + 0x18u, 0u);
+        fr_st(&x, task + 0x1cu, 0xbf800000u);
+        fr_st(&x, task + 0x20u, 0x40400000u);
+        FR_G(&x, 7) = fr_ld(&x, 0x500804u);
+        FR_G(&x, 8) = fr_ld(&x, 0x500808u);
+        r[3] = fr_ld(&x, 0x50085cu);
+        r[4] = fr_ld(&x, r[3] + 0x6cu);
+        fr_st(&x, task + 0x6cu, r[4]);
+        --r[4];
+        fr_cmpi(&x, r[4], 0u);
+        fr_n(&x, 25u);
+        if ((int32_t)r[4] < 0) {
+            r[4] = RECORD_LAST;
+            fr_n(&x, 1u);
+        }
+        fr_st(&x, task + 0x70u, r[4]);
+        r[15] = fr_ldob(&x, 0x50002bu);
+        r[14] = 12u;
+        fr_cmpo(&x, r[14], r[15]);
+        fr_n(&x, 4u);
+        cpu->ip = 0x3a910u;
+        if (r[14] == r[15]) break;
+        r[14] = 13u;
+        fr_cmpo(&x, r[14], r[15]);
+        fr_n(&x, 2u);
+        if (r[14] == r[15]) break;
+        if (x.status != VF2_OK) return x.status;
+        fr_n(&x, 1u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0x3a9a8u, 0x3a90cu);
+    case 0x3a90cu:
+        fr_n(&x, 1u);
+        cpu->ip = 0x3a910u;
+        break;
+    case 0x3a910u:
+        r[15] = 0x3aadcu;
+        fr_st(&x, task + 0x0cu, r[15]);
+        r[5] = fr_ld(&x, task + 0x6cu);
+        r[6] = r[5] + 1u;
+        r[15] = RECORD_LAST;
+        fr_cmpo(&x, r[6], r[15]);
+        fr_n(&x, 6u);
+        if (r[6] > RECORD_LAST) {
+            r[6] = 0u;
+            fr_n(&x, 1u);
+        }
+        fr_st(&x, task + 0x6cu, r[6]);
+        r[13] = 0x60u;
+        r[6] = r[13] * r[5];
+        r[4] = RECORD_RING + r[6];
+        r[15] = fr_ld(&x, r[4] + 0x10u);
+        fr_st(&x, task + 0x5cu, r[15]);
+        r[7] = FR_G(&x, 7);
+        FR_G(&x, 14) = 0x3a954u;
+        fr_n(&x, 8u);
+        cpu->ip = 0x3ace8u;
+        break;
+    case 0x3a954u:
+        r[4] += 0x30u;
+        swap_replay_lane(&x);
+        r[15] = fr_ld(&x, r[4] + 0x10u);
+        fr_st(&x, task + 0x60u, r[15]);
+        r[7] = FR_G(&x, 7);
+        FR_G(&x, 14) = 0x3a974u;
+        fr_n(&x, 8u);
+        cpu->ip = 0x3ace8u;
+        break;
+    case 0x3a974u:
+        swap_replay_lane(&x);
+        r[15] = fr_ldob(&x, 0x50002bu);
+        r[14] = 12u;
+        fr_cmpo(&x, r[14], r[15]);
+        fr_n(&x, 6u);
+        if (r[14] != r[15]) {
+            r[14] = 13u;
+            fr_cmpo(&x, r[14], r[15]);
+            fr_n(&x, 2u);
+        }
+        if (r[14] == r[15]) {
+            if (x.status != VF2_OK) return x.status;
+            fr_n(&x, 1u);
+            return vf2_i960_cpu_enter_procedure(cpu, 0x3a2e0u, 0x3a9a4u);
+        }
+        /* fall through */
+    case 0x3a9a4u:
+        fr_n(&x, 1u);
+        return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
     case 0x3aadcu:
         r[15] = fr_ld(&x, 0x508000u);
         fr_n(&x, 2u);

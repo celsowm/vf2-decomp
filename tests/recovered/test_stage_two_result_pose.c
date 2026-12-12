@@ -41,7 +41,7 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
 
     vf2_i960_cpu_reset(cpu, 0u, 0u, 0x1000u);
     cpu->registers[1] = 0x5ff400u;
-    cpu->registers[29] = c->entry == 0x3aadcu ? REPLAY :
+    cpu->registers[29] = (c->entry == 0x3aadcu || c->entry == 0x3a824u) ? REPLAY :
                          c->entry == 0x2b260u ? 0x515b00u :
                          wrapper_child ? player : SIDE;
     if (vf2_i960_cpu_enter_procedure(cpu, 0x10d54u, 0xa014u) != VF2_OK)
@@ -86,6 +86,22 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
         WORD(row + 0x0cu, 0x40400000u + i);
         WORD(row + 0x20u, 0xffffu);
         WORD(row + 0x24u, 19u);
+    }
+    if (c->entry == 0x3a824u) {
+        const uint32_t source = 0x510080u;
+        const uint32_t newest = c->condition == 0u ? 8u : 0u;
+        const uint32_t marker = c->condition == 0u ? 6u : 0xa8u;
+        BYTE(0x500030u, 15u);
+        BYTE(0x50004du, c->winner);
+        WORD(0x50085cu, source);
+        WORD(source + 0x6cu, newest);
+        WORD(REPLAY + 0x7cu, newest);
+        WORD(RECORD + marker * 0x60u + 0x10u + (c->winner == 0u ? 0x30u : 0u),
+             0x4000u);
+        if (c->condition == 1u) {
+            /* The stop marker and cursor both wrap around the ring. */
+            WORD(RECORD + 0xa9u * 0x60u + 0x20u + 0x30u, 0x01880000u);
+        }
     }
     if (c->entry == 0x3aadcu) {
         const uint32_t row = RECORD + 0x60u;
@@ -154,6 +170,7 @@ static int run_case(const uint8_t *rom, size_t rom_size,
     int result = 0;
     const uint32_t stop = test->entry == 0x1ab74u ? 0x28918u :
                           test->entry == 0x1442cu ? 0x1438cu :
+                          test->entry == 0x3a824u && test->condition == 1u ? 0x3a90cu :
                           test->entry == 0x1abf8u ? 0x14400u :
                           test->entry == 0x3aadcu && test->condition >= 4u ? 0x3aec4u : RETURN;
 
@@ -199,7 +216,7 @@ static int seed_orbit(vf2_model2a *m, vf2_i960_cpu *cpu, const struct orbit_case
         return 0;
 #define WORD(a,v) if (vf2_model2a_write_u32(m, (a), (v)) != VF2_OK) return 0
 #define BYTE(a,v) if (write_byte(m, (a), (v)) != VF2_OK) return 0
-    BYTE(0x500030u, c->mode >= 15u ? 5u : c->mode == 1u ? 7u : 17u);
+    BYTE(0x500030u, c->mode >= 15u ? 5u : c->mode == 1u ? 7u : c->mode == 3u ? 15u : 17u);
     BYTE(0x500054u, 2u);
     BYTE(0x500064u, c->profile);
     BYTE(0x50004cu, c->side);
@@ -651,6 +668,9 @@ int main(int argc, char **argv)
         {0x3aed0u, 0, 0, 1, 0, 0, 0, 1, 0},    /* result setup both sides */
         {0x3aed0u, 2, 0, 1, 0, 0, 0, 1, 3},    /* restore first record half */
         {0x3af9cu, 0, 0, 1, 0, 0, 0, 0, 3},    /* restore second record half */
+        {0x3a824u, 0, 0, 0, 0, 0, 0, 0, 0},     /* replay searches for a winner marker */
+        {0x3a824u, 1, 0, 0, 0, 0, 0, 1, 0},     /* reverse lane and wrap ring */
+        {0x3a824u, 0, 0, 0, 0, 0, 0, 2, 0},     /* no replay after a draw */
         {0x3aadcu, 0, 0, 0, 0, 0, 0, 0, 0},     /* replay both idle poses */
         {0x3aadcu, 1, 0, 0, 0, 0, 0, 0, 0},     /* paused playback */
         {0x3aadcu, 2, 0, 0, 0, 0, 0, 0, 0},     /* terminal cursor */
@@ -673,6 +693,8 @@ int main(int argc, char **argv)
         {0x1abf8u, 3, 0x1011u, 0, 0, 4, 0, 0, 0}, /* hold the last window */
     };
     static const struct orbit_case orbits[] = {
+        {3, 0, 0, 0, 0, 0x80000000u, 0, 0, 0x3f800000u},
+        {3, 1, 0, 0, 1, 0x80000000u, 0, 0, 0x3f800000u},
         {7, 0, 0, 1, 2, 0, 1, 0, 0},      /* special yaw */
         {7, 1, 1, 8, 4, 0, 1, 0, 0},      /* alternate head + height cap */
         {7, 2, 0, 10, 9, 0, 1, 0, 0},

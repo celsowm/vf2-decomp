@@ -194,6 +194,70 @@ static void look_6afe0(fr_ctx *x)
     fr_n(x, 1u + 7u + 1u);
 }
 
+/* Set the initial replay orbit from the two recorded fighter positions. */
+static void replay_orbit_start_6ad90(fr_ctx *x)
+{
+    uint32_t a[3], b[3];
+    uint32_t span, heading, offset;
+    FR_G(x, 5) = fr_ld(x, WIN_TASK);
+    FR_G(x, 6) = fr_ld(x, CAMERA_TASK);
+    const uint32_t replay = FR_G(x, 5);
+    const uint32_t camera = FR_G(x, 6);
+    const uint32_t first = fr_ld(x, replay + 0x74u);
+    const uint32_t second = fr_ld(x, replay + 0x78u);
+
+    load3(x, first + 0x1f4u, a);
+    load3(x, second + 0x1f4u, b);
+    for (unsigned i = 0u; i < 3u; ++i) FR_G(x, i) = a[i];
+    heading = tgp_heading(x, a[2], b[2], b[0], a[0]);
+    span = fr_addr(0x40000000u, fr_mulr(0x3fc00000u, tgp_distance(x, a, b)));
+    offset = ((fr_ldob(x, 0x500055u) & 3u) + 1u) << 13;
+    fr_stos(x, replay + 0x66u, offset);
+    fr_stos(x, replay + 0x64u, heading + offset);
+    fr_n(x, 6u + 7u + 9u + 4u + 8u);
+    fr_call(x, 0x6b074u, aim_point_6b074);
+    store3(x, replay + 0x50u);
+    FR_G(x, 3) = span;
+    fr_n(x, 2u);
+    fr_call(x, 0x6af94u, orbit_6af94);
+
+    const uint32_t action = fr_ldos(x, first + 0x1a8u);
+    fr_cmpo(x, action, 0x323u);
+    fr_n(x, 3u);
+    int high = action == 0x323u;
+    for (unsigned i = 0u; !high && i < 2u; ++i) {
+        const uint32_t y = fr_ld(x, (i == 0u ? first : second) + 0x1cu);
+        fr_cmpr(x, y, 0x3fa66666u);
+        fr_n(x, i == 0u ? 4u : 3u);
+        high = fr_f(y) > fr_f(0x3fa66666u);
+    }
+    if (high) {
+        FR_G(x, 1) = 0x3e4ccccdu;
+        fr_n(x, 2u);
+    } else {
+        const uint32_t rotation = fr_ldos(x, replay + 0x66u);
+        fr_cmpo(x, rotation, 0u);
+        fr_n(x, 3u);
+        int close = rotation == 0u;
+        if (!close) {
+            fr_cmpo(x, rotation, 0x8000u);
+            fr_n(x, 2u);
+            close = rotation == 0x8000u;
+        }
+        if (!close) {
+            close = fr_bit(x, 0u, fr_ldos(x, first + 0x1aau));
+            fr_n(x, 2u);
+        }
+        FR_G(x, 1) = close ? 0x40600000u : 0x3fc00000u;
+        fr_n(x, close ? 2u : 1u);
+    }
+    store3(x, camera + 0x18u);
+    fr_n(x, 1u);
+    fr_call(x, 0x6afe0u, look_6afe0);
+    fr_stob(x, camera + 0x40u, fr_ldob(x, camera + 0x40u) + 1u);
+    fr_n(x, 3u);
+}
+
 void fr_camera_victory_6aec4(fr_ctx *x)
 {
     const uint32_t f1 = fr_ld(x, UINT32_C(0x00500804));
@@ -628,6 +692,7 @@ vf2_status fr_stage_two_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
     uint32_t *r, mode;
     static const struct { uint32_t address; fr_body body; } modes[] = {
         [1] = {0x1f148u, camera_reset_1f148},
+        [3] = {0x6ad90u, replay_orbit_start_6ad90},
         [5] = {0x6b19cu, result_camera_begin_6b19c},
         [6] = {0x6b27cu, result_camera_6b27c},
         [7] = {0x6b2e8u, result_orbit_begin_6b2e8},
