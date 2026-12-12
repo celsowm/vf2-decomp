@@ -219,14 +219,14 @@ def test_chain_infer_rules_consumes_feature_vector():
         records, boolean, bitfields, target_outcome=target_outcome,
     )
     try:
-        import z3  # noqa: F401
-        assert rule is not None, f"sympy/z3 available but no rule: {reason}"
+        import sympy  # noqa: F401
+        assert rule is not None, f"sympy available but no rule: {reason}"
         assert "f0_b0" in rule and "f2_b2" in rule, rule
         print(f"ok: chain infer_rules produced rule {rule!r}")
     except ImportError:
-        assert rule is None, f"z3 missing but rule returned: {rule}"
+        assert rule is None, f"sympy missing but rule returned: {rule}"
         assert reason is not None
-        print("ok: chain infer_rules reports z3-missing cleanly")
+        print("ok: chain infer_rules reports sympy-missing cleanly")
 
 
 def main() -> int:
