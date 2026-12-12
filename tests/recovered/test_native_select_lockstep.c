@@ -17,7 +17,8 @@
  * the handler forces a pick and the fight starts; the run then follows
  * the first two fight frames, including both hair tasks, the round
  * setup that the next frame's dispatcher starts and the round's opening
- * frames (10040 blocks / 7.4M instructions), up to the round result.
+ * frames, the round result and the close of the round (12076 blocks /
+ * 10.4M instructions), up to the replay task the close starts.
  */
 
 #include <stdio.h>
@@ -33,9 +34,11 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)10040u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(7364400)
-#define ROUND_DISPATCH UINT32_C(0x0000a6c0)
+#define EXPECTED_TIMER_BLOCKS ((size_t)12076u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(10357234)
+#define TASK_SCHEDULER_CALL UINT32_C(0x0000a010)
+#define TASK_SCHEDULER UINT32_C(0x00010d54)
+#define REPLAY_TASK UINT32_C(0x0003a824)
 
 static int failures = 0;
 
@@ -145,13 +148,16 @@ int main(int argc, char **argv)
      * (5 and 7), the "ready" call (6) and the fight start (8), which
      * starts the per-side tasks (0x3d06c/0x3d0e4) and the recorder
      * (0x3a728), then the fight itself (9), the text clear (10) and the
-     * step to phase 11. The run ends in the next 0x9ff8 cluster, whose
-     * dispatcher reaches phase 12 (0xe5a8, the round result), which is
-     * not translated yet and must refuse. */
+     * step to phase 11, the round result (12, 0xe5a8), the wait after
+     * it with the operator statistics, their CRC and the replay copy
+     * (13, 0xeb44) and the close of the round (14, 0xedf4), which
+     * restarts the 0x500860 task at 0x3a824, the replay. That task is
+     * not translated yet, so the native scheduler at 0x10d54 must
+     * refuse it. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
-        &state, UINT32_MAX, 12000u, &report);
+        &state, UINT32_MAX, 40000u, &report);
     printf("native-select-lockstep: second fight frame stop after %zu blocks, "
            "%llu instructions, ref=0x%x native=0x%x\n",
            report.blocks_compared,
@@ -171,25 +177,27 @@ int main(int argc, char **argv)
     CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
-    CHECK(report.final_reference_address == FINAL_CLUSTER);
-    CHECK(report.final_native_address == ROUND_DISPATCH);
+    CHECK(report.final_reference_address == TASK_SCHEDULER_CALL);
+    CHECK(report.final_native_address == TASK_SCHEDULER);
     {
-        uint32_t timer = 1u;
+        uint32_t replay = 0u;
+        uint32_t routine = 0u;
         uint8_t selector = 0u;
         uint8_t phase = 0u;
 
-        /* Phase 10 clears the 0x500024 counter and the 0xf0d8 steps of
-         * phases 10 and 11 count it down twice; selector 9 waits in
-         * phase 12. */
-        CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500024),
-                                   &timer) == VF2_OK);
-        CHECK(timer == UINT32_C(0xfffffffe));
+        /* Phase 14 leaves the 0x500860 task on the replay and selector 9
+         * in phase 15. */
+        CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500860),
+                                   &replay) == VF2_OK);
+        CHECK(vf2_model2a_read_u32(&reference_machine, replay + 0xcu,
+                                   &routine) == VF2_OK);
+        CHECK(routine == REPLAY_TASK);
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x0050002a),
                                &selector, sizeof(selector)) == VF2_OK);
         CHECK(selector == UINT8_C(9));
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
                                &phase, sizeof(phase)) == VF2_OK);
-        CHECK(phase == UINT8_C(12));
+        CHECK(phase == UINT8_C(15));
     }
 
     vf2_model2a_shutdown(&reference_machine);
