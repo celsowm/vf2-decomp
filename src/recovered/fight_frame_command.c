@@ -221,7 +221,14 @@ typedef enum cm_pattern_result {
     CM_PATTERN_FOLLOW_UP
 } cm_pattern_result;
 
-static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
+typedef enum cm_pattern_entry {
+    CM_PATTERN_PRESS,
+    CM_PATTERN_RELEASE,
+    CM_PATTERN_RESUME
+} cm_pattern_entry;
+
+static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
+                                         cm_pattern_entry entry)
 {
     const uint32_t task = FR_G(x, 13);
     const uint32_t initial_sp = x->cpu->registers[1];
@@ -229,29 +236,37 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r, int releas
     cm_pattern p;
 
     if (task != 0x00510880u ||
-        (release && (FR_G(x, 0) != 0u ||
+        (entry == CM_PATTERN_RELEASE && (FR_G(x, 0) != 0u ||
             !((FR_G(x, 7) == 0x00512980u && FR_G(x, 4) == 0x36004u) ||
               (FR_G(x, 7) == 0x00510980u && FR_G(x, 4) == 0x346b8u)))) ||
-        (!release && !((FR_G(x, 7) == 0x00510980u &&
+        (entry == CM_PATTERN_PRESS && !((FR_G(x, 7) == 0x00510980u &&
                         (FR_G(x, 0) == 1u || FR_G(x, 0) == 2u) && FR_G(x, 4) == 0x346b8u) ||
                        (FR_G(x, 7) == 0x00512980u &&
                         (((FR_G(x, 0) == 1u || FR_G(x, 0) == 4u) && FR_G(x, 4) == 0x36004u) ||
-                         (FR_G(x, 0) == 1u && FR_G(x, 4) == 0x36220u))))) ||
+                         (FR_G(x, 0) == 1u && (FR_G(x, 4) == 0x36220u || FR_G(x, 4) == 0x3624eu)))))) ||
         fr_ldob(x, 0x00500054u) != 2u || fr_ldob(x, 0x00500030u) != 9u ||
         initial_sp < VF2_WORK_RAM_BASE ||
         initial_sp > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - 0x180u ||
-        (!release && fr_ld(x, cm_g7(x, 0x121cu)) != 0u)) {
+        (entry == CM_PATTERN_PRESS && fr_ld(x, cm_g7(x, 0x121cu)) != 0u)) {
         fr_unsupported(x);
         return CM_PATTERN_MISS;
     }
 
-    FR_G(x, 14) = release ? 0x1c3c8u :
-        (FR_G(x, 0) == 4u ? 0x1bf34u : 0x1c3a0u);
-    fr_stob(x, task + 0x42u, 0xf4u);
-    fr_stob(x, task + 0x43u, 0xffu);
-    if (!release) fr_st(x, cm_g7(x, 0x1218u), 0u);
-    fr_stob(x, task + 0x40u, fr_ldob(x, cm_g7(x, release ? 0x1205u : 0x1204u)));
-    fr_n(x, release ? 8u : 11u);
+    if (entry == CM_PATTERN_RESUME) {
+        FR_G(x, 14) = 0x1c154u;
+        fr_st(x, cm_g7(x, 0x1218u), 0u);
+        fr_stob(x, task + 0x40u, fr_ldob(x, cm_g7(x, 0x1204u)));
+        fr_n(x, 5u);
+    } else {
+        const int release = entry == CM_PATTERN_RELEASE;
+        FR_G(x, 14) = release ? 0x1c3c8u :
+            (FR_G(x, 0) == 4u ? 0x1bf34u : 0x1c3a0u);
+        fr_stob(x, task + 0x42u, 0xf4u);
+        fr_stob(x, task + 0x43u, 0xffu);
+        if (!release) fr_st(x, cm_g7(x, 0x1218u), 0u);
+        fr_stob(x, task + 0x40u, fr_ldob(x, cm_g7(x, release ? 0x1205u : 0x1204u)));
+        fr_n(x, release ? 8u : 11u);
+    }
 
     p.r8 = r->r8;
     p.r9 = r->r9;
@@ -1102,7 +1117,7 @@ other:
             fr_unsupported(x);
             return 0;
         }
-        const cm_pattern_result result = cm_walk_pattern(x, r, 0);
+        const cm_pattern_result result = cm_walk_pattern(x, r, CM_PATTERN_PRESS);
         *exit = result == CM_PATTERN_FOLLOW_UP ? CM_EXIT_TWO :
                 result == CM_PATTERN_REQUEST ? CM_EXIT_CURSORS : CM_EXIT_RET;
         return 0;
@@ -1126,7 +1141,7 @@ other:
     }
     FR_G(x, 0) = 0u;
     fr_n(x, 1u);
-    const cm_pattern_result release_result = cm_walk_pattern(x, r, 1);
+    const cm_pattern_result release_result = cm_walk_pattern(x, r, CM_PATTERN_RELEASE);
     if (release_result != CM_PATTERN_MISS) {
         *exit = release_result == CM_PATTERN_FOLLOW_UP ? CM_EXIT_TWO : CM_EXIT_CURSORS;
         return 0;
@@ -1169,8 +1184,10 @@ static cm_exit cm_replay(fr_ctx *x, cm_regs *r, int repeat)
                 fr_stos(x, cm_g7(x, 0x120eu), 0u);
                 fr_n(x, 2u);
             }
-            cm_matcher(x);
-            return CM_EXIT_RET;
+            const cm_pattern_result result = cm_walk_pattern(x, r, CM_PATTERN_RESUME);
+            if (result == CM_PATTERN_MISS)
+                fr_n(x, 1u); /* 0x1c154: consume history after the BAL returns. */
+            return result == CM_PATTERN_FOLLOW_UP ? CM_EXIT_TWO : CM_EXIT_CURSORS;
         }
     }
     fr_stob(x, cm_g7(x, 0x123du), 0u);
