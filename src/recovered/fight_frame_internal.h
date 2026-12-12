@@ -100,6 +100,7 @@ vf2_status fr_run_entered(vf2_model2a *m, vf2_i960_cpu *cpu, fr_body body);
 void fr_set_mmode_7b18(fr_ctx *x);
 void fr_random_94d0(fr_ctx *x);
 void fr_sound_queue_command(fr_ctx *x);
+void fr_sound_dedup(fr_ctx *x);
 void fr_set_obj_7c60(fr_ctx *x);
 void fr_set_obj_tail_7ca4(fr_ctx *x);
 void fr_set_window_7f24(fr_ctx *x);

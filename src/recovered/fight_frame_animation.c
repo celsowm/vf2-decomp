@@ -383,7 +383,7 @@ static void animation_special_windows(fr_ctx *x, uint32_t player)
     }
 }
 
-static void animation_sound_dedup(fr_ctx *x)
+void fr_sound_dedup(fr_ctx *x)
 {
     const uint32_t command = FR_G(x, 0);
     const uint32_t count = fr_ldob(x, 0x50406au);
@@ -409,7 +409,7 @@ static void animation_sound_pair(fr_ctx *x, uint32_t command,
 {
     FR_G(x, 0) = command;
     x->cpu->ip = emit;
-    fr_call(x, 0x439acu, animation_sound_dedup);
+    fr_call(x, 0x439acu, fr_sound_dedup);
     x->cpu->ip = done;
     fr_call(x, 0x43888u, fr_sound_queue_command);
 }
@@ -790,6 +790,7 @@ static unsigned selector_field_size(uint32_t field)
     case 2u: case 17u: return 7u;
     case 3u: return 14u;
     case 4u: return 17u;
+    case 9u: return 15u;
     case 10u: return 6u;
     case 11u: return 11u;
     default: return 0u;
@@ -813,6 +814,19 @@ static void selector_extended_field(fr_ctx *x, uint32_t player, uint32_t action,
         for (unsigned i = 0u; i < 13u; ++i)
             fr_stob(x, player + offsets[i], fr_ldob(x, cursor + 1u + i));
         fr_n(x, 31u);
+        return;
+    }
+    if (field == 9u) {
+        /* Packed local displacement, reaction direction, and speed. */
+        uint32_t speed = 0u;
+        for (unsigned i = 0u; i < 8u; ++i)
+            fr_stob(x, player + 0x830u + i, fr_ldob(x, cursor + 1u + i));
+        fr_stob(x, player + 0x5beu, fr_ldob(x, cursor + 9u));
+        for (unsigned i = 0u; i < 4u; ++i)
+            speed |= fr_ldob(x, cursor + 10u + i) << (8u * i);
+        fr_st(x, player + 0x5ccu, fr_mulr(speed, fr_ld(x, 0x50a000u)) | 0x80000000u);
+        fr_stos(x, player + 0x81au, fr_ldob(x, cursor + 14u));
+        fr_n(x, 39u);
         return;
     }
     if (field == 10u) {
