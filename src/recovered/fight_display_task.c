@@ -1,9 +1,8 @@
-/* Game-display task body at 0x2b1f8, quiet path.
+/* Game-display task body at 0x2b1f8, including the round-start banner.
  *
  * 0x2b1f8 (task word at g13):
  *   - runtime flag 0x508000 bit 5 set: return at once;
- *   - task word bit 30 clear: clear bit 28, then (after the event
- *     helpers and the handler below) draw the HUD with fr_display_hud_run:
+ *   - task word bit 30 clear: draw the HUD with fr_display_hud_run:
  *     both life bars (0x2c5f0), the round timer (0x2cae0, unless bit 25
  *     is set), the win markers (0x2c770) and the credit text (0x2b27c),
  *     then store the task word back without bit 28;
@@ -14,14 +13,15 @@
  *
  * 0x2ab94 loads both fighter records into g7/g8, counts down the timers at
  * task bytes 0x6d and 0x6e (each stored back as a halfword, so the byte
- * after it is cleared), services pending event bits 19, 17, 16, 10, 9, 8,
- * 18, 14, 15 and 13 (all must be clear here), skips the in-fight phases 8
- * and 9, then flushes one byte of the 16-entry event ring at task + 0x5c
+ * after it is cleared), services bit 16's byte list and bit 13's reset-only
+ * leg, then flushes one byte of the 16-entry event ring at task + 0x5c
  * to the sound latch 0x01c00008 when its head (0x5b) and tail (0x6c)
- * differ, and stores the ring indices and the task word back.
+ * differ, and stores the ring indices and the task word back. Other
+ * pending events and the in-fight phases 8 and 9 stay gated.
  *
- * The mode handlers admitted here, 0x2db88..0x2db90, all branch to 0x2dae8,
- * which decrements the signed halfword at 0x50004a. So does 0x2d174 (mode
+ * The simple mode handlers 0x2db88..0x2db90 branch to 0x2dae8, which
+ * decrements the signed halfword at 0x50004a. Mode 1 (0x2ccd0) draws the
+ * round banner before that decrement. So does 0x2d174 (mode
  * 18, after the round's replay) on the seven frames in eight where the low
  * bits of the frame counter 0x500020 are nonzero; on the eighth it first
  * redraws the blinking result text (fr_result_blink_run). */
@@ -39,12 +39,16 @@
 #define MODE_HANDLERS UINT32_C(0x0003178c)
 #define MODE_COUNTER UINT32_C(0x0050004a)
 #define FRAME_COUNTER UINT32_C(0x00500020)
+#define ROUND_BANNER_HANDLER UINT32_C(0x0002ccd0)
 /* Mode 18, the screen after the round's replay. */
 #define RESULT_HANDLER UINT32_C(0x0002d174)
 #define SOUND_LATCH UINT32_C(0x01c00008)
 
 /* Event bits 0x2ab94 services before the phase check. */
 #define PENDING_EVENT_BITS UINT32_C(0x000fe700)
+#define RESET_CHANNELS_BIT (UINT32_C(1) << 13u)
+#define QUEUE_LIST_BIT (UINT32_C(1) << 16u)
+#define UNPORTED_EVENT_BITS (PENDING_EVENT_BITS & ~(RESET_CHANNELS_BIT | QUEUE_LIST_BIT))
 /* Task bits whose helpers run before 0x2ab94 is called. */
 #define PRE_EVENT_BITS UINT32_C(0x01a00000)
 
@@ -122,6 +126,15 @@ static vf2_status count_down(vf2_model2a *machine, uint32_t address,
     return status;
 }
 
+/* 0x2b180 / 0x2b194: enqueue one byte without a procedure frame. */
+static void queue_event(fr_ctx *x, uint32_t task, uint32_t *head, uint8_t value,
+                        uint32_t continuation)
+{
+    fr_stob(x, task + 0x5cu + *head, value);
+    *head = (*head + 1u) & 15u;
+    FR_G(x, 14) = continuation;
+}
+
 vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
                                         vf2_i960_cpu *cpu)
 {
@@ -138,6 +151,9 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
     uint32_t counter = 0u;
     uint32_t frame = 0u;
     uint64_t helper = 0u;
+    uint32_t list_length = 0u;
+    uint32_t sound_side = 0u;
+    uint8_t event_list[4] = {0u};
     uint32_t task = 0u;
     int hud = 0;
     int bit26 = 0;
@@ -174,12 +190,51 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
         task_word &= ~(UINT32_C(1) << 28u);
     }
     bit26 = (task_word & (1u << 26u)) != 0u;
-    if ((task_word & (PRE_EVENT_BITS | PENDING_EVENT_BITS)) != 0u ||
+    if ((task_word & (PRE_EVENT_BITS | UNPORTED_EVENT_BITS)) != 0u ||
         (run_mode != 2u && run_mode != 3u && (phase == 8u || phase == 9u)) ||
         (!bit26 && handler != UINT32_C(0x0002db88) &&
          handler != UINT32_C(0x0002db8c) && handler != UINT32_C(0x0002db90) &&
-         handler != RESULT_HANDLER)) {
+         handler != RESULT_HANDLER && handler != ROUND_BANNER_HANDLER)) {
         return VF2_ERROR_UNSUPPORTED;
+    }
+    if (!bit26 && handler == ROUND_BANNER_HANDLER) {
+        fr_ctx check = {machine, cpu, VF2_OK};
+        const uint32_t base = fr_ld(&check, UINT32_C(0x0050016c));
+        const uint32_t overlay = fr_ldob(&check, base + 0x3351u);
+
+        if (check.status != VF2_OK) {
+            return check.status;
+        }
+        if ((overlay & (1u << 6u)) != 0u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+    }
+    if ((task_word & RESET_CHANNELS_BIT) != 0u) {
+        uint32_t digits = 0u;
+        status = read_halfword(machine, UINT32_C(0x005000a2), &digits);
+        if (status == VF2_OK) status = read_u8(machine, UINT32_C(0x0050004c), &sound_side);
+        if (status != VF2_OK) {
+            return status;
+        }
+        /* Only the channel reset, not the optional digit sequences. */
+        if (digits != 0u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+    }
+    if ((task_word & QUEUE_LIST_BIT) != 0u) {
+        for (list_length = 0u; list_length < sizeof(event_list); ++list_length) {
+            status = vf2_model2a_read(machine, UINT32_C(0x0002b1ad) + list_length,
+                                     &event_list[list_length], 1u);
+            if (status != VF2_OK) {
+                return status;
+            }
+            if (event_list[list_length] == UINT8_MAX) {
+                break;
+            }
+        }
+        if (list_length == sizeof(event_list)) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
     }
     if (!bit26 && handler == RESULT_HANDLER) {
         status = vf2_model2a_read_u32(machine, FRAME_COUNTER, &frame);
@@ -212,6 +267,34 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
     if (status != VF2_OK) {
         return status;
     }
+    if ((task_word & QUEUE_LIST_BIT) != 0u) {
+        fr_ctx events = {machine, cpu, VF2_OK};
+        uint32_t i = 0u;
+
+        task_word &= ~QUEUE_LIST_BIT;
+        for (i = 0u; i < list_length; ++i) {
+            queue_event(&events, task, &head, event_list[i], UINT32_C(0x0002ac5c));
+        }
+        if (events.status != VF2_OK) {
+            return events.status;
+        }
+        helper += 6u + 8u * list_length; /* setup, sentinel check and loop */
+    }
+    if ((task_word & RESET_CHANNELS_BIT) != 0u) {
+        fr_ctx events = {machine, cpu, VF2_OK};
+        uint32_t i = 0u;
+
+        task_word &= ~RESET_CHANNELS_BIT;
+        for (i = 0u; i < 4u; ++i) {
+            queue_event(&events, task, &head, (uint8_t)(31u + 32u * i),
+                        UINT32_C(0x0002ae90) + 8u * i);
+        }
+        if (events.status != VF2_OK) {
+            return events.status;
+        }
+        /* The zero digit count exits after one extra compare for side 2. */
+        helper += sound_side <= 1u ? 31u : 32u;
+    }
     helper += 10u; /* the ten pending-event bit tests */
     helper += run_mode == 2u ? 3u : run_mode == 3u ? 5u : 10u;
 
@@ -241,6 +324,17 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
     set_bit_condition(cpu, bit26);
     if (bit26) {
         return finish(machine, cpu, 8u + helper + 2u, 1u);
+    }
+
+    if (handler == ROUND_BANNER_HANDLER) {
+        fr_ctx draw = {machine, cpu, VF2_OK};
+
+        fr_call(&draw, ROUND_BANNER_HANDLER, fr_round_banner_2ccd0);
+        if (draw.status != VF2_OK) {
+            return draw.status;
+        }
+        /* callx and the handler's return were counted by fr_call. */
+        return finish(machine, cpu, 8u + helper + 4u, 1u);
     }
 
     /* Mode handler stub: b 0x2dae8; ldis; lda -1; stis; ret. */

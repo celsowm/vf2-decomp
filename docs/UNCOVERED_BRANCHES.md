@@ -15,8 +15,27 @@ then run `ctest --test-dir build -R '^vf2_native_select_lockstep_differential$'`
 with the verified ROM configured. The select-to-fight differential now
 checks **19,207 blocks / 20,784,188 instructions** after the initial
 13-block select prefix. At the new boundary, the camera is in mode 16
-at frame 1 with zero key transitions. The next refusal is the
-game-display task at `0x2b1f8`, not the camera task at `0x1d458`.
+at frame 1 with zero key transitions, and the runtime reaches the
+game-display task at `0x2b1f8`.
+
+## Round-two display banner (mode 1)
+
+The `0x2b1f8` display task now recovers mode 1 (`0x2ccd0`), sharing the
+existing tile/glyph helpers. It draws the fighter names, frame, marker
+slots, clock and round banner, then decrements `0x50004a`. In the same
+invocation, the sound-event helper copies bit 16's sentinel-terminated
+ROM list into the 16-entry ring, enqueues bit 13's reset-only commands,
+and drains one byte to the sound latch. The mode-1 overlay and bit-13
+digit sequences remain explicitly unsupported.
+
+The same ROM differential pins the next display block at **12,273
+instructions** and checks that a nonzero digit count refuses without
+mutation. The natural fixture continues three more blocks to
+`sound_queue_output` (`0x43abc`), now the first refusal. The observed
+entry is mode 0, with clear latch flag and zero countdown, but its
+read and write cursors differ by two words. The existing sound path
+only accepts an empty queue. No playback or full-round completion
+is claimed.
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 

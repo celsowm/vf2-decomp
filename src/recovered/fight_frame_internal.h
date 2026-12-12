@@ -176,6 +176,7 @@ void fr_camera_victory_6aec4(fr_ctx *x);
 /* fight_frame_hud.c: the HUD the game-display task draws, and the text
  * and glyph routines it shares with the round script. */
 void fr_fill_text_8ef0(fr_ctx *x);
+void fr_round_banner_2ccd0(fr_ctx *x);
 void fr_put_string_8918(fr_ctx *x);
 void fr_put_number_84c8(fr_ctx *x);
 void fr_put_char_8954(fr_ctx *x);

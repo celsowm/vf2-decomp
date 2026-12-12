@@ -1563,3 +1563,199 @@ vf2_status fr_result_blink_run(vf2_model2a *m, vf2_i960_cpu *cpu,
     }
     return x->status;
 }
+
+/* 0x63828: the no-overlay arm, admitted by the display task before it
+ * draws anything. The other arm enters an untranslated tail via balx. */
+static void round_banner_overlay_63828(fr_ctx *x)
+{
+    const uint32_t base = fr_ld(x, UINT32_C(0x0050016c));
+
+    (void)fr_bit(x, 6u, fr_ldob(x, base + 0x3351u));
+    fr_n(x, 3u);
+}
+
+static void banner_block(fr_ctx *x, uint32_t address, uint32_t resource)
+{
+    G(9) = address;
+    G(0) = resource;
+    fr_n(x, 2u);
+    fr_call(x, UINT32_C(0x00008f1c), fr_put_block_8f1c);
+}
+
+static void banner_glyph(fr_ctx *x, uint32_t address, uint32_t resource,
+                         uint32_t digit)
+{
+    G(9) = address;
+    G(0) = resource;
+    G(4) = digit;
+    G(5) = 0u;
+    fr_n(x, 4u);
+    fr_call(x, UINT32_C(0x00008fe0), fr_put_glyph_8fe0);
+}
+
+static void banner_marker_left_2c8f4(fr_ctx *x)
+{
+    G(0) = UINT32_C(0x02a68126);
+    G(4) = 1u;
+    G(5) = 0u;
+    fr_n(x, 3u);
+    fr_call(x, UINT32_C(0x00008fe0), fr_put_glyph_8fe0);
+}
+
+static void banner_marker_right_2c90c(fr_ctx *x)
+{
+    G(0) = UINT32_C(0x02a68146);
+    G(4) = 0u;
+    G(5) = 0u;
+    fr_n(x, 3u);
+    fr_call(x, UINT32_C(0x00008fe0), fr_put_glyph_8fe0);
+}
+
+/* 0x2c9b4: frame, win-marker slots and initial clock/scores. */
+static void round_banner_frame_2c9b4(fr_ctx *x)
+{
+    uint32_t markers = 0u;
+    uint32_t rate = 0u;
+
+    fr_call(x, UINT32_C(0x00063828), round_banner_overlay_63828);
+    banner_block(x, UINT32_C(0x010000b6), UINT32_C(0x02a67d0c));
+    G(9) = UINT32_C(0x01000330);
+    markers = fr_ldob(x, UINT32_C(0x00500052));
+    fr_n(x, 2u);
+    do {
+        fr_call(x, UINT32_C(0x0002c8f4), banner_marker_left_2c8f4);
+        G(9) -= 4u;
+        fr_n(x, 3u);
+    } while (cmpdeco(x, &markers) && x->status == VF2_OK);
+    G(9) -= 6u;
+    G(0) = UINT32_C(0x02a67e54);
+    fr_n(x, 2u);
+    fr_call(x, UINT32_C(0x00008f1c), fr_put_block_8f1c);
+
+    G(9) = UINT32_C(0x01000348);
+    markers = fr_ldob(x, UINT32_C(0x00500052));
+    fr_n(x, 2u);
+    do {
+        fr_call(x, UINT32_C(0x0002c90c), banner_marker_right_2c90c);
+        G(9) += 4u;
+        fr_n(x, 3u);
+    } while (cmpdeco(x, &markers) && x->status == VF2_OK);
+    G(9) += 4u;
+    G(0) = UINT32_C(0x02a67e54);
+    fr_n(x, 2u);
+    fr_call(x, UINT32_C(0x00008f1c), fr_put_block_8f1c);
+    banner_block(x, UINT32_C(0x010001b6), UINT32_C(0x02a67d38));
+    banner_block(x, UINT32_C(0x010001c0), UINT32_C(0x02a67e44));
+
+    rate = fr_ldib(x, UINT32_C(0x00500090));
+    fr_n(x, 3u);
+    if (fr_bit(x, 4u, fr_ld(x, UINT32_C(0x00500068)))) {
+        rate >>= 1u;
+        fr_n(x, 1u);
+    }
+    banner_glyph(x, UINT32_C(0x010001b8), UINT32_C(0x02a67d84),
+                  (uint32_t)((int32_t)rate / 10));
+    banner_glyph(x, UINT32_C(0x010001bc), UINT32_C(0x02a67d84),
+                  (uint32_t)((int32_t)rate % 10));
+    banner_glyph(x, UINT32_C(0x01000240), UINT32_C(0x02a67e0c), 0u);
+    banner_glyph(x, UINT32_C(0x01000242), UINT32_C(0x02a67e0c), 0u);
+}
+
+static void round_banner_names_2cc8c(fr_ctx *x)
+{
+    G(7) = fr_ld(x, UINT32_C(0x00500804));
+    G(8) = fr_ld(x, UINT32_C(0x00500808));
+    G(0) = fr_ld(x, UINT32_C(0x0201e044) + 4u * fr_ldob(x, G(7) + 0x1b1u));
+    G(9) = UINT32_C(0x01000304);
+    fr_n(x, 5u);
+    fr_call(x, UINT32_C(0x00008f1c), fr_put_block_8f1c);
+    G(0) = fr_ld(x, UINT32_C(0x0201e070) + 4u * fr_ldob(x, G(8) + 0x1b1u));
+    G(9) = UINT32_C(0x0100036c);
+    fr_n(x, 3u);
+    fr_call(x, UINT32_C(0x00008f1c), fr_put_block_8f1c);
+}
+
+static void banner_fill(fr_ctx *x, uint32_t address, uint32_t width, uint32_t height)
+{
+    G(9) = address;
+    G(0) = width;
+    G(1) = height;
+    fr_n(x, 3u);
+    fr_call(x, UINT32_C(0x00008ef0), fr_fill_text_8ef0);
+}
+
+/* 0x2ccd0: display mode 1. The usual round banner and its side text,
+ * followed by the shared 0x2dae8 decrement. */
+void fr_round_banner_2ccd0(fr_ctx *x)
+{
+    uint32_t round = 0u;
+    uint32_t side = 0u;
+
+    fr_call(x, UINT32_C(0x0002c9b4), round_banner_frame_2c9b4);
+    fr_call(x, UINT32_C(0x0002cc8c), round_banner_names_2cc8c);
+    banner_fill(x, UINT32_C(0x01001192), 45u, 7u);
+    banner_fill(x, UINT32_C(0x01000a0e), 49u, 7u);
+    banner_fill(x, UINT32_C(0x01001100), 60u, 8u);
+
+    fr_n(x, 2u);
+    if (fr_bit(x, 4u, fr_ld(x, UINT32_C(0x00500068)))) {
+        banner_block(x, UINT32_C(0x01001420), UINT32_C(0x02a6b07e));
+    } else {
+        const uint32_t first_round = fr_ldob(x, UINT32_C(0x00500055));
+        uint32_t object = 0u;
+
+        fr_cmpo(x, 1u, first_round);
+        fr_n(x, 2u);
+        if (first_round == 1u) {
+            const uint32_t camera = fr_ld(x, UINT32_C(0x00500814));
+            fr_stob(x, camera + 0x274u, 0u);
+            fr_stob(x, camera + 0x27cu, 1u);
+            fr_n(x, 5u);
+        }
+        object = fr_ld(x, UINT32_C(0x0050084c));
+        fr_st(x, object + 0x40u, fr_ld(x, object + 0x40u) & ~UINT32_C(1));
+        fr_n(x, 4u);
+        banner_block(x, UINT32_C(0x01000530), UINT32_C(0x02a6b03c));
+        round = fr_ldob(x, UINT32_C(0x00500055));
+        banner_glyph(x, UINT32_C(0x01000544), UINT32_C(0x02a6a102), round);
+        fr_n(x, 1u);
+    }
+
+    side = fr_ldob(x, UINT32_C(0x0050004c));
+    fr_cmpo(x, 2u, side);
+    fr_n(x, 2u);
+    if (side != 2u) {
+        uint32_t stage = fr_ldob(x, UINT32_C(0x00500054));
+
+        fr_cmpo(x, 11u, stage);
+        fr_n(x, 3u);
+        if (stage == 11u) {
+            G(9) = UINT32_C(0x01001682);
+            G(0) = UINT32_C(0x02a6b892);
+            fr_n(x, 1u);
+            fr_call(x, UINT32_C(0x00008f1c), fr_put_block_8f1c);
+        } else {
+            G(9) = UINT32_C(0x01001682);
+            G(0) = UINT32_C(0x02a6bb66);
+            fr_n(x, 1u);
+            fr_call(x, UINT32_C(0x00008f1c), fr_put_block_8f1c);
+            G(9) = UINT32_C(0x0100169a);
+            fr_cmpo(x, 10u, stage);
+            fr_n(x, 2u);
+            if (stage >= 10u) {
+                stage -= 10u;
+                banner_glyph(x, G(9), UINT32_C(0x02a6a1c6), 1u);
+                G(9) = UINT32_C(0x0100169e);
+                fr_n(x, 1u);
+            }
+            G(0) = UINT32_C(0x02a6a1c6);
+            G(4) = stage;
+            G(5) = 0u;
+            fr_n(x, 3u);
+            fr_call(x, UINT32_C(0x00008fe0), fr_put_glyph_8fe0);
+            fr_n(x, 1u);
+        }
+    }
+    fr_stos(x, UINT32_C(0x0050004a), fr_ldis(x, UINT32_C(0x0050004a)) - 1u);
+    fr_n(x, 4u); /* branch 0x2ce20 and the three instructions before ret */
+}

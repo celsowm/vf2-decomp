@@ -14,7 +14,7 @@
  * 0x9ff8 final cluster with full state equality after every block.
  * It then follows the timer's forced pick, the first round and replay,
  * and the start of round two through the first frame of its camera
- * script. The next refusal is the game-display task.
+ * script and its round banner. The next refusal is the sound queue task.
  */
 
 #include <stdio.h>
@@ -26,14 +26,20 @@
 #include "vf2/model2a.h"
 #include "vf2/native_differential.h"
 #include "vf2/native_runtime.h"
+#include "vf2/recovered/fight_display_task.h"
 #include "vf2/rom.h"
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
 #define EXPECTED_FIGHT_BLOCKS ((size_t)19207u)
 #define EXPECTED_FIGHT_INSTRUCTIONS UINT64_C(20784188)
-/* The game-display task after the first round-two camera sweep step. */
-#define NEXT_TASK UINT32_C(0x0002b1f8)
+#define DISPLAY_TASK UINT32_C(0x0002b1f8)
+#define DISPLAY_RETURN UINT32_C(0x00010dcc)
+#define DISPLAY_INSTRUCTIONS UINT64_C(12273)
+#define NEXT_TASK UINT32_C(0x00043abc)
+#define DISPLAY_DIGITS UINT32_C(0x005000a2)
+#define DISPLAY_COUNTER UINT32_C(0x0050004a)
+#define DISPLAY_EVENT_BITS ((UINT32_C(1) << 13u) | (UINT32_C(1) << 16u))
 
 static int failures = 0;
 
@@ -76,6 +82,11 @@ int main(int argc, char **argv)
     vf2_native_runtime_state state;
     vf2_native_differential_report report;
     vf2_status status;
+    uint32_t display_task = 0u;
+    uint32_t display_flags = 0u;
+    uint8_t mode = 0u;
+    uint8_t counter_before[2] = {0u, 0u};
+    uint8_t counter_after[2] = {0u, 0u};
 
     if (argc < 2) {
         printf("native-select-lockstep: no ROM directory, skipped\n");
@@ -176,11 +187,11 @@ int main(int argc, char **argv)
      * fight_frame_info.c) fills in each fighter's view of itself and of
      * its opponent. The camera task (0x1d458) starts the selected
      * round-start script through 0x21bec (mode 15 -> 16) and finishes
-     * the in-fight draw. The next refusal is the game-display task. */
+     * the in-fight draw. Stop at the first display task of this sweep. */
     memset(&report, 0, sizeof(report));
-    status = vf2_native_differential_run_until(
+    status = vf2_native_differential_run_until_after(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
-        &state, UINT32_MAX, 40000u, &report);
+        &state, DISPLAY_TASK, EXPECTED_FIGHT_BLOCKS, 40000u, &report);
     printf("native-select-lockstep: round-two display boundary after %zu blocks, "
            "%llu instructions, ref=0x%x native=0x%x\n",
            report.blocks_compared,
@@ -195,11 +206,73 @@ int main(int argc, char **argv)
                 report.diff.first_offset, (unsigned)report.diff.expected_value,
                 (unsigned)report.diff.actual_value);
     }
-    CHECK(status == VF2_ERROR_UNSUPPORTED);
-    CHECK(report.diff.equal);
+    CHECK(status == VF2_OK);
+    CHECK(report.reached_stop && report.diff.equal);
     CHECK(report.blocks_compared == EXPECTED_FIGHT_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_FIGHT_INSTRUCTIONS);
+    CHECK(report.final_reference_address == DISPLAY_TASK);
+    CHECK(report.final_native_address == DISPLAY_TASK);
+    if (failures != 0) {
+        goto cleanup;
+    }
+
+    display_task = reference_cpu.registers[VF2_I960_G0_REGISTER + 13u];
+    CHECK(vf2_model2a_read_u32(&reference_machine, display_task,
+                               &display_flags) == VF2_OK);
+    CHECK((display_flags & DISPLAY_EVENT_BITS) == DISPLAY_EVENT_BITS);
+    CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500048),
+                           &mode, sizeof(mode)) == VF2_OK);
+    CHECK(mode == 1u);
+    CHECK(vf2_model2a_read(&reference_machine, DISPLAY_COUNTER,
+                           counter_before, sizeof(counter_before)) == VF2_OK);
+    {
+        const uint8_t nonzero_digits[2] = {1u, 0u};
+        uint8_t original_digits[2] = {0u, 0u};
+        const uint64_t before = native_cpu.executed_instructions;
+        vf2_i960_snapshot_diff diff;
+
+        /* Bit 13 may also enqueue digits. That sibling is not recovered
+         * and must refuse before updating the event ring or the HUD. */
+        CHECK(vf2_model2a_read(&reference_machine, DISPLAY_DIGITS,
+                               original_digits, sizeof(original_digits)) == VF2_OK);
+        CHECK(original_digits[0] == 0u && original_digits[1] == 0u);
+        CHECK(vf2_model2a_write(&reference_machine, DISPLAY_DIGITS,
+                                nonzero_digits, sizeof(nonzero_digits)) == VF2_OK);
+        CHECK(vf2_model2a_write(&native_machine, DISPLAY_DIGITS,
+                                nonzero_digits, sizeof(nonzero_digits)) == VF2_OK);
+        CHECK(vf2_fight_display_task_2b1f8(&native_machine, &native_cpu) ==
+              VF2_ERROR_UNSUPPORTED);
+        CHECK(native_cpu.executed_instructions == before);
+        CHECK(vf2_i960_compare_live_state(&reference_cpu, &reference_machine,
+                                          &native_cpu, &native_machine,
+                                          &diff) == VF2_OK && diff.equal);
+        CHECK(vf2_model2a_write(&reference_machine, DISPLAY_DIGITS,
+                                original_digits, sizeof(original_digits)) == VF2_OK);
+        CHECK(vf2_model2a_write(&native_machine, DISPLAY_DIGITS,
+                                original_digits, sizeof(original_digits)) == VF2_OK);
+    }
+    status = vf2_native_differential_run_until(
+        &reference_machine, &reference_cpu, &native_machine, &native_cpu,
+        &state, DISPLAY_RETURN, 1u, &report);
+    CHECK(status == VF2_OK);
+    CHECK(report.reached_stop && report.diff.equal);
+    CHECK(report.blocks_compared == 1u);
+    CHECK(report.reference_instructions_executed == DISPLAY_INSTRUCTIONS);
+    CHECK(vf2_model2a_read_u32(&reference_machine, display_task,
+                               &display_flags) == VF2_OK);
+    CHECK((display_flags & DISPLAY_EVENT_BITS) == 0u);
+    CHECK(vf2_model2a_read(&reference_machine, DISPLAY_COUNTER,
+                           counter_after, sizeof(counter_after)) == VF2_OK);
+    CHECK((((uint32_t)counter_after[1] << 8u) | counter_after[0]) ==
+          (((((uint32_t)counter_before[1] << 8u) | counter_before[0]) - 1u) & 0xffffu));
+
+    status = vf2_native_differential_run_until(
+        &reference_machine, &reference_cpu, &native_machine, &native_cpu,
+        &state, UINT32_MAX, 16u, &report);
+    CHECK(status == VF2_ERROR_UNSUPPORTED && report.diff.equal);
+    CHECK(report.blocks_compared == 3u);
+    CHECK(report.reference_instructions_executed == UINT64_C(107));
     CHECK(report.final_reference_address == NEXT_TASK);
     CHECK(report.final_native_address == NEXT_TASK);
     {
@@ -249,6 +322,7 @@ int main(int argc, char **argv)
         }
     }
 
+cleanup:
     vf2_model2a_shutdown(&reference_machine);
     vf2_model2a_shutdown(&native_machine);
     vf2_i960_snapshot_destroy(&snap);
@@ -259,6 +333,6 @@ int main(int argc, char **argv)
                 failures);
         return 1;
     }
-    printf("native-select-lockstep: equal through the first round-two camera frame\n");
+    printf("native-select-lockstep: equal through the round-two HUD to the sound task\n");
     return 0;
 }
