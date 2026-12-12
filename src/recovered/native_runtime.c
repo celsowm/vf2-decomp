@@ -5795,6 +5795,40 @@ static void vf2_native_wrapper_boundary_trace(
     }
 }
 
+/* Runs the canonical (arch) stepper until the boundary trace stops it.
+ * vf2_i960_run is compiled against vf2_i960_step_legacy (see
+ * decomp/i960/notes/executor_step_macro_asymmetry_v0733f.md), which skips
+ * arch_fix_direct_compare; the native differential checks against
+ * vf2_i960_step, so a wrapper that interprets must use the same stepper.
+ * Measured from the fighter-select screen: at 0x324bc (chkbit 1 / bno)
+ * the legacy stepper took the branch the arch stepper does not, leaving
+ * the same state 17 instructions short. */
+static vf2_status native_arch_interpreter_run(
+    vf2_model2a *machine,
+    vf2_i960_cpu *cpu,
+    uint64_t max_steps,
+    vf2_native_wrapper_boundary_context *boundary
+)
+{
+    uint64_t steps = 0u;
+    vf2_status status = VF2_OK;
+
+    for (steps = 0u; steps < max_steps; ++steps) {
+        vf2_i960_trace_event event;
+
+        memset(&event, 0, sizeof(event));
+        status = vf2_i960_step(cpu, machine, &event);
+        if (status != VF2_OK) {
+            return status;
+        }
+        vf2_native_wrapper_boundary_trace(&event, cpu, boundary);
+        if (boundary->hit_address != 0u) {
+            return VF2_OK;
+        }
+    }
+    return VF2_ERROR_UNSUPPORTED;
+}
+
 static vf2_status
 execute_second_scheduler_wrapper_interpreter(
     vf2_model2a *machine,
@@ -5802,8 +5836,6 @@ execute_second_scheduler_wrapper_interpreter(
     vf2_native_runtime_step_report *report)
 {
     vf2_native_wrapper_boundary_context boundary;
-    vf2_i960_run_options options;
-    vf2_i960_run_result result;
     const uint64_t start_instructions = cpu->executed_instructions;
     const uint64_t start_calls = cpu->procedure_calls;
     const uint64_t start_returns = cpu->procedure_returns;
@@ -5815,20 +5847,10 @@ execute_second_scheduler_wrapper_interpreter(
         cpu->ip != UINT32_C(0x000142f4) || cpu->local_frame_depth == 0u) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
-    memset(&options, 0, sizeof(options));
-    options.stop_address = UINT32_MAX;
-    options.max_steps = UINT64_C(1000000);
-    options.stop_on_self_branch = false;
-    options.trace_callback = vf2_native_wrapper_boundary_trace;
-    options.trace_user_data = &boundary;
-    memset(&result, 0, sizeof(result));
-    status = vf2_i960_run(cpu, machine, &options, &result);
+    status = native_arch_interpreter_run(machine, cpu, UINT64_C(1000000),
+                                         &boundary);
     if (status != VF2_OK) {
         return status;
-    }
-    if (result.halt_reason != VF2_I960_HALT_STOP_ADDRESS ||
-        boundary.hit_address == 0u) {
-        return VF2_ERROR_UNSUPPORTED;
     }
     cpu->ip = boundary.hit_address;
     report->kind = VF2_NATIVE_RUNTIME_STEP_BRIDGE;

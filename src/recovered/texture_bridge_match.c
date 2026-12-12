@@ -18890,6 +18890,333 @@ static vf2_status execute_selector3_phase0_profile(
     return VF2_OK;
 }
 
+/* Fighter-select tick (selector 7, handler 0xc7ec). The plan is built
+ * from reads only, so a path that is not translated yet refuses before
+ * the tick writes anything. */
+typedef struct select_tick_plan {
+    uint32_t counter;
+    uint32_t g0;
+    uint32_t g1;
+    uint32_t mirror_address;
+    uint32_t mirror_value;
+    uint8_t latch_a;
+    uint8_t latch_b;
+    int write_latch_a;
+    int write_latch_b;
+    int timer_running_low;
+    uint32_t player1_state_address;
+    uint32_t player1_state_value;
+    uint32_t player2_state_address;
+    uint32_t player2_state_value;
+    uint64_t instructions;
+    uint64_t calls;
+} select_tick_plan;
+
+static vf2_status select_read_u8(vf2_model2a *machine, uint32_t address,
+                                 uint8_t *value)
+{
+    return vf2_model2a_read(machine, address, value, sizeof(*value));
+}
+
+static vf2_status select_read_indirect(vf2_model2a *machine, uint32_t slot,
+                                       uint32_t *value)
+{
+    uint32_t pointer = 0u;
+    vf2_status status = vf2_model2a_read_u32(machine, slot, &pointer);
+
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(machine, pointer, value);
+    }
+    return status;
+}
+
+/* 0x29598 / 0x29648: one step of a button-sequence matcher. g0 holds the
+ * pressed nibble (bits 4..7), g1 the position in the sequence table. The
+ * last step (position 15 / 7) sets a flag and calls 0xcf04, 0x439ac and
+ * 0x43888; that completion is not translated and refuses. */
+static vf2_status plan_select_sequence_step(vf2_model2a *machine,
+                                            uint32_t table,
+                                            uint32_t last_position,
+                                            uint32_t *g0, uint32_t *g1,
+                                            uint64_t *instructions)
+{
+    uint8_t bit = 0u;
+    vf2_status status = VF2_OK;
+
+    *g0 &= UINT32_C(0xf0);
+    if (*g0 == 0u) {
+        *instructions += UINT64_C(4);
+        return VF2_OK;
+    }
+    status = select_read_u8(machine, table + *g1, &bit);
+    if (status != VF2_OK) {
+        return status;
+    }
+    if ((*g0 & (UINT32_C(1) << (bit & 31u))) == 0u) {
+        *g1 = 0u;
+        *instructions += UINT64_C(7);
+        return VF2_OK;
+    }
+    if (*g1 == last_position) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    *g1 += 1u;
+    *instructions += UINT64_C(9);
+    return VF2_OK;
+}
+
+static vf2_status plan_select_tick(vf2_model2a *machine,
+                                   select_tick_plan *plan)
+{
+    uint32_t flags708 = 0u;
+    uint32_t flags704 = 0u;
+    uint32_t system = 0u;
+    uint32_t r9 = 0u;
+    uint32_t word = 0u;
+    uint32_t base = 0u;
+    uint8_t byte = 0u;
+    uint64_t n = 0u;
+    int force = 0;
+    vf2_status status = VF2_OK;
+
+    memset(plan, 0, sizeof(*plan));
+    status = vf2_model2a_read_u32(machine, UINT32_C(0x00500024),
+                                  &plan->counter);
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(machine, UINT32_C(0x00500708),
+                                      &flags708);
+    }
+    if (status == VF2_OK) {
+        status = vf2_model2a_read_u32(machine, UINT32_C(0x00500704),
+                                      &flags704);
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    /* 0xc7ec..0xc838: count the select timer down; any of the coin or
+     * start bits reloads it with 0x53f. */
+    n = UINT64_C(5);
+    if ((flags708 & UINT32_C(0x2)) != 0u) {
+        force = 1;
+    } else {
+        n += UINT64_C(1);
+        if ((flags708 & UINT32_C(0x1)) != 0u) {
+            force = 1;
+        } else {
+            n += UINT64_C(2);
+            if ((flags704 & UINT32_C(0x8)) != 0u) {
+                force = 1;
+            } else {
+                n += UINT64_C(1);
+                if ((flags704 & (UINT32_C(1) << 27u)) != 0u) {
+                    force = 1;
+                } else {
+                    n += UINT64_C(1);
+                }
+            }
+        }
+    }
+    if (force) {
+        n += UINT64_C(2);
+        plan->counter = UINT32_C(0x53f);
+    } else {
+        plan->counter -= 1u;
+    }
+    n += UINT64_C(2);
+    plan->calls = UINT64_C(1);
+
+    /* 0x1344 (g0 = 2): only the paths that return -1 without calling
+     * 0x1610 are translated. */
+    status = vf2_model2a_read_u32(machine, UINT32_C(0x00508000), &system);
+    if (status != VF2_OK) {
+        return status;
+    }
+    n += UINT64_C(4);
+    if ((system & UINT32_C(0x2)) == 0u) {
+        status = vf2_model2a_read_u32(machine, UINT32_C(0x00500700), &r9);
+        if (status != VF2_OK) {
+            return status;
+        }
+        n += UINT64_C(2);
+        if ((r9 & UINT32_C(0x10)) != 0u) {
+            status = select_read_indirect(machine, UINT32_C(0x0050083c),
+                                          &word);
+            if (status != VF2_OK) {
+                return status;
+            }
+            if ((word & UINT32_C(0x8)) == 0u) {
+                return VF2_ERROR_UNSUPPORTED;
+            }
+            n += UINT64_C(3);
+        }
+        n += UINT64_C(1);
+        if ((r9 & UINT32_C(0x20)) != 0u) {
+            status = select_read_indirect(machine, UINT32_C(0x00500840),
+                                          &word);
+            if (status != VF2_OK) {
+                return status;
+            }
+            if ((word & UINT32_C(0x8)) == 0u) {
+                return VF2_ERROR_UNSUPPORTED;
+            }
+            n += UINT64_C(3);
+        }
+    }
+    n += UINT64_C(1);
+    plan->g0 = UINT32_MAX;
+    /* 0xc83c: g0 != 0, so the 0xcf04 path is skipped; 0xc878 calls
+     * 0x2954c, the two button-sequence matchers. */
+    n += UINT64_C(2);
+    plan->calls += UINT64_C(1);
+    status = select_read_u8(machine, UINT32_C(0x0050d004), &byte);
+    if (status != VF2_OK) {
+        return status;
+    }
+    n += UINT64_C(2);
+    if (byte == 0u) {
+        status = vf2_model2a_read_u32(machine, UINT32_C(0x00500704),
+                                      &plan->g0);
+        if (status == VF2_OK) {
+            status = select_read_u8(machine, UINT32_C(0x00520f90), &byte);
+        }
+        if (status != VF2_OK) {
+            return status;
+        }
+        plan->g1 = byte;
+        n += UINT64_C(3);
+        if (plan->g1 > UINT32_C(7)) {
+            plan->g1 &= UINT32_C(15);
+            plan->g0 >>= 16u;
+            n += UINT64_C(3);
+        } else {
+            plan->g0 >>= 8u;
+            n += UINT64_C(2);
+        }
+        plan->calls += UINT64_C(1);
+        status = plan_select_sequence_step(machine, UINT32_C(0x000295ec),
+                                           UINT32_C(15), &plan->g0,
+                                           &plan->g1, &n);
+        if (status != VF2_OK) {
+            return status;
+        }
+        /* 0x2958c stob on the masked path; 0x29574 stob + 0x2957c b. */
+        n += (byte > UINT8_C(7)) ? UINT64_C(1) : UINT64_C(2);
+        plan->latch_a = (uint8_t)plan->g1;
+        plan->write_latch_a = 1;
+    }
+    n += UINT64_C(1);
+    status = vf2_model2a_read_u32(machine, UINT32_C(0x00500704), &plan->g0);
+    if (status == VF2_OK) {
+        status = select_read_u8(machine, UINT32_C(0x00520f91), &byte);
+    }
+    if (status == VF2_OK) {
+        status = select_read_indirect(machine, UINT32_C(0x0050083c), &word);
+    }
+    if (status != VF2_OK) {
+        return status;
+    }
+    plan->g1 = byte;
+    n += UINT64_C(5);
+    {
+        int call_matcher = 1;
+
+        if ((word & UINT32_C(0x8)) == 0u) {
+            plan->g0 >>= 16u;
+            n += UINT64_C(1);
+        } else {
+            status = select_read_indirect(machine, UINT32_C(0x00500840),
+                                          &word);
+            if (status != VF2_OK) {
+                return status;
+            }
+            n += UINT64_C(3);
+            if ((word & UINT32_C(0x8)) != 0u) {
+                call_matcher = 0;
+                n += UINT64_C(1);
+            } else {
+                plan->g0 >>= 8u;
+                n += UINT64_C(2);
+            }
+        }
+        if (call_matcher) {
+            n += UINT64_C(1);
+            plan->calls += UINT64_C(1);
+            status = plan_select_sequence_step(machine, UINT32_C(0x00029698),
+                                               UINT32_C(7), &plan->g0,
+                                               &plan->g1, &n);
+            if (status != VF2_OK) {
+                return status;
+            }
+            n += UINT64_C(2);
+            plan->latch_b = (uint8_t)plan->g1;
+            plan->write_latch_b = 1;
+        }
+    }
+    /* 0xc87c..0xc888: cmpibg 64, timer. */
+    n += UINT64_C(3);
+    if ((int32_t)plan->counter < INT32_C(64)) {
+        uint32_t second = 0u;
+
+        /* 0xcb24..0xcb54: under 64 ticks both player state words lose
+         * bit 1 (the cursor blink). At zero the handler forces the pick
+         * (0xcb58 onward), which is not translated yet. */
+        status = vf2_model2a_read_u32(machine, UINT32_C(0x0050083c),
+                                      &plan->player1_state_address);
+        if (status == VF2_OK) {
+            status = vf2_model2a_read_u32(machine,
+                                          plan->player1_state_address,
+                                          &word);
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_read_u32(machine, UINT32_C(0x00500840),
+                                          &plan->player2_state_address);
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_read_u32(machine,
+                                          plan->player2_state_address,
+                                          &second);
+        }
+        if (status != VF2_OK) {
+            return status;
+        }
+        n += UINT64_C(10);
+        if ((int32_t)plan->counter <= 0) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        plan->timer_running_low = 1;
+        plan->player1_state_value = word & ~UINT32_C(0x2);
+        if (plan->player2_state_address == plan->player1_state_address) {
+            second = plan->player1_state_value;
+        }
+        plan->player2_state_value = second & ~UINT32_C(0x2);
+        word = plan->player2_state_address == plan->player1_state_address
+                   ? plan->player2_state_value
+                   : plan->player1_state_value;
+    } else {
+        /* 0xc88c..0xc898: with bit 1 of the player-1 state clear the
+         * handler runs the 0xc89c player setup, not translated yet. */
+        status = select_read_indirect(machine, UINT32_C(0x0050083c), &word);
+        if (status != VF2_OK) {
+            return status;
+        }
+        n += UINT64_C(3);
+        if ((word & UINT32_C(0x2)) == 0u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+    }
+    /* 0xcee0..0xcf00: mirror the player-1 state word into the frame
+     * record at [0x00500168] + 8. */
+    status = vf2_model2a_read_u32(machine, UINT32_C(0x00500168), &base);
+    if (status != VF2_OK) {
+        return status;
+    }
+    plan->mirror_address = base + UINT32_C(8);
+    plan->mirror_value = word;
+    n += UINT64_C(6);
+    plan->instructions = n;
+    return VF2_OK;
+}
+
 vf2_status execute_frame_dispatch_tick(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu,
@@ -18902,8 +19229,10 @@ vf2_status execute_frame_dispatch_tick(
     uint32_t selector_word = 0u;
     uint32_t ready_flags = 0u;
     uint8_t selector = 0u;
+    select_tick_plan select_plan;
     vf2_status status = VF2_OK;
 
+    memset(&select_plan, 0, sizeof(select_plan));
     if (cpu->local_frame_depth == 0u) {
         return VF2_ERROR_UNSUPPORTED;
     }
@@ -18928,6 +19257,12 @@ vf2_status execute_frame_dispatch_tick(
          selector != UINT8_C(16) &&
          selector != UINT8_C(17))) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
+    }
+    if (selector == UINT8_C(7)) {
+        status = plan_select_tick(machine, &select_plan);
+        if (status != VF2_OK) {
+            return status;
+        }
     }
     cpu->registers[3] = (uint32_t)selector;
     selector_word = UINT32_C(1) << selector;
@@ -20339,13 +20674,70 @@ vf2_status execute_frame_dispatch_tick(
         return VF2_OK;
     }
     if (selector == UINT8_C(7)) {
-        /* The fighter-select handler 0xc7ec reloads 0x00500024 with
-         * 0x53f and calls 0x1344, 0xcf04, 0x2954c, 0x8ef0, 0x219d8,
-         * 0x1fffc and 0x4b410. The earlier measured shortcut skipped
-         * all of that and diverged from the original in a lockstep run
-         * from the select screen, so this state refuses until the
-         * handler is translated in full. */
-        return VF2_ERROR_UNSUPPORTED;
+        const uint64_t instructions =
+            UINT64_C(8) + select_plan.instructions + UINT64_C(1);
+
+        if (target != UINT32_C(0x0000c7ec)) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        status = vf2_model2a_write_u32(machine, UINT32_C(0x00500024),
+                                       select_plan.counter);
+        if (status == VF2_OK && select_plan.write_latch_a) {
+            status = vf2_model2a_write(machine, UINT32_C(0x00520f90),
+                                       &select_plan.latch_a,
+                                       sizeof(select_plan.latch_a));
+        }
+        if (status == VF2_OK && select_plan.write_latch_b) {
+            status = vf2_model2a_write(machine, UINT32_C(0x00520f91),
+                                       &select_plan.latch_b,
+                                       sizeof(select_plan.latch_b));
+        }
+        if (status == VF2_OK && select_plan.timer_running_low) {
+            status = vf2_model2a_write_u32(
+                machine, select_plan.player1_state_address,
+                select_plan.player1_state_value);
+            if (status == VF2_OK) {
+                status = vf2_model2a_write_u32(
+                    machine, select_plan.player2_state_address,
+                    select_plan.player2_state_value);
+            }
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_write_u32(machine,
+                                           select_plan.mirror_address,
+                                           select_plan.mirror_value);
+        }
+        if (status != VF2_OK) {
+            return status;
+        }
+        cpu->registers[VF2_I960_G0_REGISTER] = select_plan.g0;
+        cpu->registers[VF2_I960_G0_REGISTER + 1u] = select_plan.g1;
+        if (select_plan.timer_running_low) {
+            /* 0xcb54 cmpibl 0, timer is the last compare before RET. */
+            set_signed_condition(cpu, INT32_C(0),
+                                 (int32_t)select_plan.counter);
+        } else {
+            /* 0xc898 bbs 1 found the bit set; it is the last condition
+             * code before the RET. */
+            set_equal_condition(cpu);
+        }
+        account_nested_procedure(cpu, UINT64_C(1) + select_plan.calls,
+                                 UINT64_C(1) + select_plan.calls);
+        status = finish_recovered_procedure(machine, cpu, instructions);
+        if (status != VF2_OK) {
+            return status;
+        }
+        report->kind = VF2_HYBRID_BRIDGE_FRAME_DISPATCH_TICK;
+        report->entry_address = VF2_FRAME_DISPATCH_TICK_ENTRY;
+        report->exit_address = cpu->ip;
+        report->iterations = UINT64_C(1);
+        report->changed_values = UINT64_C(2);
+        report->bytes_written = 2u * sizeof(uint32_t);
+        report->recovered_instruction_count = instructions;
+        report->recovered_procedure_calls = UINT64_C(1) + select_plan.calls;
+        report->recovered_procedure_returns = UINT64_C(2) + select_plan.calls;
+        report->cpu_poststate_applied = 1;
+        return VF2_OK;
     }
     if (selector == UINT8_C(8)) {
         uint32_t pointer = 0u;

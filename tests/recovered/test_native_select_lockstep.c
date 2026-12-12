@@ -12,9 +12,9 @@
  * codes), the 0x530 shadow verify and the 0x110b0 buffer gate. This
  * test pins the fixed corridor: 13 blocks / 807 instructions to the
  * 0x9ff8 final cluster with full state equality after every block.
- * The cluster's frame tick then reaches the select handler 0xc7ec,
- * which is not translated yet, so the next native step must refuse
- * rather than run the old measured shortcut that diverged here.
+ * It then follows the select screen for about 64 more frames (7667
+ * blocks / 3.34M instructions) until the select timer reaches zero and
+ * the handler forces a pick, which is not translated yet and refuses.
  */
 
 #include <stdio.h>
@@ -30,6 +30,8 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
+#define EXPECTED_TIMER_BLOCKS ((size_t)7667u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3344421)
 
 static int failures = 0;
 
@@ -71,7 +73,6 @@ int main(int argc, char **argv)
     vf2_i960_cpu native_cpu;
     vf2_native_runtime_state state;
     vf2_native_differential_report report;
-    vf2_native_runtime_step_report step;
     vf2_status status;
 
     if (argc < 2) {
@@ -117,12 +118,34 @@ int main(int argc, char **argv)
     CHECK(report.reference_instructions_executed == UINT64_C(807));
     CHECK(native_cpu.ip == FINAL_CLUSTER);
 
-    /* The final cluster's frame tick reaches the untranslated select
-     * handler and must refuse. */
-    memset(&step, 0, sizeof(step));
-    status = vf2_native_runtime_step(&native_machine, &native_cpu, &state,
-                                     &step);
+    /* From there the select screen keeps matching frame after frame:
+     * the select tick's common path, the timer blink under 64 ticks and
+     * the player task interpreted with the canonical stepper. The run
+     * ends when the timer reaches zero and the handler forces a pick
+     * (0xcb58), which is not translated yet and must refuse. */
+    memset(&report, 0, sizeof(report));
+    status = vf2_native_differential_run_until(
+        &reference_machine, &reference_cpu, &native_machine, &native_cpu,
+        &state, UINT32_MAX, 9000u, &report);
+    printf("native-select-lockstep: forced-pick stop after %zu blocks, "
+           "%llu instructions, ref=0x%x native=0x%x\n",
+           report.blocks_compared,
+           (unsigned long long)report.reference_instructions_executed,
+           (unsigned)report.final_reference_address,
+           (unsigned)report.final_native_address);
     CHECK(status == VF2_ERROR_UNSUPPORTED);
+    CHECK(report.diff.equal);
+    CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
+    CHECK(report.reference_instructions_executed ==
+          EXPECTED_TIMER_INSTRUCTIONS);
+    CHECK(report.final_reference_address == FINAL_CLUSTER);
+    {
+        uint32_t timer = 0u;
+
+        CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500024),
+                                   &timer) == VF2_OK);
+        CHECK(timer == 1u);
+    }
 
     vf2_model2a_shutdown(&reference_machine);
     vf2_model2a_shutdown(&native_machine);
@@ -134,7 +157,7 @@ int main(int argc, char **argv)
                 failures);
         return 1;
     }
-    printf("native-select-lockstep: 13 blocks / 807 instructions equal, "
-           "select handler refuses\n");
+    printf("native-select-lockstep: select screen equal until the timer "
+           "forces a pick\n");
     return 0;
 }
