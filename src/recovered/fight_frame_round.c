@@ -2042,9 +2042,103 @@ static void replay_wait_f0f4(fr_ctx *x)
     counter_step_f0d8(x);
 }
 
-/* 0xf208: with 0x500068 bit 1 clear, go back to phase 4 (the round
- * start) for the next round, count it at 0x500055, call the empty 0x10080
- * and count the countdown down. Bit 1 set is refused beforehand. */
+/* The time and accumulated operator statistics are low-word first. The
+ * ROM clears carry before each paired subc/addc, so the resulting memory
+ * values are the modulo-2^64 difference/sum. The following CRC compare
+ * replaces the arithmetic condition before control returns. */
+static uint64_t operator_time(fr_ctx *x, uint32_t address)
+{
+    const uint32_t low = fr_ld(x, address);
+    const uint32_t high = fr_ld(x, address + 4u);
+
+    return ((uint64_t)high << 32u) | low;
+}
+
+static void store_operator_time(fr_ctx *x, uint32_t address, uint64_t value)
+{
+    fr_st(x, address, (uint32_t)value);
+    fr_st(x, address + 4u, (uint32_t)(value >> 32u));
+}
+
+static void record_stage_attempt_6d8b4(fr_ctx *x)
+{
+    const uint32_t base = fr_ld(x, UINT32_C(0x0050016c));
+    const uint32_t own = fr_ldob(x, UINT32_C(0x0050004c));
+    const uint32_t slot = (fr_ldob(x, UINT32_C(0x00500054)) - 1u) * 16u;
+    const uint32_t attempts = fr_ld(x, base + 0x3420u + slot) + 1u;
+    uint64_t time = 0u;
+    uint64_t started = 0u;
+    uint64_t elapsed = 0u;
+
+    fr_cmpo(x, 2u, own);
+    fr_st(x, UINT32_C(0x01d03420) + slot, attempts);
+    fr_st(x, UINT32_C(0x0059c420) + slot, attempts);
+    started = operator_time(x, UINT32_C(0x0050018c));
+    time = operator_time(x, base + 0x3318u);
+    elapsed = time - started;
+    elapsed += operator_time(x, base + 0x3428u + slot);
+    store_operator_time(x, UINT32_C(0x01d03428) + slot, elapsed);
+    store_operator_time(x, UINT32_C(0x0059c428) + slot, elapsed);
+    fr_n(x, 24u);
+    fr_call(x, UINT32_C(0x0005ff7c), backup_crc_5ff7c);
+}
+
+static void record_stage_win_6d970(fr_ctx *x)
+{
+    const uint32_t base = fr_ld(x, UINT32_C(0x0050016c));
+    const uint64_t now = operator_time(x, base + 0x3318u);
+    const uint64_t start = operator_time(x, UINT32_C(0x005000b0));
+    const uint64_t previous = operator_time(x, UINT32_C(0x00500184));
+    uint32_t slot = 0u;
+    uint32_t wins = 0u;
+
+    store_operator_time(x, UINT32_C(0x00500184), previous + (now - start));
+    store_operator_time(x, UINT32_C(0x005000b0),
+                        operator_time(x, base + 0x3318u));
+    slot = (fr_ldob(x, UINT32_C(0x00500054)) - 1u) * 16u;
+    wins = fr_ld(x, fr_ld(x, UINT32_C(0x0050016c)) + 0x3424u + slot) + 1u;
+    fr_st(x, UINT32_C(0x01d03424) + slot, wins);
+    fr_st(x, UINT32_C(0x0059c424) + slot, wins);
+    fr_n(x, 20u);
+    fr_call(x, UINT32_C(0x0005ff7c), backup_crc_5ff7c);
+}
+
+/* 0xf23c: the winning one-player route before stage 11. Record the
+ * attempt, elapsed time and win, then arm phase 0 for the next stage.
+ * Different winners, versus, and the final-stage path stay gated. */
+static void match_won_f23c(fr_ctx *x)
+{
+    uint32_t stage = 0u;
+    uint32_t stage_task = 0u;
+    uint32_t own = 0u;
+    uint32_t winner = 0u;
+
+    fr_call(x, UINT32_C(0x0006d8b4), record_stage_attempt_6d8b4);
+    fr_st(x, UINT32_C(0x00500240), fr_ld(x, UINT32_C(0x00500240)) & ~1u);
+    own = fr_ldob(x, UINT32_C(0x0050004c));
+    fr_cmpo(x, 1u, own);
+    own = fr_ldob(x, UINT32_C(0x0050004c));
+    winner = fr_ldob(x, UINT32_C(0x0050004e));
+    fr_cmpo(x, own, winner);
+    fr_st(x, RD_FLAGS, fr_ld(x, RD_FLAGS) & ~(1u << 4u));
+    stage = fr_ldob(x, UINT32_C(0x00500054));
+    fr_cmpo(x, 11u, stage);
+    fr_n(x, 13u);
+
+    fr_call(x, UINT32_C(0x0006d970), record_stage_win_6d970);
+    fr_st(x, UINT32_C(0x00500240), fr_ld(x, UINT32_C(0x00500240)) & ~2u);
+    stage = fr_ldob(x, UINT32_C(0x00500054)) + 1u;
+    fr_stob(x, UINT32_C(0x00500054), stage);
+    fr_stob(x, UINT32_C(0x00500067), stage);
+    stage_task = fr_ld(x, UINT32_C(0x00500850));
+    fr_stos(x, stage_task + 0x244u, 0u);
+    fr_stob(x, RD_PHASE, 0u);
+    fr_n(x, 13u);
+    counter_step_f0d8(x);
+}
+
+/* 0xf208: either start another round or record the winning match and
+ * advance to the next stage. */
 static void ret_10080(fr_ctx *x)
 {
     (void)x;
@@ -2054,7 +2148,7 @@ static void next_round_start_f208(fr_ctx *x)
 {
     fr_n(x, 2u);
     if (fr_bit(x, 1u, fr_ld(x, RD_FLAGS))) {
-        fr_unsupported(x);
+        match_won_f23c(x);
         return;
     }
     fr_stob(x, RD_PHASE, 4u);
@@ -2540,13 +2634,23 @@ static int words_list_ok(fr_ctx *x, uint32_t list)
     return 0;
 }
 
+static int match_won_supported(fr_ctx *x)
+{
+    const uint32_t own = fr_ldob(x, UINT32_C(0x0050004c));
+    const uint32_t winner = fr_ldob(x, UINT32_C(0x0050004e));
+    const uint32_t stage = fr_ldob(x, UINT32_C(0x00500054));
+
+    return x->status == VF2_OK && own <= 1u && winner == own &&
+           stage >= 1u && stage <= 10u;
+}
+
 /* With the end-of-match flag set the wait itself is recovered. Only
- * refuse paths that actually reach the unported match-end arm of 0xf208.
+ * inspect paths that actually reach the match-end arm of 0xf208.
  * Phase 16 reloads the countdown before entering the wait. */
 static int match_end_wait_supported(fr_ctx *x, uint32_t phase)
 {
     if (phase == 16u && fr_ldob(x, UINT32_C(0x00500065)) == 2u) {
-        return 0; /* phase 16 takes the direct branch to 0xf208 */
+        return match_won_supported(x); /* direct branch to 0xf208 */
     }
     if ((fr_ld(x, UINT32_C(0x00508000)) & 4u) == 0u &&
         fr_ldob(x, UINT32_C(0x00500054)) != 11u) {
@@ -2555,7 +2659,7 @@ static int match_end_wait_supported(fr_ctx *x, uint32_t phase)
 
         if ((own != 1u && (input & (1u << 4u)) != 0u) ||
             (own != 0u && (input & (1u << 5u)) != 0u)) {
-            return 0;
+            return match_won_supported(x);
         }
     }
     if (phase == 17u && (int32_t)fr_ld(x, UINT32_C(0x00500024)) <= 0) {
@@ -2565,7 +2669,7 @@ static int match_end_wait_supported(fr_ctx *x, uint32_t phase)
         const uint32_t pending_right = fr_ldos(x, right + 0x770u);
 
         if ((pending_left | pending_right) == 0u) {
-            return 0;
+            return match_won_supported(x);
         }
     }
     return x->status == VF2_OK;

@@ -15,7 +15,8 @@
  * It then follows the timer's forced pick, the first round and replay,
  * and the start of round two through the first frame of its camera
  * script and its round banner. It follows the voice queue and the
- * remainder of the round through phases 16 and 17 to the match end.
+ * remainder of the round through phases 16 and 17, then the match-end
+ * statistics and the next stage entry.
  */
 
 #include <stdio.h>
@@ -46,6 +47,8 @@
 #define PHASE16_INSTRUCTIONS UINT64_C(414)
 #define MATCH_END_WAIT_BLOCKS ((size_t)5369u)
 #define MATCH_END_WAIT_INSTRUCTIONS UINT64_C(9459308)
+#define MATCH_END_INSTRUCTIONS UINT64_C(38936)
+#define NEXT_STAGE_BLOCKS ((size_t)16u)
 #define DISPLAY_DIGITS UINT32_C(0x005000a2)
 #define DISPLAY_COUNTER UINT32_C(0x0050004a)
 #define DISPLAY_EVENT_BITS ((UINT32_C(1) << 13u) | (UINT32_C(1) << 16u))
@@ -441,12 +444,25 @@ int main(int argc, char **argv)
                                    &word) == VF2_OK);
         CHECK((int32_t)word <= 0);
 
-        /* The real end-of-match branch is still a boundary, and should
-         * refuse before the composite final cluster mutates CPU or RAM. */
+        /* The losing route (0xf544) is still unsupported. Ensure
+         * preflight catches it before making any CPU or RAM changes. */
         {
             const uint64_t before = native_cpu.executed_instructions;
             const size_t blocks = state.blocks_executed;
+            uint8_t winning_side = 0u;
+            uint8_t own_side = 0u;
+            uint8_t losing_side = 0u;
 
+            CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x0050004c),
+                                   &own_side, sizeof(own_side)) == VF2_OK);
+            CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x0050004e),
+                                   &winning_side, sizeof(winning_side)) == VF2_OK);
+            CHECK(own_side <= 1u && winning_side == own_side);
+            losing_side = (uint8_t)(winning_side ^ 1u);
+            CHECK(vf2_model2a_write(&reference_machine, UINT32_C(0x0050004e),
+                                    &losing_side, sizeof(losing_side)) == VF2_OK);
+            CHECK(vf2_model2a_write(&native_machine, UINT32_C(0x0050004e),
+                                    &losing_side, sizeof(losing_side)) == VF2_OK);
             CHECK(vf2_native_runtime_step(&native_machine, &native_cpu, &state,
                                           NULL) == VF2_ERROR_UNSUPPORTED);
             CHECK(vf2_i960_compare_live_state(&reference_cpu, &reference_machine,
@@ -454,6 +470,56 @@ int main(int argc, char **argv)
                                               &diff) == VF2_OK && diff.equal);
             CHECK(native_cpu.executed_instructions == before);
             CHECK(state.blocks_executed == blocks);
+            CHECK(vf2_model2a_write(&reference_machine, UINT32_C(0x0050004e),
+                                    &winning_side, sizeof(winning_side)) == VF2_OK);
+            CHECK(vf2_model2a_write(&native_machine, UINT32_C(0x0050004e),
+                                    &winning_side, sizeof(winning_side)) == VF2_OK);
+        }
+
+        if (failures == 0) {
+            uint8_t stage = 0u;
+            uint32_t base = 0u;
+            uint32_t attempts = 0u;
+            uint32_t wins = 0u;
+
+            CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500054),
+                                   &stage, sizeof(stage)) == VF2_OK && stage == 1u);
+            CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x0050016c),
+                                       &base) == VF2_OK);
+            CHECK(vf2_model2a_read_u32(&reference_machine, base + 0x3420u,
+                                       &attempts) == VF2_OK);
+            CHECK(vf2_model2a_read_u32(&reference_machine, base + 0x3424u,
+                                       &wins) == VF2_OK);
+            status = vf2_native_differential_run_until(
+                &reference_machine, &reference_cpu, &native_machine, &native_cpu,
+                &state, PHASE16_RETURN, 1u, &report);
+            CHECK(status == VF2_OK && report.reached_stop && report.diff.equal);
+            CHECK(report.blocks_compared == 1u);
+            CHECK(report.reference_instructions_executed == MATCH_END_INSTRUCTIONS);
+            CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x0059c420),
+                                       &word) == VF2_OK && word == attempts + 1u);
+            CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x0059c424),
+                                       &word) == VF2_OK && word == wins + 1u);
+            CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x01d03420),
+                                       &word) == VF2_OK && word == attempts + 1u);
+            CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x01d03424),
+                                       &word) == VF2_OK && word == wins + 1u);
+
+            status = vf2_native_differential_run_until_after(
+                &reference_machine, &reference_cpu, &native_machine, &native_cpu,
+                &state, NEXT_ROUND_ENTRY, NEXT_STAGE_BLOCKS, 32u, &report);
+            printf("native-select-lockstep: after match result, %zu blocks / %llu "
+                   "instructions to ref=0x%x native=0x%x\n",
+                   report.blocks_compared,
+                   (unsigned long long)report.reference_instructions_executed,
+                   (unsigned)report.final_reference_address,
+                   (unsigned)report.final_native_address);
+            CHECK(status == VF2_OK && report.reached_stop && report.diff.equal);
+            CHECK(report.blocks_compared == NEXT_STAGE_BLOCKS);
+            CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
+                                   &phase, sizeof(phase)) == VF2_OK && phase == 0u);
+            CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500054),
+                                   &stage, sizeof(stage)) == VF2_OK && stage == 2u);
         }
     }
 
@@ -468,6 +534,6 @@ cleanup:
                 failures);
         return 1;
     }
-    printf("native-select-lockstep: equal through the phase-17 wait to the match-end boundary\n");
+    printf("native-select-lockstep: equal through the stage-2 dispatcher entry\n");
     return 0;
 }

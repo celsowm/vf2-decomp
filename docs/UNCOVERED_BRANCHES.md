@@ -61,9 +61,23 @@ countdown with both fighter fields at `+0x770` clear (phase 17).
 
 The ROM differential crosses phase 16 in **414 instructions**, then
 checks **5,369 more blocks / 9,459,308 instructions** through phase
-17. The first unported match-end branch refuses at the `0x9ff8`
-cluster entry before altering CPU or RAM. The original proceeds from
-`0xf23c` into the operator statistics update at `0x6d8b4`.
+17, then reaches the match-end arm of `0xf208`.
+
+## Winning match: statistics and stage advance
+
+The observed one-player winning route at `0xf23c` records the stage
+attempt and elapsed time (`0x6d8b4`), records the win and rolls the
+stage timer forward (`0x6d970`), and refreshes the operator-data CRC
+after each update. The elapsed-time arithmetic uses low-word-first
+64-bit values and preserves the i960 carry/borrow result in memory.
+The C path increments the stage and resets selector 9 to phase 0.
+
+The ROM differential matches **38,936 instructions** in the result
+block, verifies the attempt/win counts in both mirrors, and follows
+16 further blocks to the stage-2 phase-0 dispatcher entry. The
+losing route (`0xf544`) still refuses without changing CPU or RAM;
+versus and stage 11 or later are also gated. This proves the advance
+to the stage-2 setup boundary, not stage-2 loading or gameplay.
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 
