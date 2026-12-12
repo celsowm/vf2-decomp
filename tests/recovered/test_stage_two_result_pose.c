@@ -483,6 +483,78 @@ done:
     return result;
 }
 
+static int run_motion(const uint8_t *rom, size_t rom_size, const uint8_t *tables,
+                      size_t tables_size, unsigned kind)
+{
+    vf2_model2a m[2] = {0};
+    vf2_i960_cpu cpu[2];
+    vf2_tgp tgp[2];
+    vf2_tgp_fighter_device device[2];
+    vf2_native_runtime_state state;
+    vf2_native_differential_report report = {0};
+    vf2_status status = VF2_ERROR_INVALID_ARGUMENT;
+    int result = 0;
+    const uint32_t entry = kind <= 2u ? 0x17710u : kind == 3u ? 0x1791cu : 0x4b640u;
+    const uint32_t ret = kind <= 2u ? 0x14404u : kind == 3u ? 0x14408u : 0x1440cu;
+
+    if (vf2_native_runtime_initialize(&state, 4u) != VF2_OK) return 0;
+    state.split_stage_two_wrapper = 1;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        if (!vf2_model2a_initialize(&m[i]) ||
+            vf2_model2a_attach_main_rom(&m[i], rom, rom_size) != VF2_OK ||
+            vf2_tgp_initialize(&tgp[i], tables, tables_size, NULL, 0u) != VF2_OK ||
+            vf2_tgp_fighter_attach(&device[i], &m[i], &tgp[i]) != VF2_OK)
+            goto done;
+        vf2_i960_cpu_reset(&cpu[i], 0u, 0u, 0x1000u);
+        cpu[i].registers[1] = 0x5ff400u;
+        cpu[i].registers[23] = FIGHTER_A;
+        cpu[i].registers[24] = FIGHTER_B;
+        cpu[i].registers[27] = 0x884000u;
+        cpu[i].registers[29] = FIGHTER_A;
+        if (vf2_i960_cpu_enter_procedure(&cpu[i], 0x10d54u, 0xa014u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x142f4u, RETURN) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], entry, ret) != VF2_OK)
+            goto done;
+#define WORD(a,v) if (vf2_model2a_write_u32(&m[i], (a), (v)) != VF2_OK) goto done
+#define BYTE(a,v) if (write_byte(&m[i], (a), (v)) != VF2_OK) goto done
+        BYTE(0x500030u, 17u);
+        BYTE(0x500054u, 2u);
+        BYTE(0x50002bu, 9u);
+        BYTE(0x500031u, 5u);
+        WORD(0x500804u, FIGHTER_A);
+        WORD(0x500808u, FIGHTER_B);
+        WORD(FIGHTER_A, kind == 2u ? 4u : 0u);
+        WORD(FIGHTER_A + 0x1a4u, kind == 0u ? 1u << 27 : kind < 3u ? 2u : 0u);
+        WORD(FIGHTER_A + 0x5b4u, 0x02000000u);
+        BYTE(FIGHTER_A + 0x840u, 1u);
+        WORD(FIGHTER_A + 0x18u, 0x3f800000u);
+        WORD(FIGHTER_A + 0x20u, 0x3f800000u);
+        WORD(FIGHTER_A + 0x2cu, 0x3e4ccccdu);
+        WORD(FIGHTER_A + 0x34u, 0x3ecccccd);
+        WORD(FIGHTER_A + 0x5c8u, 0x3dcccccd);
+        WORD(FIGHTER_A + 0x5d0u, 0x3e4ccccdu);
+        WORD(FIGHTER_A + 0x5d8u, 0x3f800000u);
+        WORD(0x50a000u, 0x3c888889u);
+        WORD(0x50a004u, 0x3f800000u);
+        WORD(0x50a008u, 0x3f800000u);
+#undef WORD
+#undef BYTE
+    }
+    status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
+                                               &state, kind == 4u ? 0x14414u : ret, 1u, &report);
+    result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
+             report.reference_instructions_executed == report.native_recovered_instructions &&
+             device[0].commands == device[1].commands;
+done:
+    if (!result)
+        fprintf(stderr, "motion %x case=%u: status=%d, %s+%zx %llx/%llx\n",
+                entry, kind, status, report.diff.component, report.diff.first_offset,
+                (unsigned long long)report.diff.expected_value,
+                (unsigned long long)report.diff.actual_value);
+    for (unsigned i = 0u; i < 2u; ++i) vf2_model2a_shutdown(&m[i]);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     static const struct result_case cases[] = {
@@ -561,8 +633,10 @@ int main(int argc, char **argv)
     result &= run_joint(rom, rom_size, tables, tables_size, 2u, 0, 1, 0);
     result &= run_joint(rom, rom_size, tables, tables_size, 2u, 0, 1, 1);
     result &= run_joint(rom, rom_size, tables, tables_size, 5u, 1, 0, 0);
+    for (unsigned kind = 0u; kind < 5u; ++kind)
+        result &= run_motion(rom, rom_size, tables, tables_size, kind);
     if (result) printf("Stage 2 result pose and camera: %zu ROM differential cases passed\n",
-                       sizeof(cases) / sizeof(cases[0]) + sizeof(orbits) / sizeof(orbits[0]) + 28u);
+                       sizeof(cases) / sizeof(cases[0]) + sizeof(orbits) / sizeof(orbits[0]) + 33u);
     free(tables);
     free(rom);
     free(data);

@@ -1,6 +1,8 @@
 typedef struct vf2_player_17710_plan {
     uint32_t player;
     uint16_t status_value;
+    uint32_t rotation;
+    bool rotate_pose;
     uint64_t instruction_count;
     vf2_i960_compare_result compare_result;
     bool write_status;
@@ -32,7 +34,8 @@ static vf2_i960_compare_result player_17710_compare_signed(
 static vf2_status player_prepare_17710(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu,
-    vf2_player_17710_plan *plan
+    vf2_player_17710_plan *plan,
+    bool live
 )
 {
     const uint32_t player = cpu != NULL
@@ -79,6 +82,11 @@ static vf2_status player_prepare_17710(
         return status;
     }
 
+    if (live) {
+        plan->update_compare = true;
+        plan->compare_result = VF2_I960_COMPARE_NONE;
+    }
+
     r9 = (uint32_t)(int32_t)(int16_t)word;
     plan->instruction_count = UINT64_C(4);
 
@@ -113,11 +121,13 @@ static vf2_status player_prepare_17710(
 
     ++plan->instruction_count;
     if ((player_state & (UINT32_C(1) << 27u)) != 0u) {
+        if (live) plan->compare_result = VF2_I960_COMPARE_EQUAL;
         goto early_return;
     }
 
     plan->instruction_count += UINT64_C(2);
     if ((player_flags & (UINT32_C(1) << 22u)) != 0u) {
+        if (live) plan->compare_result = VF2_I960_COMPARE_EQUAL;
         goto early_return;
     }
 
@@ -131,6 +141,7 @@ static vf2_status player_prepare_17710(
         }
         plan->instruction_count += UINT64_C(2);
         if (UINT32_C(10) > (uint32_t)word) {
+            if (live) plan->compare_result = VF2_I960_COMPARE_GREATER;
             goto early_return;
         }
         ++plan->instruction_count;
@@ -147,11 +158,13 @@ static vf2_status player_prepare_17710(
 
     plan->instruction_count += UINT64_C(3);
     if ((player_state & UINT32_C(0x00001010)) == UINT32_C(0x00001010)) {
+        if (live) plan->compare_result = VF2_I960_COMPARE_EQUAL;
         goto early_return;
     }
 
     ++plan->instruction_count;
     if ((player_state & (UINT32_C(1) << 14u)) != 0u) {
+        if (live) plan->compare_result = VF2_I960_COMPARE_EQUAL;
         goto early_return;
     }
 
@@ -163,6 +176,7 @@ static vf2_status player_prepare_17710(
             if ((opponent_state & (UINT32_C(1) << 8u)) != 0u) {
                 ++plan->instruction_count;
                 if ((opponent_state & (UINT32_C(1) << 4u)) != 0u) {
+                    if (live) plan->compare_result = VF2_I960_COMPARE_EQUAL;
                     goto early_return;
                 }
             }
@@ -208,6 +222,7 @@ static vf2_status player_prepare_17710(
     if ((player_state & (UINT32_C(1) << 1u)) != 0u) {
         ++plan->instruction_count;
         if ((opponent_state & (UINT32_C(1) << 15u)) != 0u) {
+            if (live) plan->compare_result = VF2_I960_COMPARE_EQUAL;
             goto early_return;
         }
         ++plan->instruction_count;
@@ -318,7 +333,11 @@ path_1786c: {
     ++plan->instruction_count;
     compare = player_17710_compare_signed((int32_t)r9, negative_limit);
     ++plan->instruction_count;
-    if (compare != VF2_I960_COMPARE_EQUAL) {
+    if (live) {
+        if (compare != VF2_I960_COMPARE_LESS)
+            compare = (int32_t)r9 <= (int32_t)r7
+                ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_GREATER;
+    } else if (compare != VF2_I960_COMPARE_EQUAL) {
         compare = player_17710_compare_signed((int32_t)r9, (int32_t)r7);
     }
     ++plan->instruction_count;
@@ -328,6 +347,7 @@ path_1786c: {
     if (compare != VF2_I960_COMPARE_EQUAL) {
         ++plan->instruction_count;
         if (r5 != 0u) {
+            if (live) plan->compare_result = VF2_I960_COMPARE_LESS;
             goto early_return;
         }
         ++plan->instruction_count;
@@ -364,17 +384,21 @@ path_17898: {
     }
     ++plan->instruction_count;
     ++plan->instruction_count;
-    if ((player_flags & (UINT32_C(1) << 2u)) == 0u) {
-        return VF2_ERROR_UNSUPPORTED;
+    if ((player_flags & (UINT32_C(1) << 2u)) != 0u) {
+        status = player_read_u8(machine, player + UINT32_C(0x0840), &gate);
+        if (status != VF2_OK) {
+            return status;
+        }
+        plan->instruction_count += UINT64_C(2);
     }
-    status = player_read_u8(machine, player + UINT32_C(0x0840), &gate);
-    if (status != VF2_OK) {
-        return status;
-    }
-    ++plan->instruction_count;
-    ++plan->instruction_count;
     if ((gate & UINT8_C(1)) == 0u) {
-        return VF2_ERROR_UNSUPPORTED;
+        if (!live) return VF2_ERROR_UNSUPPORTED;
+        plan->rotate_pose = true;
+        plan->rotation = r9;
+        plan->compare_result = VF2_I960_COMPARE_NONE;
+        plan->instruction_count += UINT64_C(19);
+    } else if (live) {
+        plan->compare_result = VF2_I960_COMPARE_EQUAL;
     }
 
     status = player_read_u16(machine, player + UINT32_C(0x0026), &word);
@@ -447,7 +471,7 @@ static vf2_status player_execute_17710(
     /* Keep the earlier exact observed helper linked while remapping the
      * downstream dispatcher call to this generalized planner. */
     (void)player_execute_17710_fast_exit;
-    status = player_prepare_17710(machine, cpu, &plan);
+    status = player_prepare_17710(machine, cpu, &plan, false);
 
     if (status != VF2_OK) {
         return status;

@@ -579,6 +579,8 @@ static vf2_status player_prepare_4b640(
     }
     plan->instruction_count += UINT64_C(2);
     if ((runtime_flags & (UINT32_C(1) << 24u)) != 0u) {
+        plan->update_compare = 1u;
+        plan->compare_result = VF2_I960_COMPARE_EQUAL;
         goto finish;
     }
 
@@ -588,6 +590,8 @@ static vf2_status player_prepare_4b640(
     }
     plan->instruction_count += UINT64_C(3);
     if (mode == UINT8_C(8)) {
+        plan->update_compare = 1u;
+        plan->compare_result = VF2_I960_COMPARE_EQUAL;
         goto finish;
     }
     plan->instruction_count += UINT64_C(2);
@@ -598,6 +602,8 @@ static vf2_status player_prepare_4b640(
         }
         plan->instruction_count += UINT64_C(3);
         if (submode < UINT8_C(6)) {
+            plan->update_compare = 1u;
+            plan->compare_result = VF2_I960_COMPARE_LESS;
             goto finish;
         }
         plan->instruction_count += UINT64_C(2);
@@ -628,6 +634,8 @@ static vf2_status player_prepare_4b640(
             }
             plan->instruction_count += UINT64_C(3);
             if (mode_gate == UINT8_C(6)) {
+                plan->update_compare = 1u;
+                plan->compare_result = VF2_I960_COMPARE_EQUAL;
                 goto finish;
             }
         }
@@ -842,6 +850,8 @@ after_tables:
             return status;
         }
         plan->final_g[0] = next_state;
+        plan->compare_result = next_state == 0u ? VF2_I960_COMPARE_EQUAL :
+                                                VF2_I960_COMPARE_LESS;
         plan->instruction_count += UINT64_C(2) +
             (next_state == 0u ? UINT64_C(2) : UINT64_C(15));
         ++plan->nested_calls;
@@ -920,12 +930,10 @@ static vf2_status player_apply_4b640(
     }
     cpu->procedure_calls += plan->nested_calls;
     cpu->procedure_returns += plan->nested_returns;
-    if (cpu->maximum_local_frame_depth <
-        cpu->local_frame_depth + (plan->nested_calls >= UINT64_C(2) ? 2u : 1u)) {
-        cpu->maximum_local_frame_depth =
-            cpu->local_frame_depth +
-            (plan->nested_calls >= UINT64_C(2) ? 2u : 1u);
-    }
+    const unsigned added_depth = plan->first_publish.instruction_count != 0u ? 2u :
+                                 plan->nested_calls != 0u ? 1u : 0u;
+    if (cpu->maximum_local_frame_depth < cpu->local_frame_depth + added_depth)
+        cpu->maximum_local_frame_depth = cpu->local_frame_depth + added_depth;
 
     cpu->executed_instructions += plan->instruction_count - UINT64_C(2);
     cpu->ip = UINT32_C(0x0004b7ac);

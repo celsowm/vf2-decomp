@@ -264,7 +264,7 @@ static vf2_status vf2_hybrid_i960_run_tail_17710(
 
         /* Prepare once without mutation to distinguish a real TGP fall-through
          * from an ordinary scalar path whose caller supplied a short budget. */
-        status = player_prepare_17710(machine, cpu, &recognition);
+        status = player_prepare_17710(machine, cpu, &recognition, false);
         if (status == VF2_OK) {
             status = player_execute_17710(machine, cpu, options->max_steps);
             if (status == VF2_OK) {
@@ -316,7 +316,7 @@ static vf2_status vf2_hybrid_i960_run_tail_1791c(
         cpu->ip == VF2_PLAYER_1791C_ENTRY &&
         options->stop_address == VF2_PLAYER_1791C_STOP &&
         options->trace_callback == NULL) {
-        status = player_execute_1791c(machine, cpu, options->max_steps);
+        status = player_execute_1791c(machine, cpu, options->max_steps, false);
         if (status == VF2_OK) {
             player_bridge_result(result, cpu, start_count);
             return VF2_OK;
@@ -396,20 +396,42 @@ vf2_status vf2_stage_two_player_semantic_leaf(vf2_model2a *m, vf2_i960_cpu *cpu)
         return player_execute_28178_stream(m, cpu, 0u, NULL);
     case UINT32_C(0x00017710): {
         vf2_player_17710_plan plan;
-        vf2_status status = player_prepare_17710(m, cpu, &plan);
-
-        if (status == VF2_OK) {
-            status = player_execute_17710(m, cpu, 0u);
-        } else if (status == VF2_ERROR_UNSUPPORTED) {
-            status = player_execute_17710_rotation(m, cpu, 0u);
+        const bool live = cpu->local_frame_depth == 3u;
+        vf2_status status = player_prepare_17710(m, cpu, &plan, live);
+        if (status == VF2_OK && plan.rotate_pose) {
+            const uint32_t port = cpu->registers[27] + cpu->registers[28];
+            uint32_t base[2], position[2], reply[2];
+            if (port != 0x884000u) return VF2_ERROR_UNSUPPORTED;
+            for (unsigned i = 0u; i < 2u && status == VF2_OK; ++i) {
+                status = vf2_model2a_read_u32(m, plan.player + 0x1f4u + 8u * i, &base[i]);
+                if (status == VF2_OK)
+                    status = vf2_model2a_read_u32(m, plan.player + 0x18u + 8u * i, &position[i]);
+            }
+            if (status == VF2_OK) status = vf2_model2a_write_u32(m, port, 0x2d805b5bu);
+            if (status == VF2_OK) status = vf2_model2a_write_u32(m, port, plan.rotation);
+            for (unsigned i = 0u; i < 2u && status == VF2_OK; ++i) {
+                const float delta = player_planar_rotation_float(position[i]) -
+                                    player_planar_rotation_float(base[i]);
+                status = vf2_model2a_write_u32(m, port, player_planar_rotation_bits(delta));
+            }
+            for (unsigned i = 0u; i < 2u && status == VF2_OK; ++i)
+                status = vf2_model2a_read_u32(m, port, &reply[i]);
+            for (unsigned i = 0u; i < 2u && status == VF2_OK; ++i) {
+                const float rotated = player_planar_rotation_float(base[i]) +
+                                      player_planar_rotation_float(reply[i]);
+                status = vf2_model2a_write_u32(m, plan.player + 0x18u + 8u * i,
+                                              player_planar_rotation_bits(rotated));
+            }
         }
         if (status == VF2_OK) {
-            player_pose_final_set_compare(cpu, VF2_I960_COMPARE_NONE);
+            status = player_apply_17710(m, cpu, &plan);
+            if (status == VF2_OK && !live)
+                player_pose_final_set_compare(cpu, VF2_I960_COMPARE_NONE);
         }
         return status;
     }
     case UINT32_C(0x0001791c): {
-        const vf2_status status = player_execute_1791c(m, cpu, 0u);
+        const vf2_status status = player_execute_1791c(m, cpu, 0u, cpu->local_frame_depth == 3u);
         if (status == VF2_OK) {
             player_pose_final_set_compare(cpu, VF2_I960_COMPARE_NONE);
         }

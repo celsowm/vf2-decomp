@@ -7541,11 +7541,7 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
         const uint32_t entry = cpu->ip;
         if (entry == 0x17710u ||
             entry == 0x1791cu || entry == 0x4b640u) {
-            uint8_t phase = 0u;
-            status = vf2_model2a_read(machine, 0x500030u, &phase, 1u);
-            if (status == VF2_OK)
-                status = phase == 9u ? vf2_stage_two_player_semantic_leaf(machine, cpu) :
-                                       VF2_ERROR_UNSUPPORTED;
+            status = vf2_stage_two_player_semantic_leaf(machine, cpu);
         }
         else if (entry == 0x1ab74u)
             status = vf2_stage_two_active_animation_prefix(machine, cpu);

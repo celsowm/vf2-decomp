@@ -16,6 +16,8 @@ typedef struct vf2_player_1791c_plan {
     uint32_t secondary_factor;
     uint32_t delta[3];
     uint32_t final_flat_port_value;
+    uint32_t norm_args[2][2];
+    int query_main_velocity;
     uint64_t instruction_count;
 } vf2_player_1791c_plan;
 
@@ -62,7 +64,8 @@ static vf2_status player_1791c_length2(
 static vf2_status player_prepare_1791c(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu,
-    vf2_player_1791c_plan *plan
+    vf2_player_1791c_plan *plan,
+    const uint32_t *actual_norms
 )
 {
     const uint32_t player = cpu != NULL
@@ -261,12 +264,16 @@ static vf2_status player_prepare_1791c(
 
     plan->instruction_count = UINT64_C(18);
     if ((player_state & (UINT32_C(1) << 4u)) == 0u) {
+        plan->query_main_velocity = 1;
+        plan->norm_args[0][0] = plan->velocity[0];
+        plan->norm_args[0][1] = plan->velocity[2];
         status = player_1791c_length2(
             plan->velocity[0], plan->velocity[2], &length_bits
         );
         if (status != VF2_OK) {
             return status;
         }
+        if (actual_norms != NULL) length_bits = actual_norms[0];
         length = player_1791c_float(length_bits);
         plan->instruction_count += UINT64_C(8);
         if (length <= first_limit) {
@@ -286,12 +293,15 @@ static vf2_status player_prepare_1791c(
     }
 
     plan->final_flat_port_value = plan->secondary_z;
+    plan->norm_args[1][0] = plan->secondary_x;
+    plan->norm_args[1][1] = plan->secondary_z;
     status = player_1791c_length2(
         plan->secondary_x, plan->secondary_z, &length_bits
     );
     if (status != VF2_OK) {
         return status;
     }
+    if (actual_norms != NULL) length_bits = actual_norms[1];
     length = player_1791c_float(length_bits);
     plan->instruction_count += UINT64_C(8);
     if (length <= second_limit) {
@@ -462,17 +472,34 @@ static vf2_status player_apply_1791c(
 static vf2_status player_execute_1791c(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu,
-    uint64_t max_steps
+    uint64_t max_steps,
+    bool live_device
 )
 {
     vf2_player_1791c_plan plan;
-    vf2_status status = player_prepare_1791c(machine, cpu, &plan);
+    vf2_status status = player_prepare_1791c(machine, cpu, &plan, NULL);
 
     if (status != VF2_OK) {
         return status;
     }
     if (max_steps != 0u && max_steps < plan.instruction_count) {
         return VF2_ERROR_UNSUPPORTED;
+    }
+    if (live_device && machine->copro_read_callback != NULL &&
+        machine->copro_write_callback != NULL) {
+        uint32_t actual_norms[2] = {0u, 0u};
+        /* The hardware norm uses its square-root table. Replan with the
+         * returned values rather than assuming host sqrtf rounds identically. */
+        for (unsigned i = plan.query_main_velocity ? 0u : 1u; i < 2u; ++i) {
+            status = vf2_model2a_write_u32(machine, plan.port, VF2_PLAYER_1791C_LENGTH_COMMAND);
+            for (unsigned j = 0u; j < 2u && status == VF2_OK; ++j)
+                status = vf2_model2a_write_u32(machine, plan.port, plan.norm_args[i][j]);
+            if (status == VF2_OK)
+                status = vf2_model2a_read_u32(machine, plan.port, &actual_norms[i]);
+            if (status != VF2_OK) return status;
+        }
+        status = player_prepare_1791c(machine, cpu, &plan, actual_norms);
+        if (status != VF2_OK) return status == VF2_ERROR_UNSUPPORTED ? VF2_ERROR_INVALID_ARGUMENT : status;
     }
     return player_apply_1791c(machine, cpu, &plan);
 }
