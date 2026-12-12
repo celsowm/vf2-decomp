@@ -2447,13 +2447,13 @@ static void test_scheduler_selects_coli_entry_at_index10(void) {
     CHECK(report.recovered_procedure_returns == UINT64_C(2));
     CHECK(cpu.ip == UINT32_C(0x000221e8));
 
-    /* The fa_coli body is admitted only for the measured PUNCH-driven
-     * warm shape (bit 5 clear, live fighters, 9214/18/19). The synthetic
-     * zeroed registry has no fighter objects, so the next step must still
-     * fail closed instead of entering an unmeasured body. */
+    /* The fa_coli body is translated (fight_frame_coli.c). The synthetic
+     * zeroed registry has no fighter objects, so both fighter pointers
+     * are 0 and the body's first store into fighter 0's sphere table
+     * (+0xd00) lands in the ROM: the step fails there, as the ROM would. */
     memset(&report, 0, sizeof(report));
     CHECK(vf2_native_runtime_step(&machine, &cpu, &state, &report) ==
-          VF2_ERROR_UNSUPPORTED);
+          VF2_ERROR_OUT_OF_BOUNDS);
 
     vf2_model2a_shutdown(&machine);
     free(rom);

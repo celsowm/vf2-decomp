@@ -143,6 +143,7 @@ add_library(vf2_core STATIC
     src/recovered/fight_frame_record.c
     src/recovered/fight_frame_victory.c
     src/recovered/fight_frame_hud.c
+    src/recovered/fight_frame_coli.c
     src/recovered/fight_frame_command.c
     src/recovered/fight_frame_scroll.c
     src/recovered/task_registry.c

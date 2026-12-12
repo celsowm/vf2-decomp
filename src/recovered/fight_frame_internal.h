@@ -208,6 +208,13 @@ void fr_record_task(fr_ctx *x);
 int fr_record_task_supported(fr_ctx *x);
 vf2_status fr_record_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
 
+/* fight_frame_coli.c: fa_coli, the collision task 0x221e8. Supported
+ * when 0x508000 bit 5 is set or neither fighter is attacking; the check
+ * writes nothing. */
+void fr_coli_task_221e8(fr_ctx *x);
+int fr_coli_task_supported(fr_ctx *x);
+vf2_status fr_coli_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
+
 /* Selector 9 phase 2, the round setup (fight_frame_round.c). */
 int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_round_dispatch_a6c0(vf2_model2a *m, vf2_i960_cpu *cpu);
