@@ -673,6 +673,15 @@ if(VF2_BUILD_TESTS)
         SKIP_RETURN_CODE 77
         TIMEOUT 900)
 
+    add_executable(vf2_m68k_b0_c0_general_tests tests/m68k/test_b0_c0_general.c)
+    target_link_libraries(vf2_m68k_b0_c0_general_tests PRIVATE vf2_core)
+    vf2_set_project_warnings(vf2_m68k_b0_c0_general_tests)
+    add_test(NAME vf2_m68k_b0_c0_general
+        COMMAND vf2_m68k_b0_c0_general_tests "${VF2_ROM_DIR}")
+    set_tests_properties(vf2_m68k_b0_c0_general PROPERTIES
+        SKIP_RETURN_CODE 77
+        TIMEOUT 1500)
+
     # ROM-free exact AD21 00 branch regression: valid header first
     # vacant descriptor versus neighboring selector and bad header.
     add_executable(vf2_m68k_ad21_frame342_rom_free

@@ -5579,8 +5579,478 @@ static vf2_status sound_board_b0_181c_interpreter_bridge(
     return VF2_OK;
 }
 
+/* ---- B0-class table arms (ROM 0x13CA jump table), v0885 ----------
+ * Native C for the remaining B0 arms. Every arm runs inside a
+ * transaction: the board RAM and SCSP are snapshotted first and put
+ * back on any refusal, so a bus access the C will not model (a read
+ * outside RAM, ROM or the SCSP slot area, a word/long read at an odd
+ * address) leaves the board exactly as it was. A6 is 0x1000 and A5
+ * the SCSP base, as the drain sets them; A0 is the matching command
+ * descriptor. Proven against the 68000 by vf2_m68k_b0_general. */
+
+typedef struct sound_b0_snapshot {
+    uint8_t ram[VF2_SOUND_RAM_BYTES];
+    vf2_scsp scsp;
+    uint16_t control;
+} sound_b0_snapshot;
+
+static vf2_status sound_b0_rd8(
+    vf2_sound_board *board, uint32_t address, uint8_t *value
+)
+{
+    address &= UINT32_C(0x00ffffff);
+    if (address >= VF2_SCSP_CPU_BASE &&
+        address < VF2_SCSP_CPU_BASE + VF2_SCSP_REGISTER_BYTES) {
+        /* Slot registers only: the common block has read effects. */
+        if (address - VF2_SCSP_CPU_BASE >= 0x400u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        *value = board->scsp.registers[address - VF2_SCSP_CPU_BASE];
+        return VF2_OK;
+    }
+    if (address == VF2_SCSP_CONTROL_BASE ||
+        address == VF2_SCSP_CONTROL_BASE + 1u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    return vf2_sound_board_read_u8(board, address, value) == VF2_OK
+        ? VF2_OK : VF2_ERROR_UNSUPPORTED;
+}
+
+static vf2_status sound_b0_rd16(
+    vf2_sound_board *board, uint32_t address, uint16_t *value
+)
+{
+    uint8_t hi = 0u;
+    uint8_t lo = 0u;
+    if ((address & 1u) != 0u ||
+        sound_b0_rd8(board, address, &hi) != VF2_OK ||
+        sound_b0_rd8(board, address + 1u, &lo) != VF2_OK) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    *value = (uint16_t)(((uint16_t)hi << 8u) | lo);
+    return VF2_OK;
+}
+
+static vf2_status sound_b0_rd32(
+    vf2_sound_board *board, uint32_t address, uint32_t *value
+)
+{
+    uint16_t hi = 0u;
+    uint16_t lo = 0u;
+    if (sound_b0_rd16(board, address, &hi) != VF2_OK ||
+        sound_b0_rd16(board, address + 2u, &lo) != VF2_OK) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    *value = ((uint32_t)hi << 16u) | lo;
+    return VF2_OK;
+}
+
+static vf2_status sound_b0_wr8(
+    vf2_sound_board *board, uint32_t address, uint8_t value
+)
+{
+    address &= UINT32_C(0x00ffffff);
+    if (address < VF2_SOUND_RAM_BYTES) {
+        board->sound_ram[address] = value;
+        return VF2_OK;
+    }
+    if (address >= VF2_SCSP_CPU_BASE &&
+        address < VF2_SCSP_CPU_BASE + VF2_SCSP_REGISTER_BYTES) {
+        return vf2_scsp_write_u8(&board->scsp,
+                                 address - VF2_SCSP_CPU_BASE, value) ==
+            VF2_OK ? VF2_OK : VF2_ERROR_UNSUPPORTED;
+    }
+    return VF2_ERROR_UNSUPPORTED;
+}
+
+/* d(a5,d4.w): SCSP base plus the sign-extended slot word. */
+static uint32_t sound_b0_slot(uint16_t d4, uint32_t offset)
+{
+    return (uint32_t)((int32_t)VF2_SCSP_CPU_BASE +
+                      (int32_t)(int16_t)d4 + (int32_t)offset);
+}
+
+#define B0_TRY(expr) do { if ((expr) != VF2_OK) { \
+    return VF2_ERROR_UNSUPPORTED; } } while (0)
+
+/* 0x15DE (01) and 0x164C (02): channel octave/level nibble, then the
+ * same merge into SCSP slot +0x13 of every live voice on the channel.
+ * D6 is shifted in place for every matching voice, as the ROM does. */
+static vf2_status sound_b0_arm_slot13(
+    vf2_sound_board *board, uint8_t arg, int high
+)
+{
+    uint8_t *ram = board->sound_ram;
+    const uint32_t table = high ? 0x4220u : 0x4240u;
+    uint8_t d6 = arg;
+    const uint8_t value = (uint8_t)((arg >> 4u) & 7u);
+    const uint8_t ch = (uint8_t)(ram[VF2_SOUND_CURRENT_COMMAND] & 0x0fu);
+    uint8_t d2 = ram[table + ch];
+    unsigned i;
+    if ((uint8_t)(d2 & 0x7fu) == value) {
+        return VF2_OK;
+    }
+    ram[table + ch] = (uint8_t)((d2 & 0x80u) | value);
+    for (i = 0u; i < 32u; ++i) {
+        const uint8_t *voice = ram + VF2_SOUND_VOICE_TABLE_BASE + i * 16u;
+        uint16_t d4;
+        uint8_t d5 = 0u;
+        if (voice[4] != ch || (voice[2] & 0x7fu) == 0u) {
+            continue;
+        }
+        d4 = read_be16(voice);
+        B0_TRY(sound_b0_rd8(board, sound_b0_slot(d4, 0x13u), &d5));
+        if (high) {
+            d6 = (uint8_t)((uint8_t)(d6 << 1u) & 0xe0u);
+            d5 = (uint8_t)((d5 & 0x1fu) | d6);
+        } else {
+            d6 = (uint8_t)((d6 >> 4u) & 7u);
+            d5 = (uint8_t)((d5 & 0xf8u) | d6);
+        }
+        B0_TRY(sound_b0_wr8(board, sound_b0_slot(d4, 0x13u), d5));
+    }
+    return VF2_OK;
+}
+
+/* 0x16BA (07): descriptor level, scaled by $151F unless bit 0 of
+ * descriptor[0] is set, then the per-voice total level at +0x0D. */
+static vf2_status sound_b0_arm_level(
+    vf2_sound_board *board, uint32_t descriptor, uint8_t arg
+)
+{
+    uint8_t *ram = board->sound_ram;
+    uint8_t *desc = ram + descriptor;
+    uint8_t d0 = (uint8_t)(arg << 1u);
+    uint16_t scale = 0xffu;
+    uint16_t product;
+    unsigned i;
+    if (d0 != 0u) {
+        ++d0;
+    }
+    desc[3] = d0;
+    if ((desc[0] & 1u) == 0u) {
+        scale = ram[VF2_SOUND_SHARED_FACTOR_151F];
+    }
+    product = (uint16_t)(((uint32_t)d0 * scale) >> 8u);
+    d0 = (uint8_t)product;
+    if (product != 0u) {
+        ++d0;
+    }
+    desc[0x0a] = d0;
+    for (i = 0u; i < 32u; ++i) {
+        const uint8_t *voice = ram + VF2_SOUND_VOICE_TABLE_BASE + i * 16u;
+        const uint8_t ch = (uint8_t)(ram[VF2_SOUND_CURRENT_COMMAND] & 0x0fu);
+        uint32_t level;
+        uint16_t d4;
+        if ((voice[2] & 0x40u) == 0u || voice[4] != ch) {
+            continue;
+        }
+        level = (uint32_t)voice[8] * desc[0x0a];
+        d4 = read_be16(voice);
+        if (level == 0u) {
+            B0_TRY(sound_b0_wr8(board, sound_b0_slot(d4, 0x0du), 0xffu));
+        } else {
+            uint8_t d6 = (uint8_t)~(uint8_t)(level >> 8u);
+            d6 = (uint8_t)(d6 >> 1u);
+            B0_TRY(sound_b0_wr8(board, sound_b0_slot(d4, 0x0du), d6));
+        }
+    }
+    return VF2_OK;
+}
+
+/* 0x174C (0A): byte from the table at 0x179C into descriptor[6] and
+ * the low five bits of slot +0x16. D2 is the channel for the compare
+ * but is reloaded with the voice flags on every channel match; the
+ * ROM compares later voices against that, and so does the C. */
+static vf2_status sound_b0_arm_slot16(
+    vf2_sound_board *board, uint32_t descriptor, uint8_t arg
+)
+{
+    uint8_t *ram = board->sound_ram;
+    uint8_t d1 = 0u;
+    uint8_t d2 = (uint8_t)(ram[VF2_SOUND_CURRENT_COMMAND] & 0x0fu);
+    unsigned i;
+    /* MOVE.B $4A(PC,D0.W): a PC-relative read, so it comes from
+     * the program image, like the stepper's program-space fetch. */
+    {
+        const size_t at = 0x179cu + (size_t)(arg & 0x7fu);
+        if (board->audio_rom == NULL || at >= board->audio_rom_size) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        d1 = board->audio_rom[at];
+    }
+    ram[descriptor + 6u] = d1;
+    for (i = 0u; i < 32u; ++i) {
+        const uint8_t *voice = ram + VF2_SOUND_VOICE_TABLE_BASE + i * 16u;
+        uint16_t d4;
+        uint8_t d5 = 0u;
+        if (voice[4] != d2) {
+            continue;
+        }
+        d2 = (uint8_t)(voice[2] & 0x7fu);
+        if (d2 == 0u) {
+            continue;
+        }
+        d4 = read_be16(voice);
+        B0_TRY(sound_b0_rd8(board, sound_b0_slot(d4, 0x16u), &d5));
+        d5 = (uint8_t)((d5 & 0xe0u) | d1);
+        B0_TRY(sound_b0_wr8(board, sound_b0_slot(d4, 0x16u), d5));
+    }
+    return VF2_OK;
+}
+
+/* 0x18B6 (20): copy 160 bytes of a ROM preset over the command
+ * descriptors at 0x4000, then rescale the first ten levels. */
+static vf2_status sound_b0_arm_preset(vf2_sound_board *board, uint8_t arg)
+{
+    uint8_t *ram = board->sound_ram;
+    uint32_t source = 0u;
+    unsigned i;
+    B0_TRY(sound_b0_rd32(board, 0x603066u + (uint32_t)(arg & 0x0fu) * 4u,
+                         &source));
+    for (i = 0u; i < 0xa0u; ++i) {
+        uint8_t b = 0u;
+        B0_TRY(sound_b0_rd8(board, source + i, &b));
+        ram[VF2_SOUND_COMMAND_DESCRIPTOR_BASE + i] = b;
+    }
+    for (i = 0u; i < 10u; ++i) {
+        uint8_t *e = ram + VF2_SOUND_COMMAND_DESCRIPTOR_BASE + i * 16u;
+        uint16_t scale = 0xffu;
+        uint8_t d2;
+        if ((e[0] & 1u) == 0u) {
+            scale = ram[VF2_SOUND_SHARED_FACTOR_151F];
+        }
+        d2 = (uint8_t)(((uint32_t)e[3] * scale) >> 8u);
+        if (d2 != 0u) {
+            ++d2;
+        }
+        e[0x0a] = d2;
+    }
+    return VF2_OK;
+}
+
+/* 0x1912 (29), 0x194A (2A), 0x1986 (2B): per-channel fields of all
+ * 21 descriptor rows from 0x4000 (one past the drain's 20). D0 is
+ * reworked in place on every match in 2A and 2B, as in the ROM. */
+static void sound_b0_arm_rows(vf2_sound_board *board, uint8_t arg,
+                              unsigned which)
+{
+    uint8_t *ram = board->sound_ram;
+    const uint8_t ch = (uint8_t)(ram[VF2_SOUND_CURRENT_COMMAND] & 0x0fu);
+    uint8_t d0 = arg;
+    unsigned i;
+    if (which == 0u) {
+        d0 = (uint8_t)((uint8_t)((arg & 0x0fu) << 3u) |
+                       ((arg & 0x70u) >> 4u));
+    }
+    for (i = 0u; i < 21u; ++i) {
+        uint8_t *e = ram + VF2_SOUND_COMMAND_DESCRIPTOR_BASE + i * 16u;
+        if (e[1] != ch) {
+            continue;
+        }
+        if (which == 0u) {
+            e[0x0d] = d0;
+        } else if (which == 1u) {
+            d0 = (uint8_t)(((d0 & 0x7fu) >> 4u) & 7u);
+            e[0x0c] = (uint8_t)((e[0x0c] & 0x78u) | d0);
+        } else {
+            d0 = (uint8_t)((uint8_t)((d0 & 0x0fu) << 3u) & 0x78u);
+            e[0x0c] = (uint8_t)((e[0x0c] & 7u) | d0);
+        }
+    }
+}
+
+/* 0x19C2 (2C): DSP program load. Every slot's +0x0D is parked at
+ * 0xFF (old values kept at 0x4250), 0x500 bytes of a ROM program (or
+ * zeros for 0x7F) go to SCSP 0x700, then the levels come back. */
+static vf2_status sound_b0_arm_dsp(vf2_sound_board *board, uint8_t arg)
+{
+    uint8_t *ram = board->sound_ram;
+    const uint16_t d0 = (uint16_t)(arg & 0x7fu);
+    unsigned i;
+    for (i = 0u; i < 32u; ++i) {
+        uint8_t b = 0u;
+        B0_TRY(sound_b0_rd8(board, VF2_SCSP_CPU_BASE + i * 0x20u + 0x0du,
+                            &b));
+        ram[0x4250u + i] = b;
+        B0_TRY(sound_b0_wr8(board, VF2_SCSP_CPU_BASE + i * 0x20u + 0x0du,
+                            0xffu));
+    }
+    if (d0 == 0x7fu) {
+        for (i = 0u; i < 0x500u; ++i) {
+            B0_TRY(sound_b0_wr8(board, VF2_SCSP_CPU_BASE + 0x700u + i, 0u));
+        }
+    } else {
+        uint16_t max = 0u;
+        B0_TRY(sound_b0_rd16(board, 0x60493eu, &max));
+        if ((int16_t)d0 <= (int16_t)max) {
+            uint32_t source = 0u;
+            B0_TRY(sound_b0_rd32(board, 0x604940u + (uint32_t)d0 * 4u,
+                                 &source));
+            for (i = 0u; i < 0x500u; ++i) {
+                uint8_t b = 0u;
+                B0_TRY(sound_b0_rd8(board, source + i, &b));
+                B0_TRY(sound_b0_wr8(board,
+                                    VF2_SCSP_CPU_BASE + 0x700u + i, b));
+            }
+        }
+    }
+    for (i = 0u; i < 32u; ++i) {
+        B0_TRY(sound_b0_wr8(board, VF2_SCSP_CPU_BASE + i * 0x20u + 0x0du,
+                            ram[0x4250u + i]));
+    }
+    return VF2_OK;
+}
+
+/* 0x1A48 (2D): sixteen bytes of a ROM row into slot +0x17 of
+ * slots 0..15. */
+static vf2_status sound_b0_arm_slot17_row(vf2_sound_board *board,
+                                          uint8_t arg)
+{
+    const uint16_t d0 = (uint16_t)(arg & 0x7fu);
+    uint16_t max = 0u;
+    uint32_t source = 0u;
+    unsigned i;
+    B0_TRY(sound_b0_rd16(board, 0x605368u, &max));
+    if ((int16_t)d0 > (int16_t)max) {
+        return VF2_OK;
+    }
+    B0_TRY(sound_b0_rd32(board, 0x60536au + (uint32_t)d0 * 4u, &source));
+    for (i = 0u; i < 16u; ++i) {
+        uint8_t b = 0u;
+        B0_TRY(sound_b0_rd8(board, source + i, &b));
+        B0_TRY(sound_b0_wr8(board, VF2_SCSP_CPU_BASE + i * 0x20u + 0x17u,
+                            b));
+    }
+    return VF2_OK;
+}
+
+/* 0x1A76 (2E) and 0x1A9A (2F): the channel's own slot +0x17, high
+ * three bits from the argument or low five from the 0x179C table. */
+static vf2_status sound_b0_arm_slot17(vf2_sound_board *board, uint8_t arg,
+                                      int high)
+{
+    const uint32_t at = VF2_SCSP_CPU_BASE + 0x17u +
+        ((uint32_t)(board->sound_ram[VF2_SOUND_CURRENT_COMMAND] & 0x0fu)
+         << 5u);
+    uint8_t d2 = 0u;
+    B0_TRY(sound_b0_rd8(board, at, &d2));
+    if (high) {
+        d2 = (uint8_t)((d2 & 0x1fu) |
+                       ((uint8_t)((arg & 0x7fu) << 1u) & 0xe0u));
+    } else {
+        uint8_t d3 = 0u;
+        /* LEA $179C(PC),A1 then MOVE.B $00(A1,D0.W): the address
+         * is formed PC-relative but read as data, through the bus. */
+        B0_TRY(sound_b0_rd8(board, 0x179cu + (arg & 0x7fu), &d3));
+        d2 = (uint8_t)((d2 & 0xe0u) | d3);
+    }
+    return sound_b0_wr8(board, at, d2);
+}
+
+/* 0x1B4C (40): a non-zero argument sets the channel hold bit
+ * (0x4220 bit 7). Zero keys off every voice of the channel whose
+ * flags carry bit 1, frees it, and (for channel 15, or a voice
+ * without flag bit 4) retires it from the age order, then clears
+ * the hold bit. */
+static vf2_status sound_b0_arm_hold(vf2_sound_board *board, uint8_t arg)
+{
+    uint8_t *ram = board->sound_ram;
+    uint8_t d1 = (uint8_t)(ram[VF2_SOUND_CURRENT_COMMAND] & 0x0fu);
+    unsigned i;
+    unsigned k;
+    if (arg != 0u) {
+        ram[0x4220u + d1] |= 0x80u;
+        return VF2_OK;
+    }
+    for (i = 0u; i < 32u; ++i) {
+        uint8_t *voice = ram + VF2_SOUND_VOICE_TABLE_BASE + i * 16u;
+        uint16_t d4;
+        uint8_t d0;
+        uint8_t d2;
+        if (voice[4] != d1 || (voice[2] & 2u) == 0u) {
+            continue;
+        }
+        d4 = read_be16(voice);
+        B0_TRY(sound_b0_wr8(board, sound_b0_slot(d4, 0x0bu), 0x1fu));
+        B0_TRY(sound_b0_wr8(board, sound_b0_slot(d4, 0x00u), 0x10u));
+        B0_TRY(sound_b0_wr8(board,
+                            (uint32_t)(0x2000 + (int32_t)(int16_t)d4), 0u));
+        d0 = voice[2];
+        voice[2] = 0u;
+        d1 = voice[4];
+        voice[4] = 0u;
+        if (d1 != 0x0fu && (d0 & 0x10u) != 0u) {
+            continue;
+        }
+        d2 = voice[9];
+        --ram[VF2_SOUND_SHARED_COUNTER_151E];
+        for (k = 0u; k < 32u; ++k) {
+            uint8_t *age = ram + VF2_SOUND_VOICE_TABLE_BASE + 9u + k * 16u;
+            if (*age != 0xffu && d2 < *age) {
+                --*age;
+            }
+        }
+    }
+    d1 = (uint8_t)(ram[VF2_SOUND_CURRENT_COMMAND] & 0x0fu);
+    ram[0x4220u + d1] &= 0x7fu;
+    return VF2_OK;
+}
+
+#undef B0_TRY
+
+/* Runs one of the arms above as a transaction. */
+static vf2_status sound_b0_run_arm(
+    vf2_sound_board *board, uint32_t target, uint32_t descriptor,
+    uint8_t arg, vf2_sound_dispatch_report *report
+)
+{
+    sound_b0_snapshot *saved = NULL;
+    vf2_status status = VF2_ERROR_UNSUPPORTED;
+
+    saved = (sound_b0_snapshot *)malloc(sizeof(*saved));
+    if (saved == NULL) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    memcpy(saved->ram, board->sound_ram, sizeof(saved->ram));
+    saved->scsp = board->scsp;
+    saved->control = board->control;
+    switch (target) {
+    case 0x15deu: status = sound_b0_arm_slot13(board, arg, 1); break;
+    case 0x164cu: status = sound_b0_arm_slot13(board, arg, 0); break;
+    case 0x16bau: status = sound_b0_arm_level(board, descriptor, arg); break;
+    case 0x174cu: status = sound_b0_arm_slot16(board, descriptor, arg); break;
+    case 0x18b6u: status = sound_b0_arm_preset(board, arg); break;
+    case 0x1912u: sound_b0_arm_rows(board, arg, 0u); status = VF2_OK; break;
+    case 0x194au: sound_b0_arm_rows(board, arg, 1u); status = VF2_OK; break;
+    case 0x1986u: sound_b0_arm_rows(board, arg, 2u); status = VF2_OK; break;
+    case 0x19c2u: status = sound_b0_arm_dsp(board, arg); break;
+    case 0x1a48u: status = sound_b0_arm_slot17_row(board, arg); break;
+    case 0x1a76u: status = sound_b0_arm_slot17(board, arg, 1); break;
+    case 0x1a9au: status = sound_b0_arm_slot17(board, arg, 0); break;
+    case 0x1b4cu: status = sound_b0_arm_hold(board, arg); break;
+    case 0x1de0u:
+        status = sound_board_clear_c0_voices(
+            board,
+            (uint8_t)(board->sound_ram[VF2_SOUND_CURRENT_COMMAND] & 0x0fu),
+            report) == VF2_OK ? VF2_OK : VF2_ERROR_UNSUPPORTED;
+        break;
+    default:
+        status = VF2_ERROR_UNSUPPORTED;
+        break;
+    }
+    if (status != VF2_OK) {
+        memcpy(board->sound_ram, saved->ram, sizeof(saved->ram));
+        board->scsp = saved->scsp;
+        board->control = saved->control;
+    }
+    free(saved);
+    return status;
+}
+
 static vf2_status sound_board_dispatch_b0(
     vf2_sound_board *board,
+    uint32_t descriptor,
     uint8_t command,
     uint8_t payload,
     uint8_t argument,
@@ -5653,18 +6123,26 @@ static vf2_status sound_board_dispatch_b0(
                 return vf2_sound_board_apply_b0_end_7d_7f(
                     board, argument, report);
             }
-            /* Other entry args are not known to be inert
-             * in every sound CPU revision: keep fail closed. */
-            return VF2_ERROR_UNSUPPORTED;
+            /* ROM 0x1C0A-0x1C22 (the verified version above):
+             * any other argument falls through to RTS. */
+            return VF2_OK;
         }
         /* An unanticipated ROM target is deliberately opaque. */
         return VF2_ERROR_UNSUPPORTED;
     }
     if (entry != 0x3au) {
-        /* Owner-ROM AD21 0x2a/0x07 arms were measured to leave
-         * RAM unchanged except the common drain head/retirement.
-         * Other B0 table arms still need independent recovery. */
-        return VF2_OK;
+        uint32_t target = 0u;
+        if (!sound_board_b0_target(board, entry, &target)) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        report->handler_address = target;
+        if (target == UINT32_C(0x13dc)) {
+            /* Default RTS arm. */
+            return VF2_OK;
+        }
+        /* v0885: the remaining arms run natively (see above). */
+        return sound_b0_run_arm(board, target, descriptor, argument,
+                                report);
     }
     /* 0x1ac0 runs only for B0 table selector 0x3a. The third
      * ring byte is now D0 and selects the uploader's row. */
@@ -5793,7 +6271,9 @@ vf2_status vf2_sound_board_dispatch_next(
             }
         } else if (local.command_class == 0xb0u) {
             vf2_status status = sound_board_dispatch_b0(
-                board, local.command, local.payload,
+                board,
+                (uint32_t)(descriptor - ram),
+                local.command, local.payload,
                 ram[VF2_SOUND_COMMAND_RING_BASE +
                     ((cursor + 2u) & UINT16_C(0x0fffu))],
                 cursor, &local
@@ -5810,7 +6290,12 @@ vf2_status vf2_sound_board_dispatch_next(
                MC68000 cases: CD 74 -> F4, CA 7E -> FE,
                CB 7F -> FF. The old code confused the command
                class selector with D2's preserved payload byte. */
-            descriptor[2] = (uint8_t)(local.payload | 0x80u);
+            /* ROM 0x1e5e-0x1e66: `cmpi.b #$70,d2 / bcs`: only a
+               payload at or above 0x70 gets bit 7 set; a lower one
+               is stored as is (v0885 sweep: C0 00..6F). */
+            descriptor[2] = local.payload < 0x70u
+                ? local.payload
+                : (uint8_t)(local.payload | 0x80u);
             local.handler_address = UINT32_C(0x00001e5c);
             if (sound_board_clear_c0_voices(
                     board, (uint8_t)(local.command & 0x0fu), &local

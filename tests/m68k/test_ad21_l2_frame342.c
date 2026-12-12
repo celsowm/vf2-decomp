@@ -21,6 +21,19 @@ static int failed;
     fprintf(stderr, "ad21-l2 test line %u: %s\n", (unsigned)__LINE__, #x); \
     ++failed; } } while (0)
 
+/* Synthetic B0 jump-table entry: JMP (d16,PC) at 0x13DE + 4*entry,
+ * the same form the original table uses. */
+static void put_b0_jump(uint8_t *image, unsigned entry, uint32_t target)
+{
+    const size_t at = UINT32_C(0x13de) + (size_t)entry * 4u;
+    const uint16_t displacement =
+        (uint16_t)((int32_t)target - (int32_t)(at + 2u));
+    image[at] = 0x4eu;
+    image[at + 1u] = 0xfau;
+    image[at + 2u] = (uint8_t)(displacement >> 8u);
+    image[at + 3u] = (uint8_t)displacement;
+}
+
 static void setup(void)
 {
     size_t i;
@@ -192,6 +205,11 @@ static void drain_ad21_ba_no_upload(void)
     rom[0x7810u] = 0u; rom[0x7811u] = 0u;
     rom[0x7812u] = 0u; rom[0x7813u] = 1u; /* selector 1 */
 
+    /* v0885: B0 table arms run natively; give the synthetic ROM the
+     * two original table entries these packets select. */
+    put_b0_jump(rom, 0x2au, UINT32_C(0x194a));
+    put_b0_jump(rom, 0x07u, UINT32_C(0x16ba));
+
     /* One live command descriptor matching BA's channel A. */
     table = board.sound_ram + VF2_SOUND_COMMAND_DESCRIPTOR_BASE;
     table[0] = 0x80u;
@@ -223,7 +241,8 @@ static void drain_ad21_ba_no_upload(void)
               (uint8_t)(11u - i));
         if (command == 0xbau) {
             CHECK(dispatch.descriptors_matched == 1u);
-            CHECK(dispatch.handler_address == UINT32_C(0x13cc));
+            CHECK(dispatch.handler_address ==
+                  (payload == 0x2au ? UINT32_C(0x194a) : UINT32_C(0x16ba)));
             CHECK(dispatch.selected_value == payload);
         } else {
             CHECK(dispatch.descriptors_matched == 0u);
