@@ -1041,6 +1041,59 @@ static void side_delay_action(fr_ctx *x)
     fr_cc(x, VF2_I960_COMPARE_NONE);
 }
 
+/* 0x41878 can decline the reaction without changing its input phrase.
+ * Admit only the path that ends at the normal distance-gated return. */
+static unsigned side_reaction_decline_steps(fr_ctx *x)
+{
+    const uint32_t state = ai(x);
+    const uint32_t rival = opponent(x);
+    const uint32_t id = fr_ldob(x, state + 0xafu) & 15u;
+    const float distance = fr_f(fr_ld(x, own(x) + 0x5f4u));
+    const float threshold = fr_f(fr_ld(x, 0x4369cu + 4u * id));
+    const uint32_t options = fr_ld(x, 0x50016cu);
+    unsigned steps = 3u;
+
+    if (!(distance > 2.0f && distance <= 4.0f && distance < threshold))
+        return 0u;
+    if (fr_ldob(x, options + 0x3351u) & (1u << 6u)) {
+        steps += 2u;
+        if (fr_ld(x, rival) & (1u << 29u)) {
+            steps += 2u;
+            if (fr_ld(x, rival + 0x1a4u) & (1u << 8u))
+                return steps + 12u;
+        }
+    }
+    steps += 2u;
+    if (fr_ld(x, rival + 0x1a4u) & (1u << 15u))
+        return steps + 12u;
+
+    steps += 8u; /* character distance gate and AI flag check */
+    if (fr_ld(x, state + 0x40u) & (1u << 9u))
+        return steps + 12u;
+
+    steps += 3u;
+    if (fr_ldos(x, state + 0x8cu) >= 256u)
+        return 0u;
+    steps += 4u;
+    const uint32_t roll = fr_ldob(x, state + 0xb1u);
+    const uint32_t limit = fr_ldob(x, state + 0x63u);
+    if (limit < roll)
+        return steps + 12u;
+    steps += 2u;
+    if (fr_ldob(x, state + 0xaeu))
+        return steps + 12u;
+    steps += 5u;
+    const int32_t motion = (int32_t)fr_ldis(x, rival + 0x5deu) -
+                           (int32_t)fr_ldis(x, rival + 0x5dcu);
+    return motion <= 15 ? steps + 12u : 0u;
+}
+
+static void side_reaction_decline(fr_ctx *x)
+{
+    fr_n(x, side_reaction_decline_steps(x));
+    fr_cc(x, VF2_I960_COMPARE_LESS);
+}
+
 vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {m, cpu, VF2_OK};
@@ -1066,6 +1119,7 @@ vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x42fbcu) act = side_start_close_or_default;
         if (target == 0x41da4u) act = side_defense_table;
         if (target == 0x41f28u && side_delay_action_supported(&x)) act = side_delay_action;
+        if (target == 0x41878u && side_reaction_decline_steps(&x)) act = side_reaction_decline;
         if (target == 0x41398u && side_hold_defense_supported(&x)) act = side_hold_defense;
         if (act == NULL || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
         r[3] = action;
