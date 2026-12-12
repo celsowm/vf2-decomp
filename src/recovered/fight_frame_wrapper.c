@@ -61,7 +61,7 @@ int fr_active_wrapper_address(uint32_t address)
 
 static int action_selector_return(uint32_t address)
 {
-    return address == 0x15284u || address == 0x14afcu || address == 0x14b14u || address == 0x15690u || address == 0x1579cu || address == 0x15db8u || address == 0x15d9cu || address == 0x149ccu || address == 0x14a84u || address == 0x14be0u ||
+    return address == 0x15284u || address == 0x14afcu || address == 0x14b14u || address == 0x15690u || address == 0x1579cu || address == 0x15db8u || address == 0x15d9cu || address == 0x14f00u || address == 0x149ccu || address == 0x14a84u || address == 0x14be0u ||
            address == 0x14c70u || address == 0x14de8u || address == 0x14e10u ||
            address == 0x14e68u || address == 0x14ca8u || address == 0x14d0cu ||
            address == 0x14d44u || address == 0x14da8u;
@@ -219,11 +219,13 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
             ((child_resume == 0x14a4cu || child_resume == 0x14ae4u) && cpu->ip == 0x1b668u) ||
             ((child_resume == 0x14ad4u || child_resume == 0x14b04u) && cpu->ip == 0x1b654u) ||
             (child_resume == 0x14a64u && cpu->ip == 0x1b654u) ||
+            (child_resume == 0x14ec8u && cpu->ip == 0x1b668u) ||
+            (child_resume == 0x14ef8u && cpu->ip == 0x1b654u) ||
             (child_resume == 0x14a74u && cpu->ip == 0x1b74cu))
             return child_resume;
     }
     if (cpu->local_frame_depth == 3u && cpu->local_frames[2].registers[2] == 0x143f8u &&
-        (action_selector_return(cpu->ip) || action_sync_return(cpu->ip) || cpu->ip == 0x15730u || cpu->ip == 0x14a4cu || cpu->ip == 0x14a64u ||
+        (action_selector_return(cpu->ip) || action_sync_return(cpu->ip) || cpu->ip == 0x15730u || cpu->ip == 0x14ec8u || cpu->ip == 0x14ef8u || cpu->ip == 0x14a4cu || cpu->ip == 0x14a64u ||
          cpu->ip == 0x14e84u || cpu->ip == 0x14ae4u || cpu->ip == 0x14ad4u || cpu->ip == 0x14b04u ||
          cpu->ip == 0x14a74u || cpu->ip == 0x14b90u || cpu->ip == 0x14bacu ||
          cpu->ip == 0x14c20u || cpu->ip == 0x14c3cu))
@@ -1746,7 +1748,7 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
                         cpu->ip != 0x14a74u && cpu->ip != 0x14a84u &&
                         cpu->ip != 0x14e84u && cpu->ip != 0x14ae4u && cpu->ip != 0x14ad4u && cpu->ip != 0x14b04u &&
                         cpu->ip != 0x14b90u && cpu->ip != 0x14bacu && cpu->ip != 0x14c20u &&
-                        cpu->ip != 0x14c3cu && cpu->ip != 0x15730u && !action_selector_return(cpu->ip) && !action_sync_return(cpu->ip)))
+                        cpu->ip != 0x14c3cu && cpu->ip != 0x15730u && cpu->ip != 0x14ec8u && cpu->ip != 0x14ef8u && !action_selector_return(cpu->ip) && !action_sync_return(cpu->ip)))
         return VF2_ERROR_UNSUPPORTED;
     const uint32_t player = FR_G(&x, 7);
     uint32_t *const r = cpu->registers;
@@ -1822,13 +1824,54 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
     case 0x14ae4u: case 0x14afcu: case 0x14b04u:
         fr_n(&x, 1u);
         return action_sync_motion_tail(&x, player);
-    case 0x14e84u:
-        if (FR_G(&x, 0) == 0u) return VF2_ERROR_UNSUPPORTED;
+    case 0x14ec8u: case 0x14ef8u: case 0x14f00u:
+        return action_return(&x);
+    case 0x14e84u: {
+        const uint32_t selectors = FR_G(&x, 6);
         r[15] = fr_ld(&x, player + 0x1a4u) & ~1u;
         fr_st(&x, player + 0x1a4u, r[15]);
         fr_cmpo(&x, 0u, FR_G(&x, 0));
         fr_n(&x, 4u);
-        return action_return(&x);
+        if (FR_G(&x, 0) != 0u) return action_return(&x);
+        r[7] = fr_ld(&x, player + 0x1a4u);
+        r[6] = fr_ld(&x, player);
+        fr_n(&x, 3u);
+        if (fr_bit(&x, 3u, r[7])) {
+            FR_G(&x, 0) = fr_ldos(&x, selectors + 0x18u);
+            fr_n(&x, 2u);
+            if (!fr_bit(&x, 0u, r[6])) {
+                r[14] = fr_ldos(&x, player + 0x810u);
+                fr_n(&x, 2u);
+                if (!fr_bit(&x, 7u, r[14])) return action_enter(&x, 0x1b654u, 0x14ef8u);
+            }
+        } else {
+            FR_G(&x, 0) = fr_ldos(&x, selectors + 0x10u);
+            r[15] = fr_ld(&x, player + 0x804u);
+            fr_n(&x, 3u);
+            if (fr_bit(&x, 13u, r[15])) {
+                r[6] |= 1u << 13u;
+                r[14] = fr_ldos(&x, player + 0x802u);
+                fr_cmpo(&x, 0u, r[14]);
+                fr_n(&x, 3u);
+                if (r[14] != 0u) return action_return(&x);
+                fr_n(&x, 1u);
+                if (!fr_bit(&x, 0u, r[6])) return action_return(&x);
+                fr_n(&x, 1u);
+            } else {
+                fr_n(&x, 1u);
+                if (!fr_bit(&x, 0u, r[6])) {
+                    r[14] = fr_ldos(&x, player + 0x810u);
+                    fr_n(&x, 2u);
+                    if (fr_bit(&x, 7u, r[14])) {
+                        FR_G(&x, 0) = fr_ldos(&x, selectors + 0x18u);
+                        fr_n(&x, 1u);
+                        return action_enter(&x, 0x1b668u, 0x14ec8u);
+                    }
+                }
+            }
+        }
+        return action_enter(&x, 0x19ef8u, 0x14f00u);
+    }
     case 0x15284u:
         return action_stagger(&x, player, 1);
     case 0x15690u: case 0x15730u: case 0x1579cu:

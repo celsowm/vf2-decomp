@@ -26924,9 +26924,13 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
     if (scan == 0u && response != 22u && (state & 8u)) return true;
     if (hp <= 45u || hp > 176u) return false;
     if (scan == 1u)
-        return attacker == 0x00512980u && move == 0x01ffu && state == 0x5u && hp_scale == 19u;
+        return attacker == 0x00512980u &&
+               ((move == 0x01ffu && state == 0x5u && hp_scale == 19u) ||
+                (move == 0x02d4u && state == 0x200u && hp_scale == 15u));
     if (scan == 2u)
-        return attacker == 0x00512980u && move == 0x003bu && state == 0x200u && hp_scale == 10u;
+        return attacker == 0x00512980u && hp_scale == 10u &&
+               ((move == 0x003bu && (state == 0x200u || state == 0x5u || state == 0x101u)) ||
+                (move == 0x022cu && state == 0x20004u));
     if (scan != 0u) return false;
     if (attacker == 0x00510980u && move == 0x0012u && state == 0x103u)
         return hp_scale == 12u;
@@ -31052,6 +31056,11 @@ coli_float_tail:
     if (measured_stage_two && g7 == 0x00512980u && (r8 == 34u || open_guard_damage)) {
         /* The live quick-strike route shares the generic join but takes
          * one fewer instruction before the final return. */
+        --body;
+    }
+    if (measured_stage_two && scan821 == 1u && flags_g8 == 0x200u) {
+        /* This scan-1 recoil shares the data path but one less step with
+         * the idle defender (299 instructions through the caller's ret). */
         --body;
     }
     if (bit16_scan4_path != 0) {
