@@ -14,10 +14,9 @@
  * g13 + 0x40 (0x238f8) and pushes the fighters apart (0x23694, a bal
  * leaf).
  *
- * The attack side of 0x22404 and the hit resolution 0x225cc are not
- * translated: fr_coli_task_supported refuses a frame where either
- * fighter's +0x1a4 bit 8 (an attack in progress) is set, before anything
- * is written. */
+ * The attack side of 0x22404 checks the contact masks and transforms
+ * the collision point. A hit suspends the outer sweep at the resolution
+ * boundary; the long effect and damage path is not yet fully recovered. */
 #include "fight_frame_internal.h"
 
 #define COLI_ENTRY UINT32_C(0x000221e8)
@@ -897,30 +896,158 @@ store:
     fr_n(x, 1u);
 }
 
-/* 0x22404 with g7's attack flag (+0x1a4 bit 8) clear: note its move,
- * clear its side's bit in g13 + 0x90 (the 0x225bc bal leaf) and answer
- * g0 = 0. */
+static void clear_attack_latch(fr_ctx *x, uint32_t side, uint32_t link)
+{
+    const uint32_t latch = FR_G(x, 13) + 0x90u;
+
+    FR_G(x, 14) = link;
+    fr_stos(x, latch, fr_ldos(x, latch) & ~(UINT32_C(1) << (side & 31u)));
+    fr_n(x, 5u);
+}
+
+static int ignore_throw_contact(fr_ctx *x, uint32_t action)
+{
+    static const uint16_t throws[] = {0x139u, 0x93u, 42u, 0x27eu, 0x330u, 0x127u};
+
+    FR_G(x, 14) = 0x2244cu;
+    fr_n(x, 4u);
+    if (fr_bit(x, 0u, fr_ld(x, FR_G(x, 7) + 0x5b8u))) {
+        for (unsigned i = 0u; i < sizeof(throws) / sizeof(throws[0]); ++i) {
+            fr_cmpo(x, throws[i], action);
+            fr_n(x, 2u);
+            if (action == throws[i]) {
+                fr_n(x, 2u);
+                return 1;
+            }
+        }
+    }
+    fr_n(x, 1u);
+    return 0;
+}
+
+static uint32_t contact_masks(fr_ctx *x, uint32_t attacks, uint32_t side)
+{
+    const uint32_t table = FR_G(x, 13) + 0x40u;
+    uint32_t hit = 0u;
+
+    while (attacks != 0u) {
+        unsigned bit = 31u;
+
+        while ((attacks & (UINT32_C(1) << bit)) == 0u) --bit;
+        if (side != 1u) {
+            hit |= fr_ld(x, table + 4u * bit);
+            fr_n(x, 6u);
+        } else {
+            uint32_t matches = 0u;
+
+            fr_n(x, 4u);
+            for (unsigned i = 16u; i > 1u; --i) {
+                if ((fr_ld(x, table + 4u * (i - 1u)) &
+                     (UINT32_C(1) << bit)) != 0u) {
+                    matches |= UINT32_C(1) << (i - 1u);
+                    fr_n(x, 1u);
+                }
+                fr_n(x, 4u);
+            }
+            fr_n(x, 3u);
+            hit |= matches;
+        }
+        attacks &= ~(UINT32_C(1) << bit);
+    }
+    fr_n(x, 2u);
+    return hit;
+}
+
+static void contact_in_opponent_space(fr_ctx *x, uint32_t side, uint32_t defender)
+{
+    /* scanbit left a value of 31 when its input mask became empty. */
+    const uint32_t point = fr_ldob(x, 0x232a5u + 2u * 31u);
+    const uint32_t position = (side == 1u ? 0x0091fb80u : 0x0090fb80u) + 12u * point;
+    const uint32_t angle = fr_ldis(x, defender + 0x26u);
+
+    fr_cmpo(x, 1u, side);
+    fr_n(x, side == 1u ? 4u : 5u);
+    fr_fifo(x, 0x00800101u);
+    fr_fifo(x, 0x01800303u);
+    fr_cmpi(x, 0u, angle);
+    fr_n(x, 6u);
+    if (angle != 0u) {
+        const uint32_t cursor = fr_ld(x, 0x005001e4u);
+        fr_st(x, 0x0090e000u + cursor, 0u - angle);
+        fr_stob(x, 0x005001e4u, cursor + 4u);
+        fr_fifo(x, 0x36806d6du);
+        fr_n(x, 7u);
+    }
+    fr_fifo(x, 0x03000606u);
+    for (unsigned i = 0u; i < 3u; ++i)
+        fr_fifo(x, fr_ld(x, defender + 0x18u + 4u * i) ^ UINT32_C(0x80000000));
+    fr_fifo(x, 0x14802929u);
+    for (unsigned i = 0u; i < 3u; ++i) fr_fifo(x, fr_ld(x, position + 4u * i));
+    {
+        uint32_t local[3];
+        for (unsigned i = 0u; i < 3u; ++i) local[i] = fr_fifo_read(x);
+        fr_fifo(x, 0x01000202u);
+        for (unsigned i = 0u; i < 3u; ++i) fr_st(x, defender + 0x65cu + 4u * i, local[i]);
+    }
+    FR_G(x, 9) = 0x01000550u;
+    fr_n(x, 23u);
+}
+
+/* 0x22404: check the attack window, use the coprocessor's sphere-contact
+ * matrix, and transform a confirmed contact into the defender's space. */
 static void contact_query_22404(fr_ctx *x)
 {
     const uint32_t g13 = FR_G(x, 13);
-    const uint32_t f = FR_G(x, 7);
+    const uint32_t f = FR_G(x, 7), defender = FR_G(x, 8);
     const uint32_t side = fr_ldob(x, f + 4u);
-    uint32_t bits = 0u;
+    const uint32_t prior = fr_ldos(x, g13 + 0x8cu + 2u * side);
+    const uint32_t action = fr_ldos(x, f + 0x1a8u);
+    const uint32_t latch = g13 + 0x90u;
+    uint32_t hit = 0u;
 
-    (void)fr_ldos(x, g13 + 0x8cu + 2u * side);
-    fr_stos(x, g13 + 0x8cu + 2u * side, fr_ldos(x, f + 0x1a8u));
+    fr_stos(x, g13 + 0x8cu + 2u * side, action);
     fr_n(x, 6u);
-    if (fr_bit(x, 8u, fr_ld(x, f + 0x1a4u))) {
-        fr_unsupported(x);
-        return;
+    if (!fr_bit(x, 8u, fr_ld(x, f + 0x1a4u))) {
+        clear_attack_latch(x, side, 0x22428u);
+        fr_n(x, 1u);
+        goto no_contact;
     }
+    fr_cmpo(x, prior, action);
     fr_n(x, 1u);
-    FR_G(x, 14) = UINT32_C(0x00022428);
-    bits = fr_ldos(x, g13 + 0x90u) & ~(UINT32_C(1) << (side & 31u));
-    fr_stos(x, g13 + 0x90u, bits);
-    fr_n(x, 4u);
-    FR_G(x, 0) = 0u;
+    if (prior != action) clear_attack_latch(x, side, 0x22434u);
     fr_n(x, 2u);
+    if (fr_bit(x, side, fr_ldos(x, latch))) goto no_contact;
+    {
+        const uint32_t age = fr_ldos(x, f + 0x1aau);
+        const uint32_t start = fr_ldos(x, f + 0x808u);
+
+        fr_cmpo(x, age, start);
+        fr_n(x, 3u);
+        if (age < start) goto no_contact;
+    }
+    {
+        const int ignored = ignore_throw_contact(x, action);
+
+        fr_cmpo(x, 0u, (uint32_t)ignored);
+        fr_n(x, 1u);
+        if (ignored) goto no_contact;
+    }
+    fr_n(x, 4u);
+    hit = contact_masks(x, fr_ld(x, ATTACK_SPHERES + 4u * fr_ldob(x, f + 0x820u)), side);
+    hit &= ~fr_ldos(x, defender + 0x6dcu);
+    fr_stos(x, defender + 0x6d4u, hit);
+    fr_cmpo(x, 0u, hit);
+    fr_n(x, 4u);
+    if (hit == 0u) goto no_contact;
+    fr_stos(x, latch, fr_ldos(x, latch) | (UINT32_C(1) << (side & 31u)));
+    FR_G(x, 0) = 1u;
+    fr_n(x, 4u);
+    contact_in_opponent_space(x, side, defender);
+    return;
+
+no_contact:
+    FR_G(x, 0) = 0u;
+    fr_n(x, 1u);
 }
 
 void fr_coli_task_221e8(fr_ctx *x)
@@ -928,6 +1055,7 @@ void fr_coli_task_221e8(fr_ctx *x)
     uint32_t r6 = 0u;
     uint32_t f0 = 0u;
     uint32_t f1 = 0u;
+    int active;
 
     fr_n(x, 2u);
     if (fr_bit(x, 5u, fr_ld(x, COLI_FLAGS))) {
@@ -935,61 +1063,86 @@ void fr_coli_task_221e8(fr_ctx *x)
     }
     f0 = fr_ld(x, FIGHTER0);
     f1 = fr_ld(x, FIGHTER1);
+    active = ((fr_ld(x, f0 + 0x1a4u) | fr_ld(x, f1 + 0x1a4u)) & 0x100u) != 0u;
     FR_G(x, 7) = f0;
     FR_G(x, 8) = f1;
     fr_n(x, 4u);
+    if (active) x->cpu->ip = 0x22210u;
     fr_call(x, UINT32_C(0x00023524), body_push_23524);
     FR_G(x, 7) = f0;
     FR_G(x, 8) = f1;
+    if (active) x->cpu->ip = 0x22214u;
     fr_call(x, UINT32_C(0x00022298), guard_mask_22298);
     FR_G(x, 7) = f1;
     FR_G(x, 8) = f0;
     fr_n(x, 2u);
+    if (active) x->cpu->ip = 0x22220u;
     fr_call(x, UINT32_C(0x00022298), guard_mask_22298);
     FR_G(x, 7) = f0;
     FR_G(x, 8) = f1;
     fr_n(x, 2u);
+    if (active) x->cpu->ip = 0x2222cu;
     fr_call(x, UINT32_C(0x00022404), contact_query_22404);
     r6 = FR_G(x, 0);
     FR_G(x, 7) = f1;
     FR_G(x, 8) = f0;
     fr_n(x, 3u);
+    if (active) x->cpu->ip = 0x2223cu;
     fr_call(x, UINT32_C(0x00022404), contact_query_22404);
-    fr_cmpo(x, 0u, FR_G(x, 0));
-    fr_n(x, 1u);
     if (FR_G(x, 0) != 0u || r6 != 0u) {
-        fr_unsupported(x);
+        x->cpu->registers[6] = r6;
+        x->cpu->registers[7] = f0;
+        x->cpu->registers[8] = f1;
+        x->cpu->registers[15] = fr_ld(x, COLI_FLAGS);
+        x->cpu->ip = 0x2223cu;
         return;
     }
+    fr_cmpo(x, 0u, FR_G(x, 0));
+    fr_n(x, 1u);
     fr_cmpo(x, 0u, r6);
     fr_n(x, 1u);
+    x->cpu->ip = COLI_ENTRY;
+}
+
+/* 0x2223c: dispatch a confirmed contact. The simultaneous-priority
+ * path is kept separate until the live tie case can also be verified. */
+static vf2_status coli_dispatch_single(fr_ctx *x)
+{
+    const uint32_t second_contact = FR_G(x, 0);
+    const uint32_t first_contact = x->cpu->registers[6];
+
+    if (x->cpu->local_frame_depth == 0u ||
+        (first_contact != 0u && second_contact != 0u))
+        return VF2_ERROR_UNSUPPORTED;
+    fr_cmpo(x, 0u, second_contact);
+    fr_cmpo(x, 0u, first_contact);
+    fr_n(x, 2u);
+    if (first_contact == 0u && second_contact == 0u) {
+        fr_n(x, 1u);
+        return vf2_i960_cpu_return_procedure(x->cpu, x->m);
+    }
+    if (first_contact != 0u) {
+        FR_G(x, 7) = x->cpu->registers[7];
+        FR_G(x, 8) = x->cpu->registers[8];
+        fr_n(x, 2u);
+    }
+    fr_n(x, 1u);
+    return vf2_i960_cpu_enter_procedure(x->cpu, 0x225ccu, 0x22294u);
 }
 
 int fr_coli_task_supported(fr_ctx *x)
 {
-    uint32_t flags = 0u;
-    uint32_t f0 = 0u;
-    uint32_t f1 = 0u;
-    uint32_t a = 0u;
-    uint32_t b = 0u;
-
-    if (x->cpu->ip != COLI_ENTRY ||
-        vf2_model2a_read_u32(x->m, COLI_FLAGS, &flags) != VF2_OK) {
-        return 0;
-    }
-    if ((flags & (UINT32_C(1) << 5u)) != 0u) {
-        return 1;
-    }
-    if (vf2_model2a_read_u32(x->m, FIGHTER0, &f0) != VF2_OK ||
-        vf2_model2a_read_u32(x->m, FIGHTER1, &f1) != VF2_OK ||
-        vf2_model2a_read_u32(x->m, f0 + 0x1a4u, &a) != VF2_OK ||
-        vf2_model2a_read_u32(x->m, f1 + 0x1a4u, &b) != VF2_OK) {
-        return 0;
-    }
-    return ((a | b) & (UINT32_C(1) << 8u)) == 0u;
+    return (x->cpu->ip == COLI_ENTRY || x->cpu->ip == 0x2223cu) &&
+           x->cpu->local_frame_depth != 0u;
 }
 
 vf2_status fr_coli_task_run(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
-    return fr_run_entered(m, cpu, fr_coli_task_221e8);
+    fr_ctx x = {m, cpu, VF2_OK};
+
+    if (cpu->ip == 0x2223cu) return coli_dispatch_single(&x);
+    fr_coli_task_221e8(&x);
+    if (x.status != VF2_OK || cpu->ip == 0x2223cu) return x.status;
+    fr_n(&x, 1u);
+    return vf2_i960_cpu_return_procedure(cpu, m);
 }

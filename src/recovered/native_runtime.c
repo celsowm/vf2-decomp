@@ -5796,14 +5796,16 @@ static int coli_task_supported(vf2_model2a *machine, vf2_i960_cpu *cpu) {
     return cpu->local_frame_depth != 0u && fr_coli_task_supported(&check);
 }
 
-/* fa_coli 0x221e8, the collision task, while no fighter is attacking. */
+/* fa_coli sweep, single-contact dispatch and measured damage path. */
 static vf2_status
 execute_coli_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
                   vf2_native_runtime_step_report *report) {
     const uint64_t start_instructions = cpu->executed_instructions;
     const uint64_t start_calls = cpu->procedure_calls;
     const uint64_t start_returns = cpu->procedure_returns;
-    vf2_status status = fr_coli_task_run(machine, cpu);
+    vf2_status status = cpu->ip == UINT32_C(0x000225cc)
+        ? vf2_hybrid_coli_stage_two_hit_execute(machine, cpu)
+        : fr_coli_task_run(machine, cpu);
 
     if (status != VF2_OK) {
         return status;
@@ -7226,7 +7228,10 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
     } else if (cpu->ip == VF2_NATIVE_RECORD_ENTRY ||
                cpu->ip == VF2_NATIVE_RECORD_BODY) {
         status = execute_record_task(machine, cpu, &local_report);
-    } else if (cpu->ip == VF2_NATIVE_COLI_TASK_ENTRY &&
+    } else if (cpu->ip == UINT32_C(0x000225cc)) {
+        status = execute_coli_task(machine, cpu, &local_report);
+    } else if ((cpu->ip == VF2_NATIVE_COLI_TASK_ENTRY ||
+                cpu->ip == UINT32_C(0x0002223c)) &&
                coli_task_supported(machine, cpu)) {
         status = execute_coli_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_NATIVE_SAMPLING_TASK_ENTRY) {

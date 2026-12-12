@@ -119,10 +119,18 @@ and adjust the character's decision thresholds before entering
 `0x3d52c`. The selected character now evaluates its priority rules
 and the tested attack, crouch, approach and defense states in C.
 With the CPU opponent enabled, UP press and release match six live
-frames; a separate 12-frame PUNCH run matches the player's strike
-and the opponent's defensive reaction (decision 14, action `0x03ba`).
-These checks use the reference TGP to supply the game geometry; they
-do not demonstrate a landed hit or a native geometry implementation.
+frames, and LEFT and RIGHT each match seven frames, including opposite
+changes in the fighter's X position. A separate 12-frame PUNCH run
+matches the player's strike and the opponent's defensive reaction
+(decision 14, action `0x03ba`).
+
+A close-range kick fixture changes only the starting gap, then uses
+original input, opponent decisions and collision geometry to obtain a
+sustained-stage-2 contact. From the active collision sweep to the
+scheduler return, 9,186 i960-equivalent instructions match in C with
+no i960 interpreter count increase, reducing opponent health from
+176 to 131. This verifies the measured kick path, not arbitrary
+contacts, simultaneous hits or a native geometry implementation.
 Continuing only the ROM reference confirms 30 sustained
 phase-9 frames. To test the human input while the opponent AI is
 unfinished, the diagnostic then restores the two machines to the
@@ -130,13 +138,13 @@ same live state and switches the opponent to human control in the
 fixture only. In separate 12-frame phase-9 runs, UP changes
 `0x0505` to `0x02d5` and `0x02d6`, and PUNCH changes `0x0505` to
 `0x0012`; both match the ROM throughout. The release and punch
-patterns are recovered C; this is not general command matching or
-proof of damage on contact. The test uses the tool-only device,
-which is not part of the native game.
+patterns are recovered C; they are not general command matching.
+The diagnostics use the tool-only device, which is not part of the
+native game.
 
 Existing hybrid runtime blocks still interpret some instructions
-between phases 1 and 9. General command matching, hit resolution and the CPU opponent are
-still incomplete.
+between phases 1 and 9. General command matching, unmeasured hit resolution paths, opponent
+actions and native TGP geometry are still incomplete.
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 

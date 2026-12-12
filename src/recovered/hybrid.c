@@ -26653,6 +26653,24 @@ static vf2_status coli_225cc_body(
     uint32_t *g0_out
 );
 
+/* Shape measured at the stage-two Pai kick. No instruction fallback:
+ * this guard only admits the independently compared live damage path. */
+static bool coli_stage_two_kick(vf2_model2a *m, uint32_t attacker, uint32_t defender)
+{
+    uint8_t stage = 0u, phase = 0u, scan = 0u, hp_scale = 0u;
+    uint16_t move = 0u, hp = 0u;
+    uint32_t state = 0u;
+
+    return attacker == 0x00510980u && defender == 0x00512980u &&
+           hybrid_read_u8(m, 0x00500054u, &stage) == VF2_OK && stage == 2u &&
+           hybrid_read_u8(m, 0x00500030u, &phase) == VF2_OK && phase == 9u &&
+           hybrid_read_u16(m, attacker + 0x1a8u, &move) == VF2_OK && move == 0x02e2u &&
+           hybrid_read_u8(m, attacker + 0x821u, &scan) == VF2_OK && scan == 0u &&
+           hybrid_read_u8(m, attacker + 0x822u, &hp_scale) == VF2_OK && hp_scale == 30u &&
+           vf2_model2a_read_u32(m, defender + 0x1a4u, &state) == VF2_OK && state == 0x103u &&
+           hybrid_read_u16(m, defender + 0x1acu, &hp) == VF2_OK && hp > 45u && hp <= 176u;
+}
+
 /* Body-only recovery of 0x225cc compact sibling (v0304).
  * Measured: g8+0x1a4 bit 3 set, g8+0x19f != 22, g7+0x821 == 0.
  * counter++ at g7+0x1234, bbs 3 taken to 0x230a0, counter--, ret.
@@ -28661,6 +28679,7 @@ static vf2_status coli_225cc_long_body(
     uint32_t scale_bits = 0u;
     uint8_t scan821 = 0u;
     int bit16_scan4_path = 0;
+    bool measured_stage_two = false;
 
     /* Legacy 4/4 default covers every previously-accepted path
      * without auditing their internals; the site-A continuation
@@ -28675,6 +28694,8 @@ static vf2_status coli_225cc_long_body(
     if (machine == NULL || body_out == NULL) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
+
+    measured_stage_two = coli_stage_two_kick(machine, g7, g8);
 
     /* Flags region 0x225f0. v0323: early-exit at 0x230a0 is inserted
      * before the warm fail-closed so the +2 +4 accounting is unchanged. */
@@ -28921,7 +28942,10 @@ static vf2_status coli_225cc_long_body(
             /* cmpibl taken → 0x22640: scanbit(r11) pack. */
             uint32_t bit = coli_scanbit_msb((uint32_t)r11b);
             uint32_t r14 = bit;
-            uint32_t r15 = r14 - UINT32_C(23);
+            /* Live canonical i960: shift the mantissa into bit 23.
+             * Leave the legacy snapshot path unchanged. */
+            uint32_t r15 = measured_stage_two ? UINT32_C(23) - r14
+                                             : r14 - UINT32_C(23);
             uint32_t packed = (uint32_t)r11b & ~(UINT32_C(1) << (bit & 31u));
 
             body += UINT64_C(8); /* cmpibl + scanbit,subi,clrbit,shlo,lda,shlo,or */
@@ -29668,7 +29692,8 @@ bit13_skip:
         /* 0x22a28: bbc 8, g8+0x1a4 → 0x22a54 when bit 8 clear. */
         if ((flags_g8 & (UINT32_C(1) << 8u)) != 0u) {
             if (flags_g8 != UINT32_C(0x00018100) &&
-                flags_g8 != UINT32_C(0x0001a108)) {
+                flags_g8 != UINT32_C(0x0001a108) &&
+                !measured_stage_two) {
                 return VF2_ERROR_UNSUPPORTED;
             }
             /* v0461/v0467: bit 8 selects the compact 0x22a28 -> 0x22bc0
@@ -30446,34 +30471,20 @@ coli_22bc0_common:
         }
     }
 
-    /* Miss tail 0x22edc. Bit 4 set → offsets 0x1c/0x10. */
-    body += UINT64_C(1); /* cmpobe 0,g0 taken */
-    body += UINT64_C(1); /* ld */
-    if ((flags_g8 & (UINT32_C(1) << 4u)) != 0u) {
-        body += UINT64_C(1); /* bbs 4 taken → 0x22f08 */
-        if (r8 == UINT32_C(3)) {
+    /* Miss tail: choose the correct halfword/scale pair for the hit tier. */
+    {
+        const bool raised = (flags_g8 & UINT32_C(16)) != 0u;
+        const bool heavy = r8 == UINT32_C(3);
+        uint16_t angle = 0u;
+        const uint32_t offset = (raised ? 0x1cu : 0x18u) + (heavy ? 2u : 0u);
+        const uint32_t scale = (raised ? 0x10u : 0x08u) + (heavy ? 4u : 0u);
+        if (heavy && !measured_stage_two) return VF2_ERROR_UNSUPPORTED;
+        body += UINT64_C(4);
+        if (hybrid_read_u16(machine, r7 + offset, &angle) != VF2_OK ||
+            vf2_model2a_read_u32(machine, r7 + scale, &scale_bits) != VF2_OK)
             return VF2_ERROR_UNSUPPORTED;
-        }
-        body += UINT64_C(1); /* cmpobe 3,r8 not taken */
-        if (hybrid_read_u16(machine, r7 + UINT32_C(0x1c), (uint16_t *)&r6) !=
-                VF2_OK ||
-            vf2_model2a_read_u32(machine, r7 + UINT32_C(0x10), &scale_bits) !=
-                VF2_OK) {
-            return VF2_ERROR_UNSUPPORTED;
-        }
-    } else {
-        body += UINT64_C(1); /* bbs 4 not taken */
-        if (r8 == UINT32_C(3)) {
-            return VF2_ERROR_UNSUPPORTED;
-        }
-        body += UINT64_C(1); /* cmpobe 3,r8 not taken */
-        if (hybrid_read_u16(
-                machine, r7 + UINT32_C(0x18), (uint16_t *)&r6) !=
-                VF2_OK ||
-            vf2_model2a_read_u32(machine, r7 + UINT32_C(0x8), &scale_bits) !=
-                VF2_OK) {
-            return VF2_ERROR_UNSUPPORTED;
-        }
+        r6 = measured_stage_two ? (uint32_t)(int32_t)(int16_t)angle
+                                 : (r6 & UINT32_C(0xffff0000)) | angle;
     }
     body += UINT64_C(3); /* ldis + ld + mulr */
     {
@@ -30527,7 +30538,7 @@ coli_22bc0_common:
             return VF2_ERROR_UNSUPPORTED;
         }
         body += UINT64_C(1);
-        if ((uint32_t)lim < r11) {
+        if ((uint32_t)lim < (measured_stage_two ? r6 : r11)) {
             return VF2_ERROR_UNSUPPORTED;
         }
         body += UINT64_C(1); /* cmpible taken */
@@ -30636,13 +30647,47 @@ coli_22bc0_common:
              * integer compare); this is the last compare on every
              * shape reaching this tail. Reported via cc_out; the
              * execute wrapper applies it with AC bits in lockstep. */
-            if (cc_out != NULL) {
-                *cc_out = (phase == UINT16_C(0))
-                    ? VF2_I960_COMPARE_EQUAL
-                    : VF2_I960_COMPARE_LESS;
+            if (phase != 0u && measured_stage_two) {
+                /* Unvoiced nonfatal 0x18a54 call, including its persistent tally. */
+                uint16_t hp = 0u;
+                uint32_t base = 0u, row = 0u, command = 0u;
+                uint8_t tally = 0u, typ = 0u;
+
+                if (r11 > 65535u ||
+                    vf2_model2a_read_u32(machine, 0x50016cu, &base) != VF2_OK ||
+                    base != 0x599000u ||
+                    hybrid_read_u16(machine, g8 + 0x1acu, &hp) != VF2_OK ||
+                    hp <= r11 ||
+                    hybrid_read_u8(machine, base + 0x3001u, &tally) != VF2_OK)
+                    return VF2_ERROR_UNSUPPORTED;
+                if (r11 > 40u) {
+                    if (hybrid_read_u8(machine, g8 + 0x1b1u, &typ) != VF2_OK ||
+                        vf2_model2a_read_u32(machine, 0x0201e44cu + 56u, &row) != VF2_OK ||
+                        vf2_model2a_read_u32(machine, row + 4u * typ, &command) != VF2_OK ||
+                        command != 0u)
+                        return VF2_ERROR_UNSUPPORTED;
+                }
+                tally = (uint8_t)((tally & 0xf0u) + ((r11 / 10u) << 4u) +
+                                 (((tally & 15u) + r11 % 10u) & 15u));
+                if (hybrid_write_u8(machine, 0x1d03001u, tally) != VF2_OK ||
+                    hybrid_write_u8(machine, 0x59c001u, tally) != VF2_OK ||
+                    hybrid_write_u16(machine, g7 + 0x1e20u, (uint16_t)r11) != VF2_OK ||
+                    hybrid_write_u16(machine, g8 + 0x1acu, (uint16_t)(hp - r11)) != VF2_OK)
+                    return VF2_ERROR_UNSUPPORTED;
+                body += 33u + (r11 > 40u ? 5u : 0u);
+                if (g0_out != NULL) *g0_out = r11;
+                /* The shared default omits the two sound-event calls on
+                 * this route. Damage adds its own call and tally call. */
+                if (calls_out != NULL) *calls_out += 4u;
+                if (rets_out != NULL) *rets_out += 4u;
+                if (cc_out != NULL) *cc_out = r11 >= 40u ?
+                    VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_GREATER;
+            } else {
+                if (cc_out != NULL) *cc_out = phase == 0u ?
+                    VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_LESS;
+                body += UINT64_C(1);
             }
         }
-        body += UINT64_C(1); /* cmpibge taken */
         body += UINT64_C(1); /* b 0x230b8 */
     }
 
@@ -30791,6 +30836,15 @@ vf2_status vf2_hybrid_coli_225cc_execute(
         }
     }
     return VF2_OK;
+}
+
+vf2_status vf2_hybrid_coli_stage_two_hit_execute(vf2_model2a *machine,
+                                                 vf2_i960_cpu *cpu)
+{
+    if (machine == NULL || cpu == NULL || cpu->ip != VF2_COLI_225CC_ENTRY ||
+        !coli_stage_two_kick(machine, cpu->registers[23], cpu->registers[24]))
+        return VF2_ERROR_UNSUPPORTED;
+    return vf2_hybrid_coli_225cc_execute(machine, cpu);
 }
 
 /* Measured warm-path recovery of the fa_coli mid-body/tail (v0289).

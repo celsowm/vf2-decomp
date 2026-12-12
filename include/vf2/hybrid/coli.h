@@ -70,6 +70,9 @@ vf2_status vf2_hybrid_coli_7fc0_execute(
 
 /* Recover the measured fa_coli resolver at 0x225cc (v0304 compact
  * bit-3 sibling; v0314 long body). */
+vf2_status vf2_hybrid_coli_stage_two_hit_execute(vf2_model2a *machine,
+                                                 vf2_i960_cpu *cpu);
+
 vf2_status vf2_hybrid_coli_225cc_execute(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu

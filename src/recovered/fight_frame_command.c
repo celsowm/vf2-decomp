@@ -223,8 +223,9 @@ static int cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
     cm_pattern p;
 
     if (task != 0x00510880u ||
-        (release && (FR_G(x, 7) != 0x00512980u ||
-                     FR_G(x, 0) != 0u || FR_G(x, 4) != 0x36004u)) ||
+        (release && (FR_G(x, 0) != 0u ||
+            !((FR_G(x, 7) == 0x00512980u && FR_G(x, 4) == 0x36004u) ||
+              (FR_G(x, 7) == 0x00510980u && FR_G(x, 4) == 0x346b8u)))) ||
         (!release && !((FR_G(x, 7) == 0x00510980u &&
                         FR_G(x, 0) == 1u && FR_G(x, 4) == 0x346b8u) ||
                        (FR_G(x, 7) == 0x00512980u &&

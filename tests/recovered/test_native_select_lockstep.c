@@ -283,7 +283,8 @@ static void check_stage_two_active_opponent(vf2_i960_cpu *reference_cpu,
     vf2_model2a *machines[] = {&reference_machine, &native_machine};
     vf2_i960_snapshot checkpoint;
     const vf2_native_runtime_state initial = *state;
-    const unsigned frames = button == VF2_PLATFORM_BUTTON_PUNCH ? 12u : 6u;
+    const unsigned frames = button == VF2_PLATFORM_BUTTON_PUNCH ? 12u :
+                            button == VF2_PLATFORM_BUTTON_UP ? 6u : 7u;
     uint32_t fighter = 0u, opponent = 0u, opponent_task = 0u;
     uint32_t action = 0u;
     uint8_t phase = 0u;
@@ -322,12 +323,29 @@ static void check_stage_two_active_opponent(vf2_i960_cpu *reference_cpu,
         } else if (button == VF2_PLATFORM_BUTTON_UP && (f == 1u || f == 5u)) {
             CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u, &action) == VF2_OK);
             CHECK((action & 0xffffu) == (f == 1u ? 0x02d5u : 0x02d6u));
+        } else if ((button == VF2_PLATFORM_BUTTON_LEFT ||
+                    button == VF2_PLATFORM_BUTTON_RIGHT) && (f == 1u || f == 5u)) {
+            const uint32_t walk = button == VF2_PLATFORM_BUTTON_LEFT ? 0x004bu : 0x004du;
+            uint32_t position = 0u;
+
+            CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u, &action) == VF2_OK);
+            CHECK((action & 0xffffu) == (f == 1u ? walk : 0x0505u));
+            CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x18u, &position) == VF2_OK);
+            if (f == 5u) {
+                /* Both means of horizontal movement change X in
+                 * opposite directions from -1.0 on this fixture. */
+                if (button == VF2_PLATFORM_BUTTON_LEFT) CHECK(position < 0xbf800000u);
+                else CHECK(position > 0xbf800000u);
+            }
         }
     }
     if (failures == 0) {
         printf("stage-two TGP diagnostic: %u live frames with CPU opponent "
                "enabled; %s matches the ROM\n", frames,
-               button == VF2_PLATFORM_BUTTON_PUNCH ? "punch and CPU defense" : "UP press and release");
+               button == VF2_PLATFORM_BUTTON_PUNCH ? "punch and CPU defense" :
+               button == VF2_PLATFORM_BUTTON_UP ? "UP press and release" :
+               button == VF2_PLATFORM_BUTTON_LEFT ? "LEFT movement and stop" :
+               "RIGHT movement and stop");
     }
     CHECK(vf2_i960_snapshot_restore(&checkpoint, reference_cpu, machines[0]) == VF2_OK);
     CHECK(vf2_i960_snapshot_restore(&checkpoint, native_cpu, machines[1]) == VF2_OK);
@@ -337,6 +355,100 @@ static void check_stage_two_active_opponent(vf2_i960_cpu *reference_cpu,
 
 done:
     vf2_i960_snapshot_destroy(&checkpoint);
+}
+
+/* An isolated close-range fixture: narrow the opening gap, then let
+ * the ROM run the input and CPU opponent to the active collision task.
+ * Resume both implementations at that exact boundary, with cloned TGP
+ * state. No synthetic hit, hit flags, or health changes are supplied. */
+static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
+                                        vf2_i960_cpu *native_cpu,
+                                        vf2_native_runtime_state *state,
+                                        vf2_tgp_lle device[2])
+{
+    static vf2_tgp_lle initial_devices[2];
+    vf2_i960_snapshot initial;
+    vf2_i960_snapshot collision;
+    vf2_hybrid_frame_wait_state wait;
+    const vf2_native_runtime_state saved_state = *state;
+    vf2_native_differential_report report;
+    unsigned frame = 0u;
+    uint32_t player = 0u, opponent = 0u, health = 0u;
+    uint8_t phase = 0u;
+
+    vf2_i960_snapshot_init(&initial);
+    vf2_i960_snapshot_init(&collision);
+    CHECK(vf2_i960_snapshot_capture(&initial, reference_cpu, &reference_machine) == VF2_OK);
+    if (failures != 0) goto done;
+    initial_devices[0] = device[0];
+    initial_devices[1] = device[1];
+    CHECK(vf2_model2a_read_u32(&reference_machine, 0x00500804u, &player) == VF2_OK);
+    CHECK(vf2_model2a_read_u32(&reference_machine, 0x00500808u, &opponent) == VF2_OK);
+    CHECK(vf2_model2a_write_u32(&reference_machine, player + 0x18u,
+                                UINT32_C(0xbe4ccccd)) == VF2_OK);
+    CHECK(vf2_model2a_write_u32(&reference_machine, opponent + 0x18u,
+                                UINT32_C(0x3e4ccccd)) == VF2_OK);
+    CHECK(vf2_hybrid_frame_wait_initialize(&wait, 4u) == VF2_OK);
+
+    for (unsigned step = 0u; failures == 0 && step < 4000000u; ++step) {
+        vf2_hybrid_frame_wait_report wait_report;
+
+        CHECK(vf2_hybrid_frame_wait_observe(&reference_machine, reference_cpu,
+                                           &wait, &wait_report) == VF2_OK);
+        if (wait_report.interrupt_injected) continue;
+        if (frame == 28u && reference_cpu->ip == 0x221e8u) break;
+        if (reference_cpu->ip == PHASE16_RETURN) {
+            const uint32_t input = (frame >= 12u && (frame - 12u) % 20u < 5u)
+                ? VF2_PLATFORM_BUTTON_KICK : 0u;
+            CHECK(vf2_model2a_read(&reference_machine, 0x00500030u, &phase, 1u) == VF2_OK);
+            CHECK(phase == 9u && frame < 28u);
+            CHECK(vf2_model2a_set_input(&reference_machine, input) == VF2_OK);
+            ++frame;
+        }
+        CHECK(vf2_i960_step(reference_cpu, &reference_machine, NULL) == VF2_OK);
+    }
+    CHECK(frame == 28u && reference_cpu->ip == 0x221e8u);
+    CHECK(vf2_model2a_read_u32(&reference_machine, opponent + 0x1acu, &health) == VF2_OK);
+    CHECK((health & 0xffffu) == 176u);
+    if (failures == 0) {
+        CHECK(vf2_i960_snapshot_capture(&collision, reference_cpu,
+                                        &reference_machine) == VF2_OK);
+        CHECK(vf2_i960_snapshot_restore(&collision, native_cpu, &native_machine) == VF2_OK);
+        device[1] = device[0];
+        CHECK(vf2_tgp_lle_attach(&device[1], &native_machine) == VF2_OK);
+    }
+    if (failures == 0) {
+        const uint64_t interpreted = native_cpu->interpreted_instructions;
+
+        CHECK(vf2_native_differential_run_until(
+            &reference_machine, reference_cpu, &native_machine, native_cpu,
+            state, UINT32_C(0x00010dcc), 3u, &report) == VF2_OK);
+        CHECK(report.reached_stop && report.diff.equal);
+        CHECK(report.reference_instructions_executed == UINT64_C(9186));
+        CHECK(report.native_recovered_instructions == UINT64_C(9186));
+        CHECK(native_cpu->interpreted_instructions == interpreted);
+        CHECK(vf2_model2a_read_u32(&native_machine, opponent + 0x1acu, &health) == VF2_OK);
+        CHECK((health & 0xffffu) == 131u);
+        if (failures == 0)
+            printf("stage-two close-range kick: 9186 C instructions match "
+                   "through contact; opponent health 176 -> 131 with AI enabled\n");
+        else
+            fprintf(stderr, "stage-two hit: ref %x C %x instr %llu %s @%zx "
+                            "expected %x actual %x\n",
+                    report.final_reference_address, report.final_native_address,
+                    (unsigned long long)report.reference_instructions_executed,
+                    report.diff.component, report.diff.first_offset,
+                    (unsigned)report.diff.expected_value, (unsigned)report.diff.actual_value);
+    }
+    CHECK(vf2_i960_snapshot_restore(&initial, reference_cpu, &reference_machine) == VF2_OK);
+    CHECK(vf2_i960_snapshot_restore(&initial, native_cpu, &native_machine) == VF2_OK);
+    device[0] = initial_devices[0];
+    device[1] = initial_devices[1];
+    *state = saved_state;
+
+done:
+    vf2_i960_snapshot_destroy(&collision);
+    vf2_i960_snapshot_destroy(&initial);
 }
 
 /* The short no-device test above has a stale sphere table. This independent
@@ -395,11 +507,19 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
     CHECK((flags & (UINT32_C(1) << 5u)) == 0u);
     if (failures != 0) goto cleanup_tgp;
 
+    check_stage_two_landed_kick(reference_cpu, native_cpu, state, device);
+    if (failures != 0) goto cleanup_tgp;
     check_stage_two_active_opponent(reference_cpu, native_cpu, state, device,
                                     VF2_PLATFORM_BUTTON_PUNCH);
     if (failures != 0) goto cleanup_tgp;
     check_stage_two_active_opponent(reference_cpu, native_cpu, state, device,
                                     VF2_PLATFORM_BUTTON_UP);
+    if (failures != 0) goto cleanup_tgp;
+    check_stage_two_active_opponent(reference_cpu, native_cpu, state, device,
+                                    VF2_PLATFORM_BUTTON_LEFT);
+    if (failures != 0) goto cleanup_tgp;
+    check_stage_two_active_opponent(reference_cpu, native_cpu, state, device,
+                                    VF2_PLATFORM_BUTTON_RIGHT);
     if (failures != 0) goto cleanup_tgp;
 
     /* The first live sweep starts the side tasks. The second already
