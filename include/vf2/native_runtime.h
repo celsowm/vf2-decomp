@@ -86,6 +86,8 @@ typedef struct vf2_native_runtime_state {
      * individually and stop/report at remaining task and child boundaries.
      * Kept off by default until the disaggregated path is complete. */
     int split_stage_two_wrapper;
+    /* Optional scheduler PC that marks one complete presentation frame. */
+    uint32_t presentation_boundary;
     size_t blocks_executed;
     size_t task_bodies_executed;
     size_t frame_wait_phases;

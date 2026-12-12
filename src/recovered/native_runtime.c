@@ -7821,12 +7821,14 @@ vf2_status vf2_native_runtime_run_frame(vf2_model2a *machine, vf2_i960_cpu *cpu,
     }
     memset(&local_report, 0, sizeof(local_report));
     local_report.start_address = cpu->ip;
-    /* A frame run is phase-bounded rather than address-bounded. UINT32_MAX
-     * makes that distinction visible to callers inspecting the report. */
-    local_report.stop_address = UINT32_MAX;
+    /* A strict presentation frame advances from one main scheduler entry
+     * to the next, even if multiple wait phases occur between them. */
+    const uint32_t boundary = state->presentation_boundary;
+    local_report.stop_address = boundary ? boundary : UINT32_MAX;
     local_report.final_address = cpu->ip;
 
-    while (state->frame_wait_phases == starting_frame_phases &&
+    while ((boundary ? (local_report.blocks_executed == 0u || cpu->ip != boundary)
+                     : state->frame_wait_phases == starting_frame_phases) &&
            local_report.blocks_executed < max_blocks) {
         vf2_native_runtime_step_report step_report;
 
@@ -7861,7 +7863,8 @@ vf2_status vf2_native_runtime_run_frame(vf2_model2a *machine, vf2_i960_cpu *cpu,
         }
     }
 
-    if (status == VF2_OK && state->frame_wait_phases > starting_frame_phases) {
+    if (status == VF2_OK && (boundary ? cpu->ip == boundary :
+                             state->frame_wait_phases > starting_frame_phases)) {
         local_report.reached_stop = 1;
     } else if (status == VF2_OK) {
         status = VF2_ERROR_UNSUPPORTED;

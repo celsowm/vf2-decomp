@@ -806,6 +806,7 @@ static void export_stage_two_fixture(const vf2_i960_cpu *reference_cpu,
 {
     char cpu_file[4096], seed_file[4096];
     vf2_tgp_affine_state seed = {0};
+    uint8_t motion_writer = 0u;
     vf2_i960_snapshot opening;
     int nc, ns;
     if (!stage_two_export_prefix) return;
@@ -813,7 +814,13 @@ static void export_stage_two_fixture(const vf2_i960_cpu *reference_cpu,
     ns = snprintf(seed_file, sizeof(seed_file), "%s.vf2aff", stage_two_export_prefix);
     CHECK(nc > 0 && ns > 0 && (size_t)nc < sizeof(cpu_file) && (size_t)ns < sizeof(seed_file));
     CHECK(seed_affine(&seed, device));
+    CHECK(vf2_model2a_read(&reference_machine, 0x5001e4u, &motion_writer, 1u) == VF2_OK);
+    CHECK((motion_writer & 3u) == 0u);
     if (failures != 0) return;
+    /* At the scheduler boundary the FIFO is drained. The CPU opening
+     * fixture has advanced the motion ring since the fighter-select TGP
+     * snapshot, so use the opening writer position, not the old reader. */
+    seed.motion_cursor = motion_writer / 4u;
     vf2_i960_snapshot_init(&opening);
     CHECK(vf2_i960_snapshot_capture(&opening, reference_cpu, &reference_machine) == VF2_OK);
     if (failures == 0)

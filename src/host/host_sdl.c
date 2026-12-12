@@ -209,6 +209,7 @@ static void usage(const char *p)
 {
     fprintf(stderr,
         "Usage: %s --rom-dir <dir> --snapshot <file> [--bindings <ini>]\n"
+        "          [--stage-two-seed <file>] (strict native Stage 2 opening)\n"
         "          [--frames <n>] [--fullscreen] [--integer]\n"
         "          [--screenshot <file.ppm>] [--digest <n>] [--fast] [--oracle]\n"
         "          [--audio-evidence-jsonl <output.jsonl>] (requires --oracle)\n"
@@ -542,7 +543,7 @@ int main(int argc, char **argv)
 {
     host h;
     const char *rom_dir = NULL, *snapshot = NULL, *bindings_path = NULL;
-    const char *screenshot = NULL;
+    const char *screenshot = NULL, *stage_two_seed = NULL;
     const char *audio_evidence_path = NULL;
     const char *audio_pre_event_path = NULL;
     const char *input_cycle_text = NULL;
@@ -573,6 +574,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--rom-dir") == 0 && i + 1 < argc) rom_dir = argv[++i];
         else if (strcmp(argv[i], "--snapshot") == 0 && i + 1 < argc) snapshot = argv[++i];
+        else if (strcmp(argv[i], "--stage-two-seed") == 0 && i + 1 < argc) stage_two_seed = argv[++i];
         else if (strcmp(argv[i], "--bindings") == 0 && i + 1 < argc) bindings_path = argv[++i];
         else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frame_limit = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) screenshot = argv[++i];
@@ -609,6 +611,10 @@ int main(int argc, char **argv)
         (!oracle || do_selftest)) {
         fprintf(stderr,
                 "audio evidence/snapshot capture requires --oracle and a snapshot\n");
+        return EXIT_FAILURE;
+    }
+    if (stage_two_seed && (oracle || do_selftest)) {
+        fprintf(stderr, "--stage-two-seed cannot be combined with --oracle or --selftest\n");
         return EXIT_FAILURE;
     }
     if (!do_selftest && (rom_dir == NULL || snapshot == NULL)) {
@@ -662,7 +668,9 @@ int main(int argc, char **argv)
         return rc;
     }
 
-    st = vf2_session_open(rom_dir, snapshot, &session);
+    st = stage_two_seed
+        ? vf2_session_open_stage_two(rom_dir, snapshot, stage_two_seed, &session)
+        : vf2_session_open(rom_dir, snapshot, &session);
     if (st != VF2_OK) {
         fprintf(stderr, "session: %s\n", vf2_status_string(st));
         host_close(&h);
@@ -750,6 +758,14 @@ int main(int argc, char **argv)
                     ? vf2_session_step_oracle(session, input)
                     : vf2_session_step(session, input);
                 writer.original_frame_active = 0;
+                if (st == VF2_OK && stage_two_seed) {
+                    uint8_t stage = 0u;
+                    st = vf2_session_read_work_ram(session, 0x500054u, &stage, 1u);
+                    if (st == VF2_OK && stage == 3u) {
+                        printf("Strict native Stage 2 complete after %u frames\n", (unsigned)(frame + 1u));
+                        h.quit = 1;
+                    }
+                }
                 if (st != VF2_OK) {
                     fprintf(stderr, "frame %u failed: %s\n", (unsigned)frame,
                             vf2_status_string(st));

@@ -9,6 +9,7 @@
 #include "vf2/i960/snapshot.h"
 #include "vf2/rom.h"
 #include "vf2/tile.h"
+#include "vf2/tgp_fighter_device.h"
 
 struct vf2_session {
     uint8_t *maincpu;
@@ -23,6 +24,8 @@ struct vf2_session {
     vf2_hybrid_frame_wait_state oracle_frame_wait;
     vf2_i960_snapshot snapshot;
     vf2_game game;
+    vf2_tgp_fighter_device fighter_device;
+    vf2_tgp fighter_tables;
     uint32_t *pixels;
     int have_frame;
     int machine_ready;
@@ -135,6 +138,47 @@ vf2_status vf2_session_open(
         return st;
     }
     s->executed_baseline = s->cpu.executed_instructions;
+    *out_session = s;
+    return VF2_OK;
+}
+
+vf2_status vf2_session_open_stage_two(const char *rom_directory, const char *opening,
+                                     const char *affine_seed, vf2_session **out_session)
+{
+    vf2_tgp_affine_state initial;
+    vf2_session *s = NULL;
+    uint8_t stage = 0u, phase = 0u, motion_writer = 0u;
+    vf2_status st;
+    if (!out_session || !affine_seed) return VF2_ERROR_INVALID_ARGUMENT;
+    *out_session = NULL;
+    st = vf2_tgp_affine_seed_read(&initial, affine_seed);
+    if (st != VF2_OK) return st;
+    st = vf2_session_open(rom_directory, opening, &s);
+    if (st != VF2_OK) return st;
+    st = vf2_model2a_read(&s->machine, 0x500054u, &stage, 1u);
+    if (st == VF2_OK) st = vf2_model2a_read(&s->machine, 0x500030u, &phase, 1u);
+    if (st == VF2_OK) st = vf2_model2a_read(&s->machine, 0x5001e4u, &motion_writer, 1u);
+    if (st == VF2_OK && (stage != 2u || phase != 1u || s->cpu.ip != 0xa010u ||
+                         initial.motion_cursor * 4u != motion_writer))
+        st = VF2_ERROR_UNSUPPORTED;
+    if (st == VF2_OK)
+        st = vf2_tgp_initialize(&s->fighter_tables, s->game.tgp->tables,
+                                s->game.tgp->tables_size, NULL, 0u);
+    /* CPU-to-TGP function words are arithmetic, not display packets.
+     * The renderer still reads the geometry ring after each frame. */
+    if (st == VF2_OK)
+        st = vf2_model2a_set_copro_callbacks(&s->machine, NULL, NULL, NULL);
+    if (st == VF2_OK)
+        st = vf2_tgp_fighter_attach(&s->fighter_device, &s->machine, &s->fighter_tables);
+    if (st != VF2_OK) {
+        vf2_session_close(s);
+        return st;
+    }
+    s->fighter_device.affine = initial;
+    s->cpu.forbid_interpreter = true;
+    s->runtime.split_stage_two_wrapper = 1;
+    s->runtime.presentation_boundary = 0xa010u;
+    s->machine.geometry_function_ports = 1;
     *out_session = s;
     return VF2_OK;
 }

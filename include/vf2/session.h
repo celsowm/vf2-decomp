@@ -25,6 +25,12 @@ vf2_status vf2_session_open(
     vf2_session **out_session
 );
 
+/* Opens a local Stage 2 opening fixture in strict native mode. */
+vf2_status vf2_session_open_stage_two(const char *rom_directory,
+                                     const char *opening,
+                                     const char *affine_seed,
+                                     vf2_session **out_session);
+
 /* Runs one native frame with the given VF2_PLATFORM_BUTTON_* mask. */
 vf2_status vf2_session_step(vf2_session *session, uint32_t input);
 

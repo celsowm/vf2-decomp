@@ -157,6 +157,30 @@ Status (2026-10-13), step 1 measured:
   gap is tracked there, not here. The work-RAM digest criterion above does not
   depend on it.
 
+### Stage 2 opening preview
+
+The SDL host now has a checkpoint-based strict Stage 2 preview. It runs the
+recovered game and native TGP, with no i960 interpreter or uploaded firmware
+execution in the player. The live display-list backend shows flat-shaded
+polygons; texture, HUD composition, and the remaining gameplay actions are
+not fully qualified. It stops at the Stage 3 entry.
+
+With your own supported ROM set in `roms/vf2`, build with
+`-DVF2_BUILD_HOST=ON -DVF2_BUILD_TESTS=ON -DVF2_ROM_DIR=roms/vf2`.
+Generate the local checkpoints and start the SDL window:
+
+```sh
+scripts/fight_fixtures.sh roms/vf2 build
+build/vf2_native_select_lockstep_tests roms/vf2 out/fight-select.vf2snap out/stage-two
+build/vf2_host --rom-dir roms/vf2 --snapshot out/stage-two.vf2snap --stage-two-seed out/stage-two.vf2aff
+```
+
+The fixture builder may execute the original program as an oracle. Keep the
+resulting snapshot and affine state local. The host rejects a stale seed
+whose motion-ring reader does not match the opening's writer. Use arrow
+keys and Z/X/C, or a configured gamepad; Esc exits. Use executable paths
+with `.exe` on Windows.
+
 Goal: `vf2_host --rom-dir D` runs from the reset vector to the attract loop.
 
 Work
