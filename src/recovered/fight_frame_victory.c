@@ -657,6 +657,42 @@ static void result_orbit_6b410(fr_ctx *x)
     fr_call(x, 0x6afe0u, look_6afe0);
 }
 
+/* End-of-match shot: frame the defeated fighter, then crane upward. */
+static void match_camera_begin_6b50c(fr_ctx *x)
+{
+    FR_G(x, 5) = fr_ld(x, WIN_TASK);
+    FR_G(x, 6) = fr_ld(x, CAMERA_TASK);
+    const uint32_t camera = FR_G(x, 6);
+    const uint32_t focus = fr_ld(x, FR_G(x, 5) + 0x78u);
+    fr_st(x, camera + 0x18u, fr_ld(x, focus + 0x1f4u));
+    fr_st(x, camera + 0x1cu, 0x40000000u);
+    fr_st(x, camera + 0x20u, fr_ld(x, focus + 0x1fcu));
+    fr_stos(x, camera + 0x24u, 0xc100u);
+    uint32_t yaw = fr_ldos(x, focus + 0x616u);
+    fr_stos(x, camera + 0x26u, yaw);
+    fr_stos(x, camera + 0x28u, 0u);
+    fr_n(x, 17u);
+    if (!fr_bit(x, 11u, fr_ld(x, focus + 0x1a4u))) {
+        yaw += 0x8000u;
+        fr_stos(x, camera + 0x26u, yaw);
+        fr_n(x, 3u);
+    }
+    fr_stob(x, camera + 0x40u, fr_ldob(x, camera + 0x40u) + 1u);
+    fr_n(x, 3u);
+}
+
+static void match_camera_lift_6b57c(fr_ctx *x)
+{
+    FR_G(x, 6) = fr_ld(x, CAMERA_TASK);
+    const uint32_t height = fr_addr(0x3ca3d70au, fr_ld(x, FR_G(x, 6) + 0x1cu));
+    fr_cmpr(x, height, 0x41c80000u);
+    fr_n(x, 7u);
+    if (x->cpu->compare_result != VF2_I960_COMPARE_GREATER) {
+        fr_st(x, FR_G(x, 6) + 0x1cu, height);
+        fr_n(x, 1u);
+    }
+}
+
 /* Hand off from the scripted intro to the camera that tracks both fighters. */
 static void camera_reset_1f148(fr_ctx *x)
 {
@@ -697,6 +733,8 @@ vf2_status fr_stage_two_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
         [6] = {0x6b27cu, result_camera_6b27c},
         [7] = {0x6b2e8u, result_orbit_begin_6b2e8},
         [8] = {0x6b410u, result_orbit_6b410},
+        [9] = {0x6b50cu, match_camera_begin_6b50c},
+        [10] = {0x6b57cu, match_camera_lift_6b57c},
         [15] = {0x21becu, fr_camera_script_start_21bec},
         [16] = {0x21c08u, fr_camera_script_21c08}
     };
