@@ -79,6 +79,18 @@ static int action_sync_return(uint32_t address)
            address == 0x14d44u || address == 0x14d54u || address == 0x14d70u;
 }
 
+static int action_scaled_return(uint32_t address)
+{
+    static const uint32_t resumes[] = {
+        0x15020u, 0x14fd8u, 0x14b90u, 0x14bacu, 0x14c20u, 0x14c3cu,
+        0x14a4cu, 0x14a64u, 0x14ae4u, 0x14ad4u, 0x14b04u,
+        0x14cb8u, 0x14cd4u, 0x14d54u, 0x14d70u
+    };
+    for (unsigned i = 0u; i < sizeof(resumes) / sizeof(resumes[0]); ++i)
+        if (address == resumes[i]) return 1;
+    return 0;
+}
+
 uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu *cpu)
 {
     uint32_t resume;
@@ -189,12 +201,7 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
         const unsigned depth = cpu->local_frame_depth;
         const int direct = action_selector_return(cpu->local_frames[3].registers[2]);
         const uint32_t parent = cpu->local_frames[3].registers[2];
-        const int scaled = parent == 0x14b90u || parent == 0x14bacu ||
-            parent == 0x14c20u || parent == 0x14c3cu ||
-            parent == 0x14a4cu || parent == 0x14a64u || parent == 0x14ae4u ||
-            parent == 0x14ad4u || parent == 0x14b04u ||
-            parent == 0x14cb8u || parent == 0x14cd4u ||
-            parent == 0x14d54u || parent == 0x14d70u;
+        const int scaled = action_scaled_return(parent);
         if ((direct && depth == 5u) ||
             (scaled && depth == 6u && cpu->local_frames[4].registers[2] == 0x1b680u)) {
             const uint32_t child_resume = cpu->local_frames[depth - 1u].registers[2];
@@ -210,13 +217,7 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
     }
     if (cpu->local_frame_depth == 4u && cpu->local_frames[2].registers[2] == 0x143f8u) {
         const uint32_t child_resume = cpu->local_frames[3].registers[2];
-        if (cpu->ip == 0x1b680u &&
-            (child_resume == 0x14b90u || child_resume == 0x14bacu ||
-             child_resume == 0x14c20u || child_resume == 0x14c3cu ||
-             child_resume == 0x14a4cu || child_resume == 0x14a64u ||
-             child_resume == 0x14ae4u || child_resume == 0x14ad4u || child_resume == 0x14b04u ||
-             child_resume == 0x14cb8u || child_resume == 0x14cd4u ||
-             child_resume == 0x14d54u || child_resume == 0x14d70u))
+        if (cpu->ip == 0x1b680u && action_scaled_return(child_resume))
             return child_resume;
         if ((action_selector_return(child_resume) &&
              (cpu->ip == 0x19ef0u || cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
