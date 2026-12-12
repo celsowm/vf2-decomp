@@ -26928,7 +26928,9 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
                 ((move == 0x01ffu && state == 0x5u && hp_scale == 19u) ||
                  (move == 0x02d4u && (state == 0x200u || state == 0x103u) && hp_scale == 15u) ||
                  (move == 0x02d3u && state == 0x20005u && hp_scale == 25u))) ||
-               (attacker == 0x00510980u && move == 0x0014u && state == 0x4u && hp_scale == 12u);
+               (attacker == 0x00510980u &&
+                ((move == 0x0014u && (state == 0x4u || state == 0x20005u) && hp_scale == 12u) ||
+                 (move == 0x002du && state == 0x2000u && hp_scale == 20u)));
     if (scan == 2u)
         return attacker == 0x00512980u && hp_scale == 10u &&
                ((move == 0x003bu && (state == 0x200u || state == 0x5u || state == 0x101u)) ||
@@ -29903,6 +29905,9 @@ bit13_alt_join:
                     }
                     body += UINT64_C(1); /* stob */
                 }
+                /* Knockback delay reused r11 as scratch. The join clears
+                 * it so the blocked strike applies no health damage. */
+                if (measured_stage_two) r11 = 0u;
                 body += UINT64_C(2); /* mov + mov */
                 body += UINT64_C(1); /* b 0x22fbc */
                 skip_to_float = 1;
@@ -31039,7 +31044,8 @@ coli_float_tail:
                     hybrid_write_u16(machine, g8 + 0x1acu, (uint16_t)(hp - r11)) != VF2_OK)
                     return VF2_ERROR_UNSUPPORTED;
                 body += 33u + (r11 > 40u ? 5u : 0u);
-                if (g0_out != NULL) *g0_out = r11;
+                g0 = r11;
+                if (g0_out != NULL) *g0_out = g0;
                 /* The shared default omits the two sound-event calls on
                  * this route. Damage adds its own call and tally call. */
                 if (calls_out != NULL) *calls_out += 4u;
@@ -31062,7 +31068,8 @@ coli_float_tail:
     }
     if (measured_stage_two &&
         ((scan821 == 1u && (flags_g8 == 0x200u || flags_g8 == 0x4u ||
-                           flags_g8 == 0x20005u)) ||
+                           flags_g8 == 0x20005u ||
+                           (flags_g8 == 0x2000u && skip_to_float))) ||
          (scan821 == 0u && flags_g8 == 0x20004u))) {
         /* The measured recoil branches share the damage data path but
          * take one fewer instruction through the caller return. */
