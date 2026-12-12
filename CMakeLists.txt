@@ -90,6 +90,7 @@ add_library(vf2_core STATIC
     src/platform/texture_link.c
     src/platform/geo_display.c
     src/recovered/boot_entry.c
+    src/recovered/camera_script_task.c
     src/recovered/camera_viewport.c
     src/recovered/hybrid.c
     src/recovered/hybrid_game_info_poststate.c

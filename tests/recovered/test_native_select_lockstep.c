@@ -30,9 +30,9 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)7673u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3420650)
-#define FIGHT_CAMERA_TASK UINT32_C(0x0001d458)
+#define EXPECTED_TIMER_BLOCKS ((size_t)7677u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3421105)
+#define FIGHT_DISPLAY_TASK UINT32_C(0x0002b1f8)
 
 static int failures = 0;
 
@@ -123,14 +123,15 @@ int main(int argc, char **argv)
      * the select tick's common path, the timer blink under 64 ticks and
      * the player task interpreted with the canonical stepper. When the
      * timer reaches zero the handler forces the pick (0xcb58) and sets up
-     * the fight; both player tasks of the first fight frame match too.
-     * The run ends at that frame's camera task (0x1d458), whose first
-     * fight update is not translated yet and must refuse. */
+     * the fight; both player tasks of the first fight frame match too,
+     * and so does its camera task (0x1d458), which starts the scripted
+     * intro move. The run ends at that frame's display task (0x2b1f8),
+     * which is not translated yet and must refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,
         &state, UINT32_MAX, 9000u, &report);
-    printf("native-select-lockstep: fight camera stop after %zu blocks, "
+    printf("native-select-lockstep: fight display stop after %zu blocks, "
            "%llu instructions, ref=0x%x native=0x%x\n",
            report.blocks_compared,
            (unsigned long long)report.reference_instructions_executed,
@@ -141,7 +142,7 @@ int main(int argc, char **argv)
     CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
-    CHECK(report.final_reference_address == FIGHT_CAMERA_TASK);
+    CHECK(report.final_reference_address == FIGHT_DISPLAY_TASK);
     {
         uint32_t timer = 1u;
         uint8_t selector = 0u;

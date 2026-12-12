@@ -5668,6 +5668,26 @@ execute_recurring_camera_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
         return VF2_ERROR_INVALID_ARGUMENT;
     }
 
+    {
+        uint64_t script_instructions = 0u;
+        status = execute_camera_script_task(machine, cpu, &script_instructions);
+        if (status == VF2_OK) {
+            report->kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+            report->task_kind = VF2_HYBRID_TASK_CAMERA;
+            report->exit_address = cpu->ip;
+            report->recovered_instruction_count =
+                cpu->executed_instructions - start_instructions;
+            report->recovered_procedure_calls = cpu->procedure_calls - start_calls;
+            report->recovered_procedure_returns =
+                cpu->procedure_returns - start_returns;
+            return VF2_OK;
+        }
+        if (status != VF2_ERROR_UNSUPPORTED) {
+            return status;
+        }
+        status = VF2_OK;
+    }
+
     status = vf2_model2a_read_u32(machine, UINT32_C(0x00500804), &fighter0);
     if (status == VF2_OK) {
         status = vf2_model2a_read_u32(machine, UINT32_C(0x00500808), &fighter1);
