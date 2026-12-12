@@ -6160,8 +6160,11 @@ static int active_camera_needs_diagnostic(vf2_model2a *machine, const vf2_i960_c
 {
     uint8_t stage = 0u, phase = 0u, mode = 0u;
 
-    return machine != NULL && cpu != NULL && cpu->ip == VF2_NATIVE_CAMERA_RECURRING_ENTRY &&
-           cpu->local_frame_depth == 2u && cpu->registers[29] == 0x00515400u &&
+    return machine != NULL && cpu != NULL &&
+           ((cpu->ip == VF2_NATIVE_CAMERA_RECURRING_ENTRY && cpu->local_frame_depth == 2u) ||
+            (cpu->ip == 0x1f244u && cpu->local_frame_depth == 3u &&
+             cpu->local_frames[2].registers[2] == 0x1d4d8u)) &&
+           cpu->registers[29] == 0x00515400u &&
            vf2_model2a_read(machine, 0x00500054u, &stage, 1u) == VF2_OK && stage == 2u &&
            vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK && phase == 9u &&
            vf2_model2a_read(machine, cpu->registers[29] + 0x40u, &mode, 1u) == VF2_OK &&
@@ -6206,7 +6209,7 @@ execute_second_scheduler_wrapper_interpreter(
     }
     boundary.resume_address = fr_active_wrapper_child_return(machine, cpu);
     if (active_camera_needs_diagnostic(machine, cpu) || active_display_needs_diagnostic(machine, cpu))
-        boundary.resume_address = cpu->local_frames[cpu->local_frame_depth - 1u].registers[2];
+        boundary.resume_address = cpu->local_frames[1].registers[2];
     status = native_arch_interpreter_run(machine, cpu, UINT64_C(1000000),
                                          &boundary);
     if (status != VF2_OK) {
@@ -7241,10 +7244,23 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             local_report.recovered_procedure_returns =
                 bridge_report.recovered_procedure_returns;
         }
+    } else if (state->split_stage_two_wrapper && active_camera_needs_diagnostic(machine, cpu)) {
+        const uint64_t before = cpu->executed_instructions;
+        const uint64_t calls = cpu->procedure_calls;
+        const uint64_t returns = cpu->procedure_returns;
+
+        status = fr_active_camera_prefix(machine, cpu);
+        if (status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before) {
+            status = execute_second_scheduler_wrapper_interpreter(machine, cpu, &local_report);
+        } else if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_BRIDGE;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count = cpu->executed_instructions - before;
+            local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
+            local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
+        }
     } else if (cpu->ip == VF2_NATIVE_CAMERA_RECURRING_ENTRY) {
-        status = state->split_stage_two_wrapper && active_camera_needs_diagnostic(machine, cpu)
-            ? execute_second_scheduler_wrapper_interpreter(machine, cpu, &local_report)
-            : execute_recurring_camera_task(machine, cpu, &local_report);
+        status = execute_recurring_camera_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_NATIVE_OSAGE_DSP_ENTRY ||
                (cpu->ip == VF2_NATIVE_OSAGE_TASK_ENTRY &&
                 osage_init_supported(machine, cpu))) {
