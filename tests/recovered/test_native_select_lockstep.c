@@ -853,7 +853,7 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
     uint64_t interpreted_before;
     const uint32_t saved_input = native_machine.input;
     const int synchronized = route == 3u;
-    const unsigned synchronized_frames = 2156u;
+    const unsigned synchronized_frames = 6120u;
     const int saved_geometry_ports = native_machine.geometry_function_ports;
     const char *const name = route == 0u ? "idle" : route == 1u ? "kick" :
                        route == 2u ? "advance-kick" : "synchronized opening kick";
@@ -885,7 +885,8 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
     interpreted_before = native_cpu->interpreted_instructions;
     native_cpu->forbid_interpreter = 1;
     state.split_stage_two_wrapper = 1;
-    for (unsigned blocks = 0u; blocks < 550000u && frame < 2400u; ++blocks) {
+    const unsigned frame_limit = synchronized ? synchronized_frames + 2u : 2400u;
+    for (unsigned blocks = 0u; blocks < 2200000u && frame < frame_limit; ++blocks) {
         if (native_cpu->ip == PHASE16_RETURN) {
             uint32_t buttons = 0u;
             if ((route == 1u || synchronized) && frame % 20u < 6u) buttons = VF2_PLATFORM_BUTTON_KICK;
@@ -909,7 +910,7 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
         if (status != VF2_OK || fighter_device.error != VF2_OK) break;
     }
     const int completed = synchronized ?
-        frame == synchronized_frames + 1u && stage == 2u && phase == 9u && results == 1u &&
+        frame == synchronized_frames + 1u && stage == 2u && phase == 17u && results == 3u &&
         saw_hit_reaction && saw_ground_recovery && saw_simultaneous_contact :
         stage == 3u && results >= 2u;
     if (!completed || status != VF2_OK || fighter_device.error != VF2_OK) {
@@ -922,7 +923,7 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
     CHECK(native_cpu->interpreted_instructions == interpreted_before);
     if (failures == 0) {
         printf("strict Stage 2: %s %s after %u frames, zero interpreter instructions\n",
-               name, synchronized ? "completes the first round and starts the second" : "reaches Stage 3",
+               name, synchronized ? "completes three rounds and the post-match camera sequence" : "reaches Stage 3",
                synchronized ? frame - 1u : frame);
     }
 
