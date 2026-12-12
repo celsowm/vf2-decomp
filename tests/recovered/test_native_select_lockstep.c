@@ -207,7 +207,8 @@ cleanup:
 static void check_stage_two_human_input(vf2_i960_cpu *reference_cpu,
                                          vf2_i960_cpu *native_cpu,
                                          vf2_native_runtime_state *state,
-                                         vf2_tgp_lle device[2])
+                                         vf2_tgp_lle device[2],
+                                         uint32_t button)
 {
     const uint8_t human_control = 5u;
     vf2_i960_snapshot checkpoint;
@@ -239,7 +240,7 @@ static void check_stage_two_human_input(vf2_i960_cpu *reference_cpu,
     CHECK((action & 0xffffu) == 0x0505u);
     for (unsigned frame = 0; failures == 0 && frame < 12u; ++frame) {
         if (frame == 0u || frame == 4u) {
-            const uint32_t input = frame == 0u ? VF2_PLATFORM_BUTTON_UP : 0u;
+            const uint32_t input = frame == 0u ? button : 0u;
             CHECK(vf2_model2a_set_input(&reference_machine, input) == VF2_OK);
             CHECK(vf2_model2a_set_input(&native_machine, input) == VF2_OK);
         }
@@ -250,15 +251,23 @@ static void check_stage_two_human_input(vf2_i960_cpu *reference_cpu,
         CHECK(vf2_model2a_read(&native_machine, UINT32_C(0x00500030),
                                &phase, sizeof(phase)) == VF2_OK);
         CHECK(phase == 9u);
-        if (frame == 1u || frame == 5u) {
+        if (button == VF2_PLATFORM_BUTTON_UP && (frame == 1u || frame == 5u)) {
             CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u,
                                        &action) == VF2_OK);
             CHECK((action & 0xffffu) == (frame == 1u ? 0x02d5u : 0x02d6u));
         }
+        if (button == VF2_PLATFORM_BUTTON_PUNCH && frame == 2u) {
+            CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u,
+                                       &action) == VF2_OK);
+            CHECK((action & 0xffffu) == 0x0012u);
+        }
     }
     if (failures == 0) {
         printf("stage-two TGP diagnostic: 12 matching live fight frames "
-               "with opponent AI disabled; UP changes 0505 -> 02d5 -> 02d6\n");
+               "with opponent AI disabled; %s\n",
+               button == VF2_PLATFORM_BUTTON_UP ?
+                   "UP changes 0505 -> 02d5 -> 02d6" :
+                   "PUNCH changes 0505 -> 0012");
     }
 }
 
@@ -356,7 +365,27 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
         printf("stage-two TGP diagnostic: 30 consecutive reference fight "
                "frames; native lockstep through human-side dispatch to "
                "opponent AI at 0x3d44c\n");
-        check_stage_two_human_input(reference_cpu, native_cpu, state, device);
+        static vf2_tgp_lle checkpoint_device;
+        vf2_i960_snapshot checkpoint;
+
+        vf2_i960_snapshot_init(&checkpoint);
+        CHECK(vf2_i960_snapshot_capture(&checkpoint, reference_cpu,
+                                        &reference_machine) == VF2_OK);
+        checkpoint_device = device[0];
+        if (failures == 0) {
+            check_stage_two_human_input(reference_cpu, native_cpu, state, device,
+                                        VF2_PLATFORM_BUTTON_UP);
+        }
+        if (failures == 0) {
+            CHECK(vf2_i960_snapshot_restore(&checkpoint, reference_cpu,
+                                            &reference_machine) == VF2_OK);
+            device[0] = checkpoint_device;
+            if (failures == 0) {
+                check_stage_two_human_input(reference_cpu, native_cpu, state, device,
+                                            VF2_PLATFORM_BUTTON_PUNCH);
+            }
+        }
+        vf2_i960_snapshot_destroy(&checkpoint);
     }
 
 cleanup_tgp:
@@ -971,6 +1000,6 @@ cleanup:
                 failures);
         return 1;
     }
-    printf("native-select-lockstep: equal through stage-2 UP input\n");
+    printf("native-select-lockstep: stage-two checks passed\n");
     return 0;
 }

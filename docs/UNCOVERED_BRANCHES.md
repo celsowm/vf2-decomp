@@ -117,15 +117,16 @@ at `0x3d44c`. Continuing only the ROM reference confirms 30 sustained
 phase-9 frames. To test the human input while the opponent AI is
 unfinished, the diagnostic then restores the two machines to the
 same live state and switches the opponent to human control in the
-fixture only. Its UP press and release match in 12 consecutive
-phase-9 frames, changing `0x0505` to `0x02d5` and `0x02d6`. This
-covers the opponent's release-pattern traversal in recovered C,
-not general command matching. The tool-only device is not part of
-the native game.
+fixture only. In separate 12-frame phase-9 runs, UP changes
+`0x0505` to `0x02d5` and `0x02d6`, and PUNCH changes `0x0505` to
+`0x0012`; both match the ROM throughout. The release and punch
+patterns are recovered C; this is not general command matching or
+proof of damage on contact. The test uses the tool-only device,
+which is not part of the native game.
 
 Existing hybrid runtime blocks still interpret some instructions
-between phases 1 and 9. General command matching and the CPU opponent are still incomplete.
-The measured punch input is refused at `0x1b9dc` in the diagnostic.
+between phases 1 and 9. General command matching, hit resolution and the CPU opponent are
+still incomplete.
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 
