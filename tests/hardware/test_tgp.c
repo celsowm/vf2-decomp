@@ -83,6 +83,12 @@ static void test_tgp_tables_and_scalar_services(void)
         CHECK(reply[0] == UINT32_C(0x80000000) && reply[1] == 0u);
         CHECK(vf2_tgp_scalar_command(&tgp, 0x5au, vector, 2u, reply, 1u) == VF2_ERROR_OUT_OF_BOUNDS);
     }
+    {
+        const uint32_t pairs[4] = {float_bits(1.0f), float_bits(2.0f),
+                                   float_bits(3.0f), float_bits(4.0f)};
+        CHECK(vf2_tgp_scalar_command(&tgp, 0x59u, pairs, 4u, &value, 1u) == VF2_OK);
+        CHECK(value == float_bits(14.0f));
+    }
 
     write_le32(tables + 0x4000u * 4u, UINT32_C(0x12345678));
     write_le32(tables + 0x4080u * 4u, UINT32_C(0x56780000));

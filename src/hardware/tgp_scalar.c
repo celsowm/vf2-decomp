@@ -86,7 +86,7 @@ vf2_status vf2_tgp_scalar_command(vf2_tgp *tgp, uint32_t opcode,
     case 0x30u: expected = 3u; out = 3u; break;
     case 0x5au: expected = 2u; out = 2u; break;
     case 0x5bu: expected = 3u; out = 2u; break;
-    case 0x2bu: case 0x2fu: case 0x31u: expected = 4u; break;
+    case 0x2bu: case 0x2fu: case 0x31u: case 0x59u: expected = 4u; break;
     case 0x5eu: expected = 4u; out = 3u; break;
     case 0x63u: expected = 7u; out = 3u; break;
     case 0x2cu: case 0x32u: expected = 6u; break;
@@ -240,6 +240,12 @@ vf2_status vf2_tgp_scalar_command(vf2_tgp *tgp, uint32_t opcode,
         return table_angle(tgp, vector, reply);
     }
     case 0x27u: return table_angle(tgp, args, reply);
+    case 0x59u: {
+        const volatile float x = binary32(args[0]) * binary32(args[1]);
+        const volatile float y = binary32(args[2]) * binary32(args[3]);
+        result = x + y;
+        break;
+    }
     case 0x32u: return evaluate_spline(args, reply);
     default: return VF2_ERROR_UNSUPPORTED;
     }
