@@ -223,6 +223,7 @@ typedef enum cm_pattern_result {
 
 typedef enum cm_pattern_entry {
     CM_PATTERN_PRESS,
+    CM_PATTERN_CHAIN,
     CM_PATTERN_RELEASE,
     CM_PATTERN_DOUBLE_TAP,
     CM_PATTERN_RESUME
@@ -251,6 +252,9 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
                         (((pattern_input == 1u || pattern_input == 2u || pattern_input == 4u || pattern_input == 6u) && FR_G(x, 4) == 0x36004u) ||
                          (pattern_input == 1u && (FR_G(x, 4) == 0x36220u || FR_G(x, 4) == 0x3624eu)) ||
                          (pattern_input == 2u && (FR_G(x, 4) == 0x3615au || FR_G(x, 4) == 0x362b0u || FR_G(x, 4) == 0x363e6u || FR_G(x, 4) == 0x364a9u || FR_G(x, 4) == 0x364e1u)))))) ||
+        (entry == CM_PATTERN_CHAIN &&
+         (FR_G(x, 7) != 0x00512980u || FR_G(x, 4) != 0x36004u ||
+          FR_G(x, 0) != 0x101u || fr_ld(x, cm_g7(x, 0x121cu)) != 0u)) ||
         fr_ldob(x, 0x00500054u) != 2u || (phase != 9u && phase != 13u && phase != 14u) ||
         initial_sp < VF2_WORK_RAM_BASE ||
         initial_sp > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - 0x180u ||
@@ -275,13 +279,13 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
         fr_n(x, 5u);
     } else {
         const int release = entry == CM_PATTERN_RELEASE;
-        FR_G(x, 14) = release ? 0x1c3c8u :
+        FR_G(x, 14) = release ? 0x1c3c8u : entry == CM_PATTERN_CHAIN ? 0x1c458u :
             (FR_G(x, 0) == 4u ? 0x1bf34u : 0x1c3a0u);
         fr_stob(x, task + 0x42u, 0xf4u);
         fr_stob(x, task + 0x43u, 0xffu);
         if (!release) fr_st(x, cm_g7(x, 0x1218u), 0u);
         fr_stob(x, task + 0x40u, fr_ldob(x, cm_g7(x, release ? 0x1205u : 0x1204u)));
-        fr_n(x, release ? 8u : 11u);
+        fr_n(x, release ? 8u : entry == CM_PATTERN_CHAIN ? 10u : 11u);
     }
 
     p.r8 = r->r8;
@@ -1158,8 +1162,18 @@ follow:
         fr_n(x, 2u);
         fr_cmpo(x, 0u, r4 & 7u);
         if ((r4 & 7u) != 0u) {
-            cm_matcher(x);
-            *exit = CM_EXIT_RET;
+            const uint32_t charge = fr_ld(x, cm_g7(x, 0x19cu));
+            if (charge & (1u << 18u)) {
+                cm_matcher(x);
+                *exit = CM_EXIT_RET;
+                return 0;
+            }
+            FR_G(x, 0) = (r4 & 7u) + 0x100u;
+            fr_stob(x, cm_g7(x, 0x120cu), r4 | 0x40u);
+            fr_n(x, 6u);
+            if (cm_walk_pattern(x, r, CM_PATTERN_CHAIN) == CM_PATTERN_MISS)
+                fr_n(x, 1u); /* return through 0x1c458 */
+            *exit = CM_EXIT_CURSORS;
             return 0;
         }
     }
