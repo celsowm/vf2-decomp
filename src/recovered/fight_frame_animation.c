@@ -185,3 +185,177 @@ vf2_status fr_active_animation_apply(vf2_model2a *machine, vf2_i960_cpu *cpu)
         return x.status;
     return vf2_i960_cpu_return_procedure(cpu, machine);
 }
+
+/* Advance the event windows stored on the current action. Each threshold
+ * can release more than one window in the same frame. */
+static void animation_action_windows(fr_ctx *x, uint32_t player)
+{
+    const uint32_t window = fr_ldob(x, player + 0xa00u);
+    const uint32_t frame = fr_ldos(x, player + 0x1aau);
+    uint32_t flags = fr_ld(x, player + 0x1a4u);
+    const int32_t cursor = (int32_t)frame;
+    fr_n(x, 4u);
+    if (window == 0u) return;
+    fr_n(x, window == 1u ? 1u : window == 2u ? 2u : 3u);
+
+    if (window == 1u || window > 3u) {
+        const uint32_t timing_flags = fr_ld(x, player + 0x804u);
+        const uint32_t first = fr_ldos(x, player + 0x808u);
+        fr_n(x, 3u);
+        if (timing_flags & 0x100u) {
+            fr_n(x, 1u);
+            if (timing_flags & 0x8000u) {
+                fr_n(x, 1u);
+                if (cursor >= (int32_t)first) {
+                    flags &= ~(1u << 16u);
+                    fr_n(x, 1u);
+                }
+            }
+        }
+        fr_n(x, 1u);
+        if (cursor < (int32_t)first) goto store;
+        flags &= ~2u;
+        fr_stob(x, player + 0xa00u, fr_ldob(x, player + 0xa00u) + 1u);
+        fr_n(x, 4u);
+    }
+    if (window != 3u) {
+        fr_n(x, 2u);
+        if (cursor < (int32_t)fr_ldos(x, player + 0x80au)) goto store;
+        fr_n(x, 1u);
+        if (flags & (1u << 8u)) {
+            flags &= ~(1u << 15u);
+            fr_n(x, 1u);
+        }
+        flags = (flags & ~0x10010100u) | 4u;
+        fr_stos(x, player + 0x1224u, 0u);
+        fr_stob(x, player + 0xa00u, fr_ldob(x, player + 0xa00u) + 1u);
+        fr_n(x, 8u);
+    }
+    fr_n(x, 1u);
+    if (flags & (1u << 12u)) {
+        fr_n(x, 1u);
+        if (flags & (1u << 4u)) {
+            const uint32_t protection = fr_ldos(x, player + 0x850u);
+            fr_n(x, 2u);
+            if (protection != 0u) {
+                fr_n(x, 1u);
+                if (cursor >= (int32_t)protection) {
+                    flags &= ~1u;
+                    fr_n(x, 1u);
+                }
+            }
+        }
+    }
+    fr_n(x, 2u);
+    if (cursor >= (int32_t)fr_ldos(x, player + 0x80cu)) {
+        flags &= ~0x1001u;
+        fr_stob(x, player + 0xa00u, fr_ldob(x, player + 0xa00u) + 1u);
+        fr_n(x, 5u);
+    }
+
+store:
+    fr_st(x, player + 0x1a4u, flags);
+    fr_n(x, 1u);
+}
+
+static void animation_special_windows(fr_ctx *x, uint32_t player)
+{
+    static const uint16_t guarded_actions[] = {0x2deu, 0x8du, 0x8bu, 0x99u};
+    const uint32_t action = fr_ldos(x, player + 0x1a8u);
+    const uint32_t frame = fr_ldos(x, player + 0x1aau);
+    fr_n(x, 1u);
+    for (unsigned i = 0u; i < 2u; ++i) {
+        for (unsigned j = 0u; j < sizeof(guarded_actions) / sizeof(guarded_actions[0]); ++j) {
+            fr_n(x, 2u);
+            if (action == guarded_actions[j]) {
+                fr_n(x, 2u);
+                if (frame == (i == 0u ? 16u : 28u)) {
+                    uint32_t flags = fr_ld(x, player + 0x1a4u);
+                    flags = i == 0u ? flags | 16u : flags & ~16u;
+                    fr_st(x, player + 0x1a4u, flags);
+                    fr_n(x, 3u);
+                }
+                break;
+            }
+        }
+    }
+    fr_n(x, action == 0x59u ? 2u : 4u);
+    if (action == 0x59u || action == 0x5bu) {
+        fr_n(x, 2u);
+        if (frame == 20u) {
+            fr_st(x, player + 0x1a4u, fr_ld(x, player + 0x1a4u) | (1u << 24u));
+            fr_n(x, 3u);
+        }
+    }
+}
+
+vf2_status fr_active_animation_finish(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {m, cpu, VF2_OK};
+    if (!m || !cpu || cpu->ip != 0x1abf8u || cpu->local_frame_depth != 3u ||
+        cpu->local_frames[2].registers[2] != 0x14400u)
+        return VF2_ERROR_UNSUPPORTED;
+
+    const uint32_t player = FR_G(&x, 7);
+    const uint32_t event = fr_ld(&x, player + 0x82cu);
+    if (x.status != VF2_OK || fr_ldob(&x, event) != 0u || x.status != VF2_OK)
+        return VF2_ERROR_UNSUPPORTED;
+    animation_action_windows(&x, player);
+    fr_n(&x, 3u);
+    if (fr_ldob(&x, fr_ld(&x, 0x50016cu) + 0x3351u) & 64u)
+        animation_special_windows(&x, player);
+
+    FR_G(&x, 4) = event;
+    fr_n(&x, 3u);
+    fr_st(&x, player + 0x82cu, event);
+    uint32_t state = fr_ld(&x, player + 0x1a4u);
+    fr_n(&x, 3u);
+    if (state & (1u << 20u)) {
+        state &= ~(1u << 20u);
+        fr_st(&x, player + 0x1a4u, state);
+        fr_stos(&x, player + 0x26u, fr_ldos(&x, player + 0x26u) ^ 0x8000u);
+        fr_stos(&x, player + 0x61au, fr_ldos(&x, player + 0x61au) ^ 0x8000u);
+        fr_n(&x, 9u);
+    }
+    fr_n(&x, 4u);
+    if (fr_ld(&x, player + 0x804u) & 0x80u) {
+        state |= 0x20u;
+        fr_n(&x, 1u);
+    }
+    if (state & 0x80u) {
+        state &= ~0x80u;
+        fr_fifo(&x, 0x2d805b5bu);
+        fr_fifo(&x, fr_ldis(&x, player + 0x26u));
+        fr_fifo(&x, fr_ld(&x, player + 0x80u));
+        fr_fifo(&x, fr_ld(&x, player + 0x88u));
+        const uint32_t horiz = fr_fifo_read(&x);
+        const uint32_t depth = fr_fifo_read(&x);
+        fr_st(&x, player + 0x18u, fr_subr(horiz, fr_ld(&x, player + 0x1f4u)));
+        fr_st(&x, player + 0x20u, fr_subr(depth, fr_ld(&x, player + 0x1fcu)));
+        fr_n(&x, 17u);
+    }
+    fr_st(&x, player + 0x1a4u, state);
+    const uint32_t flags = fr_ld(&x, player);
+    fr_n(&x, 3u);
+    if (flags & (1u << 12u)) {
+        fr_st(&x, player, flags & ~(1u << 12u));
+        fr_st(&x, player + 0x1a4u, state | 1u);
+        fr_n(&x, 5u);
+    }
+
+    fr_n(&x, 2u);
+    for (unsigned slot = 0u; slot < 2u; ++slot) {
+        const uint32_t address = player + 0x6c4u + 6u * slot;
+        const uint32_t ticks = fr_ldob(&x, address);
+        fr_n(&x, 5u);
+        if (ticks != 0u) {
+            fr_stob(&x, address, ticks - 1u);
+            fr_stos(&x, address + 2u,
+                fr_ldis(&x, address + 2u) + fr_ldis(&x, address + 4u));
+            fr_n(&x, 8u);
+        }
+    }
+    fr_cmpo(&x, 0u, 1u);
+    fr_n(&x, 1u);
+    return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, m) : x.status;
+}

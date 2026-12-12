@@ -34,7 +34,7 @@ static vf2_status write_byte(vf2_model2a *m, uint32_t address, uint8_t value)
 
 static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
 {
-    const int wrapper_child = c->entry == 0x1ab74u || c->entry == 0x1442cu;
+    const int wrapper_child = c->entry == 0x1ab74u || c->entry == 0x1abf8u || c->entry == 0x1442cu;
     const int first = c->entry == 0x3b038u || c->entry == 0x3aed0u || c->entry == 0x1442cu;
     const uint32_t player = first ? FIGHTER_A : FIGHTER_B;
     uint32_t i;
@@ -126,6 +126,17 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
         WORD(FIGHTER_A + 0x198u, c->buttons);
         WORD(FIGHTER_B, c->flags);
     }
+    if (c->entry == 0x1abf8u) {
+        WORD(player + 0x1a8u, (uint32_t)c->elapsed << 16 | 0x188u);
+        WORD(player + 0x82cu, RECORD + 0x400u);
+        BYTE(player + 0xa00u, (uint8_t)c->condition);
+        WORD(player + 0x804u, 0x8100u);
+        WORD(player + 0x808u, 0x00050003u);
+        WORD(player + 0x80cu, 6u);
+        WORD(player + 0x850u, 6u);
+        WORD(player + 0x6c4u, 0x00020001u);
+        WORD(player + 0x6c8u, 0x00020003u);
+    }
 #undef BYTE
 #undef WORD
     return 1;
@@ -143,6 +154,7 @@ static int run_case(const uint8_t *rom, size_t rom_size,
     int result = 0;
     const uint32_t stop = test->entry == 0x1ab74u ? 0x28918u :
                           test->entry == 0x1442cu ? 0x1438cu :
+                          test->entry == 0x1abf8u ? 0x14400u :
                           test->entry == 0x3aadcu && test->condition >= 4u ? 0x3aec4u : RETURN;
 
     if (vf2_native_runtime_initialize(&state, 4u) != VF2_OK)
@@ -655,6 +667,10 @@ int main(int argc, char **argv)
         {0x2b260u, 10, 1, 0, 0, 0, 0, 0, 0},    /* match result */
         {0x1442cu, 0, 0, 0, 0, 0, 0, 0, 0},     /* ordinary exchange */
         {0x1442cu, 24, 0, 0x11u, 22, 0, 0x100u, 0, 0}, /* carry a pending request */
+        {0x1abf8u, 0, 0, 0, 0, 3, 0, 0, 0},     /* timed secondary offsets */
+        {0x1abf8u, 1, 0x101103u, 0, 0, 8, 0, 0, 0}, /* cross all three windows */
+        {0x1abf8u, 2, 0x8110u, 0x1000u, 0, 5, 0, 0, 0}, /* reach new guard state */
+        {0x1abf8u, 3, 0x1011u, 0, 0, 4, 0, 0, 0}, /* hold the last window */
     };
     static const struct orbit_case orbits[] = {
         {7, 0, 0, 1, 2, 0, 1, 0, 0},      /* special yaw */

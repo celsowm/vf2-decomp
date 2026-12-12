@@ -7545,6 +7545,8 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
         }
         else if (entry == 0x1ab74u)
             status = vf2_stage_two_active_animation_prefix(machine, cpu);
+        else if (entry == 0x1abf8u)
+            status = fr_active_animation_finish(machine, cpu);
         else if (entry == 0x28918u)
             status = vf2_stage_two_active_animation_curve(machine, cpu);
         else if (entry == 0x28274u)

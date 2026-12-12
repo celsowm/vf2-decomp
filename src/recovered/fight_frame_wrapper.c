@@ -518,6 +518,62 @@ static vf2_status action_ordinary(fr_ctx *x, uint32_t player)
     return action_enter(x, 0x19ef8u, 0x14a84u);
 }
 
+/* Leave a grapple at its final key or wait while its partner is not
+ * ready. The linked motion on the other edges is a separate recovery. */
+static int grapple_wait_supported(fr_ctx *x, uint32_t player)
+{
+    const uint32_t phase = fr_ldob(x, player + 0x1b2u);
+    if (phase == 4u || phase == 5u) return x->status == VF2_OK;
+    if (phase > 1u) return 0;
+    const uint32_t flags = fr_ld(x, player);
+    return (!(flags & 1u) || (flags & 32u) ||
+            (int32_t)fr_ldis(x, player + 0x1acu) <= 0) && x->status == VF2_OK;
+}
+
+static vf2_status grapple_wait(fr_ctx *x, uint32_t player)
+{
+    const uint32_t phase = fr_ldob(x, player + 0x1b2u);
+    const uint32_t state = fr_ld(x, player + 0x1a4u);
+    FR_G(x, 0) = 0u;
+    fr_cmpi(x, phase, phase);
+    fr_n(x, 5u + phase);
+    if (phase == 4u) {
+        fr_n(x, 1u);
+        if (fr_bit(x, 2u, state)) {
+            fr_st(x, player + 0x19cu, 0u);
+            fr_n(x, 2u);
+        } else {
+            fr_cmpo(x, 0u, 0u);
+            fr_n(x, 1u);
+        }
+        return action_return(x);
+    }
+    if (phase < 2u) {
+        if (phase == 0u) {
+            fr_stos(x, player + 0x5dcu, 0u);
+            fr_st(x, player + 0x1218u, 0u);
+            fr_st(x, player + 0x1a4u, state | (1u << 16u));
+            fr_stob(x, player + 0x1b2u, 1u);
+            fr_n(x, 8u);
+        }
+        const uint32_t flags = fr_ld(x, player);
+        fr_n(x, 2u);
+        if (!fr_bit(x, 0u, flags)) {
+            fr_cmpo(x, 0u, 0u);
+            fr_n(x, 1u);
+            return action_return(x);
+        }
+        fr_n(x, 1u);
+        if (!fr_bit(x, 5u, flags)) {
+            fr_cmpi(x, 0u, fr_ldis(x, player + 0x1acu));
+            fr_n(x, 2u);
+        }
+    }
+    fr_stos(x, player + 0x1aau, fr_ldis(x, player + 0x800u));
+    fr_n(x, 2u);
+    return action_return(x);
+}
+
 static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {m, cpu, VF2_OK};
@@ -534,7 +590,8 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (request == 0u || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
         const uint32_t index = fr_ldob(&x, player + 0x19fu);
         const uint32_t target = fr_ld(&x, 0x1b80cu + 8u * index);
-        if (x.status != VF2_OK || (target != 0x149ecu && target != 0x149b8u))
+        if (x.status != VF2_OK || (target != 0x149ecu && target != 0x149b8u &&
+                                         !(target == 0x157dcu && grapple_wait_supported(&x, player))))
             return VF2_ERROR_UNSUPPORTED;
         r[14] = request;
         r[3] = index;
@@ -542,6 +599,7 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         fr_cmpo(&x, 0u, request);
         fr_n(&x, 5u);
         if (target == 0x149ecu) return action_ordinary(&x, player);
+        if (target == 0x157dcu) return grapple_wait(&x, player);
         r[14] = fr_ldob(&x, player + 0x1b2u);
         fr_cmpo(&x, 0u, r[14]);
         fr_n(&x, 2u);
