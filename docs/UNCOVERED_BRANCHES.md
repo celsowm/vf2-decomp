@@ -52,9 +52,9 @@ This proves queue behavior, not audible playback.
 
 With `0x500068` bit 1 set, the old gate rejected every phase-16/17
 frame, even when the original went into the recovered wait at
-`0xf85c`. At the natural second-round finish this surfaced as a
-bounds error after the composite frame block had already advanced to
-its dispatcher. The gate now distinguishes a live wait from a path
+`0xf85c`. At the natural second-round finish the
+composite block returned unsupported only after it had already
+advanced to its dispatcher. The gate now distinguishes a live wait from a path
 that actually takes the unrecovered `0xf23c` arm of `0xf208`: the
 direct branch for side 2, a qualifying start input, or a finished
 countdown with both fighter fields at `+0x770` clear (phase 17).
