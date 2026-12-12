@@ -28,7 +28,7 @@
 
 /* The routine's local registers, shared with its bal subroutines. */
 typedef struct cm_regs {
-    uint32_t r4, r5, r6, r7, r8, r9, r10;
+    uint32_t r4, r5, r6, r7, r8, r9, r10, r11;
 } cm_regs;
 
 static uint32_t cm_g7(fr_ctx *x, uint32_t offset)
@@ -224,6 +224,7 @@ typedef enum cm_pattern_result {
 typedef enum cm_pattern_entry {
     CM_PATTERN_PRESS,
     CM_PATTERN_RELEASE,
+    CM_PATTERN_DOUBLE_TAP,
     CM_PATTERN_RESUME
 } cm_pattern_entry;
 
@@ -238,6 +239,8 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
     cm_pattern p;
 
     if (task != 0x00510880u ||
+        (entry == CM_PATTERN_DOUBLE_TAP &&
+         (FR_G(x, 0) != 0xffu || FR_G(x, 7) != 0x512980u || FR_G(x, 4) != 0x36004u)) ||
         (entry == CM_PATTERN_RELEASE && (FR_G(x, 0) != 0u ||
             !((FR_G(x, 7) == 0x00512980u && FR_G(x, 4) == 0x36004u) ||
               (FR_G(x, 7) == 0x00510980u && FR_G(x, 4) == 0x346b8u)))) ||
@@ -257,7 +260,14 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
         return CM_PATTERN_MISS;
     }
 
-    if (entry == CM_PATTERN_RESUME) {
+    if (entry == CM_PATTERN_DOUBLE_TAP) {
+        FR_G(x, 14) = 0x1c0ecu;
+        const uint32_t history = fr_ldob(x, cm_g7(x, 0x1206u));
+        fr_stob(x, task + 0x40u, history);
+        fr_stob(x, task + 0x42u, 0xf0u);
+        fr_stob(x, task + 0x43u, 0xf3u);
+        fr_n(x, 7u);
+    } else if (entry == CM_PATTERN_RESUME) {
         FR_G(x, 14) = 0x1c154u;
         fr_st(x, cm_g7(x, 0x1218u), 0u);
         fr_stob(x, task + 0x40u, fr_ldob(x, cm_g7(x, 0x1204u)));
@@ -276,7 +286,7 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
     p.r8 = r->r8;
     p.r9 = r->r9;
     p.r10 = r->r10;
-    p.cursor = 0u; /* Fresh command frame: the measured BAL has unused r11. */
+    p.cursor = r->r11; /* Original value saved before switching cursors. */
     p.base_sp = initial_sp + 20u;
     cm_pattern_save(x, &p, initial_sp);
     fr_st(x, initial_sp + 16u, FR_G(x, 4));
@@ -734,9 +744,26 @@ static cm_exit cm_dash_1bfb8(fr_ctx *x, cm_regs *r, int *returned)
         }
         fr_n(x, 2u);
         if (fr_bit(x, 2u, fr_ldob(x, cm_ring(x, r->r5, 2u)))) {
-            /* 0x1c0c0: a second tap; the matcher takes it from here. */
-            cm_matcher(x);
-            *returned = 0;
+            /* Match the second tap against the newest sample, then restore
+             * the primary cursor without consuming the whole input ring. */
+            uint32_t *const sp = &x->cpu->registers[1];
+            const uint32_t top = *sp;
+            const uint32_t newest = fr_ldob(x, cm_g7(x, CM_HEAD));
+
+            r->r11 = fr_ldob(x, cm_g7(x, CM_READ));
+            fr_stob(x, cm_g7(x, CM_READ), newest);
+            FR_G(x, 0) = 0xffu;
+            *sp += 4u;
+            fr_st(x, top, FR_G(x, 14));
+            fr_n(x, 7u);
+            if (cm_walk_pattern(x, r, CM_PATTERN_DOUBLE_TAP) != CM_PATTERN_MISS)
+                fr_unsupported(x);
+            FR_G(x, 14) = fr_ld(x, top);
+            *sp = top;
+            fr_stob(x, cm_g7(x, CM_READ), r->r11);
+            fr_stob(x, cm_g7(x, 0x1206u), newest);
+            r->r11 = 0u;
+            fr_n(x, 6u);
             return CM_EXIT_RET;
         }
         shown = fr_ldob(x, cm_g7(x, 0x1206u));
