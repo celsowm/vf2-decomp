@@ -1406,7 +1406,8 @@ static vf2_status kill_osage_evaluate_record(
     uint32_t *elapsed_ticks,
     size_t *marked_for_kill,
     size_t *flag_words_written,
-    vf2_i960_compare_result *last_compare
+    vf2_i960_compare_result *last_compare,
+    uint64_t *instructions
 )
 {
     uint32_t continuation = 0u;
@@ -1436,6 +1437,7 @@ static vf2_status kill_osage_evaluate_record(
         status = vf2_model2a_write_u32(machine, registry_address, flags);
         if (status == VF2_OK) {
             ++*flag_words_written;
+            *instructions += UINT64_C(9);
         }
         return status;
     }
@@ -1444,10 +1446,13 @@ static vf2_status kill_osage_evaluate_record(
     }
     if ((flags & UINT32_C(1)) != 0u ||
         (flags & (UINT32_C(1) << 2u)) == 0u) {
+        const uint64_t count = (flags & UINT32_C(1)) != 0u
+            ? UINT64_C(11) : UINT64_C(12);
         flags &= ~(UINT32_C(1) << 3u);
         status = vf2_model2a_write_u32(machine, registry_address, flags);
         if (status == VF2_OK) {
             ++*flag_words_written;
+            *instructions += count;
         }
         return status;
     }
@@ -1477,6 +1482,7 @@ static vf2_status kill_osage_evaluate_record(
             if (status == VF2_OK) {
                 *elapsed_ticks = sum;
                 ++*flag_words_written;
+                *instructions += UINT64_C(16);
             }
             return status;
         }
@@ -1499,6 +1505,7 @@ static vf2_status kill_osage_evaluate_record(
     if (status == VF2_OK) {
         ++*marked_for_kill;
         ++*flag_words_written;
+        *instructions += UINT64_C(19);
     }
     return status;
 }
@@ -1518,6 +1525,7 @@ vf2_status vf2_recovered_task_kill_osage_execute(
     size_t marked = 0u;
     size_t flag_writes = 0u;
     vf2_i960_compare_result last_cc = VF2_I960_COMPARE_NONE;
+    uint64_t evaluate_instructions = 0u;
     vf2_status status = VF2_OK;
 
     if (machine == NULL ||
@@ -1555,11 +1563,13 @@ vf2_status vf2_recovered_task_kill_osage_execute(
     elapsed /= UINT32_C(25);
 
     status = kill_osage_evaluate_record(
-        machine, first, &elapsed, &marked, &flag_writes, &last_cc
+        machine, first, &elapsed, &marked, &flag_writes, &last_cc,
+        &evaluate_instructions
     );
     if (status == VF2_OK) {
         status = kill_osage_evaluate_record(
-            machine, second, &elapsed, &marked, &flag_writes, &last_cc
+            machine, second, &elapsed, &marked, &flag_writes, &last_cc,
+            &evaluate_instructions
         );
     }
     if (status != VF2_OK) {
@@ -1574,6 +1584,7 @@ vf2_status vf2_recovered_task_kill_osage_execute(
     local_report.records_marked_for_kill = marked;
     local_report.flag_words_written = flag_writes;
     local_report.last_compare_result = (uint32_t)last_cc;
+    local_report.evaluate_instructions = evaluate_instructions;
     if (report != NULL) {
         *report = local_report;
     }

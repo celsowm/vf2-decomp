@@ -725,10 +725,9 @@ vf2_status vf2_native_runtime_step(
                (effective_report->kind == VF2_NATIVE_RUNTIME_STEP_TASK &&
                 effective_report->task_kind == VF2_HYBRID_TASK_CAMERA)) {
         set_runtime_equal_condition(cpu);
-    } else if (effective_report->kind == VF2_NATIVE_RUNTIME_STEP_TASK &&
-               effective_report->task_kind == VF2_HYBRID_TASK_KILL_OSAGE) {
-        set_runtime_less_condition(cpu);
     }
+    /* fa_kill_osage leaves the condition code of the last compare in
+     * 0x65838, which the recovered task sets itself. */
     /* The hair tasks (osage_init and osage_dsp) run translated bodies that
      * leave the ROM's own condition code, so they need no poststate. */
     return VF2_OK;

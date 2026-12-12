@@ -2,7 +2,11 @@
  *
  * 0x2b1f8 (task word at g13):
  *   - runtime flag 0x508000 bit 5 set: return at once;
- *   - task word bit 30 clear: first-frame setup (not ported here);
+ *   - task word bit 30 clear: clear bit 28, then (after the event
+ *     helpers and the handler below) draw the HUD with fr_display_hud_run:
+ *     both life bars (0x2c5f0), the round timer (0x2cae0, unless bit 25
+ *     is set), the win markers (0x2c770) and the credit text (0x2b27c),
+ *     then store the task word back without bit 28;
  *   - bits 24, 23 and 21 call the event helpers 0x2b9fc, 0x2bf50 and
  *     0x2b950 (not ported here);
  *   - call 0x2ab94, then return if task bit 26 is set, else call the mode
@@ -20,8 +24,10 @@
  * which decrements the signed halfword at 0x50004a. So does 0x2d174 (mode
  * 18, after the round's replay) on the seven frames in eight where the low
  * bits of the frame counter 0x500020 are nonzero; on the eighth it first
- * redraws blinking text, which is not ported. */
+ * redraws the blinking result text (fr_result_blink_run). */
 #include "vf2/recovered/fight_display_task.h"
+
+#include "fight_frame_internal.h"
 
 #define DISPLAY_TASK_ENTRY UINT32_C(0x0002b1f8)
 #define RUNTIME_FLAGS UINT32_C(0x00508000)
@@ -133,6 +139,7 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
     uint32_t frame = 0u;
     uint64_t helper = 0u;
     uint32_t task = 0u;
+    int hud = 0;
     int bit26 = 0;
     vf2_status status = VF2_OK;
 
@@ -162,9 +169,12 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
     if (status != VF2_OK) {
         return status;
     }
+    hud = (task_word & (1u << 30u)) == 0u;
+    if (hud) {
+        task_word &= ~(UINT32_C(1) << 28u);
+    }
     bit26 = (task_word & (1u << 26u)) != 0u;
-    if ((task_word & (1u << 30u)) == 0u ||
-        (task_word & (PRE_EVENT_BITS | PENDING_EVENT_BITS)) != 0u ||
+    if ((task_word & (PRE_EVENT_BITS | PENDING_EVENT_BITS)) != 0u ||
         (run_mode != 2u && run_mode != 3u && (phase == 8u || phase == 9u)) ||
         (!bit26 && handler != UINT32_C(0x0002db88) &&
          handler != UINT32_C(0x0002db8c) && handler != UINT32_C(0x0002db90) &&
@@ -176,10 +186,13 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
         if (status != VF2_OK) {
             return status;
         }
-        /* Every eighth frame it redraws the blinking text (0x8f1c or
-         * 0x8ef0), which is not ported here. */
-        if ((frame & 7u) == 0u) {
-            return VF2_ERROR_UNSUPPORTED;
+    }
+
+    /* 0x2b20c: the HUD, while task bit 30 is clear. */
+    if (hud) {
+        status = fr_display_hud_run(machine, cpu, task_word);
+        if (status != VF2_OK) {
+            return status;
         }
     }
 
@@ -239,6 +252,14 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
         return status;
     }
     if (handler == RESULT_HANDLER) {
+        if ((frame & 7u) == 0u) {
+            /* The blinking text first; cc is what its routine left. */
+            status = fr_result_blink_run(machine, cpu, frame);
+            if (status != VF2_OK) {
+                return status;
+            }
+            return finish(machine, cpu, 8u + helper + 5u + 9u, 2u);
+        }
         /* ld, shlo, shro, cmpobne (0 against the nonzero low bits of the
          * frame counter: less), b 0x2dae8, then the shared stub. */
         cpu->arithmetic_control =

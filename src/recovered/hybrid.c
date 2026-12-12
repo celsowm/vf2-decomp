@@ -33533,7 +33533,10 @@ vf2_status vf2_hybrid_first_dispatch_task_execute(
         if (status == VF2_OK) {
             cpu->registers[22] = kill_report.elapsed_ticks;
             cpu->registers[23] = kill_report.second_registry_address;
-            body_instructions = UINT64_C(35);
+            /* 17 of fa_kill_osage itself (swap included) plus what
+             * both 0x65838 calls ran: 35 when both miss early. */
+            body_instructions =
+                UINT64_C(17) + kill_report.evaluate_instructions;
             nested_calls = UINT64_C(2);
             nested_returns = UINT64_C(2);
             local_report.task_bytes_written =

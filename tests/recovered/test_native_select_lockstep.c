@@ -34,9 +34,9 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)13766u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(12356780)
-#define DISPLAY_TASK UINT32_C(0x0002b1f8)
+#define EXPECTED_TIMER_BLOCKS ((size_t)13804u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(12359380)
+#define FRAME_DISPATCHER UINT32_C(0x0000a6c0)
 
 static int failures = 0;
 
@@ -159,9 +159,14 @@ int main(int argc, char **argv)
      * not real numbers and the camera ends up at a NaN depth: the floor
      * test then takes the far branch (an unordered compare reads as
      * equal here) and the stage draw converts the NaN with the
-     * processor's masked invalid-operation result. The run ends at the
-     * display task (0x2b1f8), whose task word now asks for the HUD
-     * draw (bit 30 clear), which is not translated yet and must
+     * processor's masked invalid-operation result. The display task
+     * (0x2b1f8) then draws the HUD (bit 30 clear: life bars, round
+     * timer, win markers and the credit text) and blinks the result
+     * text, translated in fight_frame_hud.c, followed by the idle task
+     * (0x2eab0) and the kill_osage task (0x657dc), whose two record
+     * checks now both mark the hair for removal. The run ends in the
+     * next 0x9ff8 cluster, where the frame dispatcher (0xa6c0) reaches
+     * selector 9 phase 16, which is not translated yet and must
      * refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
@@ -186,8 +191,8 @@ int main(int argc, char **argv)
     CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
-    CHECK(report.final_reference_address == DISPLAY_TASK);
-    CHECK(report.final_native_address == DISPLAY_TASK);
+    CHECK(report.final_reference_address == FINAL_CLUSTER);
+    CHECK(report.final_native_address == FRAME_DISPATCHER);
     {
         uint32_t replay = 0u;
         uint32_t flags = 0u;

@@ -875,7 +875,7 @@ static void fight_e474(fr_ctx *x)
 
 /* 0x8ef0: fill g1 rows of g0 halfwords at g9 (row stride 0x80) with 32,
  * the blank character; g9 ends past the last row and g1 at zero. */
-static void fill_text_8ef0(fr_ctx *x)
+void fr_fill_text_8ef0(fr_ctx *x)
 {
     /* Both loops are cmpdeco/bl loops, so each runs at least once. */
     const uint32_t width = FR_G(x, 0) == 0u ? 1u : FR_G(x, 0);
@@ -904,12 +904,12 @@ static void text_clear_e544(fr_ctx *x)
     FR_G(x, 0) = 3u;
     FR_G(x, 1) = 1u;
     fr_n(x, 3u);
-    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    fr_call(x, UINT32_C(0x00008ef0), fr_fill_text_8ef0);
     FR_G(x, 9) = UINT32_C(0x010003e4);
     FR_G(x, 0) = 3u;
     FR_G(x, 1) = 1u;
     fr_n(x, 3u);
-    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    fr_call(x, UINT32_C(0x00008ef0), fr_fill_text_8ef0);
     fr_st(x, UINT32_C(0x00500024), 0u);
     fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
     fr_n(x, 2u + 4u);
@@ -1673,12 +1673,12 @@ static void round_close_edf4(fr_ctx *x)
     FR_G(x, 0) = 3u;
     FR_G(x, 1) = 1u;
     fr_n(x, 3u);
-    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    fr_call(x, UINT32_C(0x00008ef0), fr_fill_text_8ef0);
     FR_G(x, 9) = UINT32_C(0x010003e4);
     FR_G(x, 0) = 3u;
     FR_G(x, 1) = 1u;
     fr_n(x, 3u);
-    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    fr_call(x, UINT32_C(0x00008ef0), fr_fill_text_8ef0);
     task_stop(x, UINT32_C(0x00500804));
     task_stop(x, UINT32_C(0x00500808));
     task_stop(x, UINT32_C(0x0050081c));
@@ -1692,7 +1692,7 @@ static void round_close_edf4(fr_ctx *x)
     FR_G(x, 0) = 64u;
     FR_G(x, 1) = 33u;
     fr_n(x, 7u + 4u);
-    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    fr_call(x, UINT32_C(0x00008ef0), fr_fill_text_8ef0);
     /* 0xef50 */
     r7 = fr_ld(x, UINT32_C(0x00500804));
     r8 = fr_ld(x, UINT32_C(0x00500808));
@@ -1819,7 +1819,7 @@ static void replay_wait_f0f4(fr_ctx *x)
     FR_G(x, 0) = 64u;
     FR_G(x, 1) = 33u;
     fr_n(x, 3u);
-    fr_call(x, UINT32_C(0x00008ef0), fill_text_8ef0);
+    fr_call(x, UINT32_C(0x00008ef0), fr_fill_text_8ef0);
     flags = fr_ld(x, RD_FLAGS);
     fr_n(x, 3u);
     if (!fr_bit(x, 20u, flags)) {
