@@ -243,7 +243,8 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
                         (FR_G(x, 0) == 1u || FR_G(x, 0) == 2u) && FR_G(x, 4) == 0x346b8u) ||
                        (FR_G(x, 7) == 0x00512980u &&
                         (((FR_G(x, 0) == 1u || FR_G(x, 0) == 4u) && FR_G(x, 4) == 0x36004u) ||
-                         (FR_G(x, 0) == 1u && (FR_G(x, 4) == 0x36220u || FR_G(x, 4) == 0x3624eu)))))) ||
+                         (FR_G(x, 0) == 1u && (FR_G(x, 4) == 0x36220u || FR_G(x, 4) == 0x3624eu)) ||
+                         (FR_G(x, 0) == 2u && FR_G(x, 4) == 0x362b0u))))) ||
         fr_ldob(x, 0x00500054u) != 2u || fr_ldob(x, 0x00500030u) != 9u ||
         initial_sp < VF2_WORK_RAM_BASE ||
         initial_sp > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - 0x180u ||
@@ -298,6 +299,14 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
         int reject = 0;
         fr_n(x, 3u);
         switch (target) {
+        case 0x1c9ecu: {
+            const uint32_t condition = cm_pattern_operand(x, pointer + 1u, 2u);
+            fr_cmpo(x, condition, FR_G(x, 0));
+            fr_n(x, 5u);
+            reject = condition != FR_G(x, 0);
+            if (!reject) { FR_G(x, 4) = pointer + 3u; fr_n(x, 2u); }
+            break;
+        }
         case 0x1ca08u: {
             const uint32_t condition = cm_pattern_operand(x, pointer + 1u, 2u);
             fr_cmpo(x, condition, FR_G(x, 0));
