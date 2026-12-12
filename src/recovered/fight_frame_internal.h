@@ -120,6 +120,10 @@ void fr_name_char_disp_21864(fr_ctx *x);
 void fr_name_char_kage_disp_21904(fr_ctx *x);
 void fr_sub_56ee0(fr_ctx *x);
 void fr_hat_off_disp_62fac(fr_ctx *x);
+
+/* fight_frame_robdisp.c */
+void fr_set_te_ptn_19e34(fr_ctx *x);
+void fr_rob_disp_18ef8(fr_ctx *x);
 void fr_make_kage_matrix_2173c(fr_ctx *x);
 void fr_calc_effect_matrix_1e52c(fr_ctx *x);
 void fr_rob_area_check_19ebc(fr_ctx *x);
