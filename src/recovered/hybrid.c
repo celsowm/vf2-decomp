@@ -24819,6 +24819,13 @@ static int hybrid_second_scheduler_task_supported(uint32_t entry_address)
     case VF2_TASK_RECORD_BODY:
     case VF2_TASK_REPLAY_ENTRY:
     case VF2_TASK_REPLAY_BODY:
+    /* The next round's per-side tasks and their continuations. */
+    case UINT32_C(0x0003aed0):
+    case UINT32_C(0x0003af9c):
+    case UINT32_C(0x0003b038):
+    case UINT32_C(0x0003b0a0):
+    case UINT32_C(0x0003b130):
+    case UINT32_C(0x0003b1dc):
         return 1;
     case VF2_TASK_COLI_ENTRY:
         /* Measured warm-boot selection: the PUNCH-driven phase-11 terminal

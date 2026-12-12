@@ -31,6 +31,8 @@
 #define RD_ROUND_CLOSE UINT32_C(0x0000edf4)
 #define RD_REPLAY_WAIT UINT32_C(0x0000f0f4)
 #define RD_FIGHT_READY UINT32_C(0x0000deb0)
+#define RD_NEXT_ROUND UINT32_C(0x0000f61c)
+#define RD_NEXT_ROUND_WAIT UINT32_C(0x0000f85c)
 #define RD_STRIP UINT32_C(0x00579000)
 #define RD_STRIP_STRIDE UINT32_C(1152)
 /* A copy list longer than this is not a stage list. */
@@ -1832,6 +1834,271 @@ static void replay_wait_f0f4(fr_ctx *x)
     counter_step_f0d8(x);
 }
 
+/* 0xf208: with 0x500068 bit 1 clear, go back to phase 4 (the round
+ * start) for the next round, count it at 0x500055, call the empty 0x10080
+ * and count the countdown down. Bit 1 set is refused beforehand. */
+static void ret_10080(fr_ctx *x)
+{
+    (void)x;
+}
+
+static void next_round_start_f208(fr_ctx *x)
+{
+    fr_n(x, 2u);
+    if (fr_bit(x, 1u, fr_ld(x, RD_FLAGS))) {
+        fr_unsupported(x);
+        return;
+    }
+    fr_stob(x, RD_PHASE, 4u);
+    fr_stob(x, UINT32_C(0x00500055),
+            fr_ldib(x, UINT32_C(0x00500055)) + 1u);
+    fr_n(x, 5u);
+    fr_call(x, UINT32_C(0x00010080), ret_10080);
+    fr_n(x, 1u);
+    counter_step_f0d8(x);
+}
+
+/* 0xf930: stop the per-side tasks 0x500884 and 0x500888, flag the
+ * 0x500834 task (bit 16) and go on at 0xf208. */
+static void side_tasks_stop_f930(fr_ctx *x)
+{
+    uint32_t task = 0u;
+
+    task_stop(x, UINT32_C(0x00500884));
+    task_stop(x, UINT32_C(0x00500888));
+    task = fr_ld(x, UINT32_C(0x00500834));
+    fr_st(x, task, fr_ld(x, task) | (UINT32_C(1) << 16u));
+    fr_n(x, 6u);
+    next_round_start_f208(x);
+}
+
+/* 0xf918: a start input skips the wait: queue sounds 0xba7b00 and
+ * 0xbb7b00, then 0xf930. */
+static void start_skip_f918(fr_ctx *x)
+{
+    FR_G(x, 0) = UINT32_C(0x00ba7b00);
+    fr_n(x, 1u);
+    fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+    FR_G(x, 0) = UINT32_C(0x00bb7b00);
+    fr_n(x, 1u);
+    fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+    side_tasks_stop_f930(x);
+}
+
+/* 0xf85c, the tail of phase 16 and all of phase 17: unless 0x508000 bit
+ * 2 is set (or mode 11 with 0x500068 bit 1), a start input of a side
+ * other than 0x50004c skips the wait (0xf918); so does the countdown
+ * running out while neither fighter's 0x770 halfword is set (0xf930).
+ * Otherwise count the 0x500024 countdown down. */
+static void next_round_wait_f85c(fr_ctx *x)
+{
+    uint32_t side = 0u;
+    uint32_t r5 = 0u;
+
+    fr_n(x, 2u);
+    if (!fr_bit(x, 2u, fr_ld(x, UINT32_C(0x00508000)))) {
+        const uint32_t mode = fr_ldob(x, UINT32_C(0x00500054));
+        int go_on = 1;
+
+        fr_n(x, 6u);
+        fr_cmpo(x, mode, 11u);
+        if (mode == 11u) {
+            fr_n(x, 2u);
+            go_on = !fr_bit(x, 1u, fr_ld(x, RD_FLAGS));
+        }
+        if (go_on) {
+            const uint32_t input = fr_ld(x, UINT32_C(0x00500704));
+            uint32_t own = fr_ldob(x, UINT32_C(0x0050004c));
+
+            fr_n(x, 3u);
+            fr_cmpo(x, 1u, own);
+            if (own != 1u) {
+                fr_n(x, 1u);
+                if (fr_bit(x, 4u, input)) {
+                    start_skip_f918(x);
+                    return;
+                }
+            }
+            own = fr_ldob(x, UINT32_C(0x0050004c));
+            fr_n(x, 2u);
+            fr_cmpo(x, 0u, own);
+            if (own != 0u) {
+                fr_n(x, 1u);
+                if (fr_bit(x, 5u, input)) {
+                    start_skip_f918(x);
+                    return;
+                }
+            }
+        }
+    }
+    side = fr_ldob(x, UINT32_C(0x00500091));
+    fr_n(x, 4u);
+    fr_cmpo(x, 1u, side);
+    if (side != 1u) {
+        fr_n(x, 2u);
+    }
+    r5 = fr_ldos(x, fr_ld(x, UINT32_C(0x00500804)) + 0x770u) |
+         fr_ldos(x, fr_ld(x, UINT32_C(0x00500808)) + 0x770u);
+    fr_n(x, 6u);
+    fr_cmpo(x, 0u, r5);
+    if (r5 == 0u) {
+        const uint32_t count = fr_ld(x, UINT32_C(0x00500024));
+
+        fr_n(x, 2u);
+        fr_cmpi(x, 0u, count);
+        if ((int32_t)count <= 0) {
+            side_tasks_stop_f930(x);
+            return;
+        }
+    }
+    fr_n(x, 1u);
+    counter_step_f0d8(x);
+}
+
+/* 0xf61c (phase 16), the step into the next round when the match goes
+ * on: mark the 0x500834 task (bit 27 off, bit 28 on), start the 0x500850
+ * task at 0x51d3c, copy the 0x500065 side into 0x500091, then reload the
+ * 0x500024 countdown with 160. With the 0x500068 bit 1 set and the side
+ * neither 0x50004c nor 2, flip 0x500091 bit 0 and on stage 7 flag the
+ * 0x50084c task (0x40 bit 1) when the side's fighter has no more of the
+ * 0x1ac halfword than the other. Set the 0x500048 state to 8 and its
+ * 0x50004a count to 1; with bit 1 also state 10, update the 0x500088
+ * stage mask, mark the 0x500864 task and queue sound 0xad1006. Start the
+ * 0x500884, 0x500888 and 0x500828 tasks (0x3aed0, 0x3af9c, 0x221cc), step
+ * the phase and go on at 0xf85c. Side 2 goes straight to 0xf208. */
+static void next_round_f61c(fr_ctx *x)
+{
+    uint32_t task = 0u;
+    uint32_t side = 0u;
+    uint32_t flags = 0u;
+
+    task = fr_ld(x, UINT32_C(0x00500834));
+    fr_st(x, task, (fr_ld(x, task) & ~(UINT32_C(1) << 27u)) |
+                       (UINT32_C(1) << 28u));
+    fr_n(x, 5u);
+    task_start_at(x, UINT32_C(0x00500850), UINT32_C(0x00051d3c));
+    fr_stob(x, UINT32_C(0x00500091), fr_ldib(x, UINT32_C(0x00500065)));
+    side = fr_ldob(x, UINT32_C(0x00500065));
+    fr_n(x, 4u);
+    fr_cmpo(x, 2u, side);
+    if (side == 2u) {
+        next_round_start_f208(x);
+        return;
+    }
+    flags = fr_ld(x, RD_FLAGS);
+    fr_n(x, 2u);
+    if (!fr_bit(x, 1u, flags)) {
+        fr_n(x, 3u);
+    } else {
+        const uint32_t own = fr_ldob(x, UINT32_C(0x0050004c));
+
+        fr_n(x, 3u);
+        fr_cmpo(x, 2u, own);
+        if (own == 2u) {
+            fr_n(x, 3u);
+        } else {
+            const uint32_t current = fr_ldob(x, UINT32_C(0x00500065));
+
+            fr_n(x, 2u);
+            fr_cmpo(x, current, own);
+            if (current == own) {
+                fr_n(x, 3u);
+            } else {
+                const uint32_t flipped =
+                    fr_ldob(x, UINT32_C(0x00500091)) ^ 1u;
+                uint32_t stage = 0u;
+
+                fr_stob(x, UINT32_C(0x00500091), flipped);
+                stage = fr_ldob(x, RD_STAGE);
+                fr_n(x, 5u);
+                fr_cmpo(x, 7u, stage);
+                if (stage == 7u) {
+                    uint32_t r10 = 0u;
+                    uint32_t r11 = 0u;
+                    uint32_t r8 = 0u;
+                    uint32_t r9 = 0u;
+
+                    fr_n(x, 1u);
+                    fr_cmpo(x, 1u, flipped);
+                    if (flipped == 1u) {
+                        r10 = fr_ld(x, UINT32_C(0x00500804));
+                        r11 = fr_ld(x, UINT32_C(0x00500808));
+                        fr_n(x, 2u);
+                    } else {
+                        r10 = fr_ld(x, UINT32_C(0x00500808));
+                        r11 = fr_ld(x, UINT32_C(0x00500804));
+                        fr_n(x, 3u);
+                    }
+                    r8 = fr_ldos(x, r10 + 0x1acu);
+                    r9 = fr_ldos(x, r11 + 0x1acu);
+                    fr_n(x, 3u);
+                    fr_cmpo(x, r8, r9);
+                    if (r8 <= r9) {
+                        task = fr_ld(x, UINT32_C(0x0050084c));
+                        fr_st(x, task + 0x40u,
+                              fr_ld(x, task + 0x40u) | 2u);
+                        fr_n(x, 4u);
+                    }
+                }
+                fr_n(x, 2u);
+            }
+        }
+    }
+    fr_st(x, UINT32_C(0x00500024), 160u);
+    fr_stob(x, UINT32_C(0x00500048), 8u);
+    fr_stos(x, UINT32_C(0x0050004a), 1u);
+    flags = fr_ld(x, RD_FLAGS);
+    fr_n(x, 6u);
+    if (fr_bit(x, 1u, flags)) {
+        uint32_t mask = 0u;
+
+        fr_stob(x, UINT32_C(0x00500048), 10u);
+        mask = fr_ldos(x, UINT32_C(0x00500088));
+        fr_n(x, 4u);
+        if (!fr_bit(x, 8u, mask)) {
+            const uint32_t bit =
+                (6u - fr_ldob(x, UINT32_C(0x00500065))) & 31u;
+
+            fr_n(x, 3u);
+            if (fr_bit(x, bit, mask)) {
+                fr_n(x, 1u);
+                if (fr_bit(x, 7u, mask)) {
+                    mask = UINT32_C(1) << 8u;
+                    fr_n(x, 1u);
+                } else {
+                    mask = UINT32_C(3) << 8u;
+                    fr_n(x, 2u);
+                }
+            }
+            fr_stos(x, UINT32_C(0x00500088), mask & ~(UINT32_C(1) << 7u));
+            fr_n(x, 2u);
+        }
+        task = fr_ld(x, UINT32_C(0x00500864));
+        fr_st(x, task, (fr_ld(x, task) & ~(UINT32_C(1) << 29u)) |
+                           (UINT32_C(1) << 28u));
+        FR_G(x, 0) = UINT32_C(0x00ad1006);
+        fr_n(x, 6u);
+        fr_call(x, UINT32_C(0x00043888), sound_queue_43888);
+        {
+            const uint32_t own = fr_ldob(x, UINT32_C(0x0050004c));
+            const uint32_t other = fr_ldob(x, UINT32_C(0x0050004e));
+
+            fr_n(x, 3u);
+            fr_cmpo(x, own, other);
+            if (own == other) {
+                fr_n(x, 1u);
+            }
+        }
+    }
+    fr_n(x, 2u);
+    task_start_at(x, UINT32_C(0x00500884), UINT32_C(0x0003aed0));
+    task_start_at(x, UINT32_C(0x00500888), UINT32_C(0x0003af9c));
+    task_start_at(x, UINT32_C(0x00500828), UINT32_C(0x000221cc));
+    fr_stob(x, RD_PHASE, fr_ldib(x, RD_PHASE) + 1u);
+    fr_n(x, 4u);
+    next_round_wait_f85c(x);
+}
+
 /* 0x313d8: with all of the 0x171730 input bits held, flag the 0x50084c
  * task (0x40 bit 1). */
 static void input_hold_313d8(fr_ctx *x)
@@ -2020,6 +2287,10 @@ dispatch:
         fr_call(x, RD_ROUND_CLOSE, round_close_edf4);
     } else if (phase == 15u) {
         fr_call(x, RD_REPLAY_WAIT, replay_wait_f0f4);
+    } else if (phase == 16u) {
+        fr_call(x, RD_NEXT_ROUND, next_round_f61c);
+    } else if (phase == 17u) {
+        fr_call(x, RD_NEXT_ROUND_WAIT, next_round_wait_f85c);
     } else {
         fr_unsupported(x);
     }
@@ -2098,6 +2369,15 @@ int fr_round_dispatch_supported(vf2_model2a *m, vf2_i960_cpu *cpu)
         }
     } else if (phase == 15u) {
         if (fr_ld(&x, UINT32_C(0x0000cfbc) + 60u) != RD_REPLAY_WAIT) {
+            return 0;
+        }
+    } else if (phase == 16u || phase == 17u) {
+        /* 0xf208 with 0x500068 bit 1 set (the end of the match) is not
+         * translated. Every path of these two phases that reaches it
+         * (side 2, a start input, the end of the countdown) refuses. */
+        if (fr_ld(&x, UINT32_C(0x0000cfbc) + 4u * phase) !=
+                (phase == 16u ? RD_NEXT_ROUND : RD_NEXT_ROUND_WAIT) ||
+            (fr_ld(&x, RD_FLAGS) & 2u) != 0u) {
             return 0;
         }
     } else if (phase == 14u) {
