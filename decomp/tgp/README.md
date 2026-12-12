@@ -66,10 +66,14 @@ Relative transforms use the game's lookup table and the observed binary32
 operation ordering. Candidate masks represent inclusive overlap on all three
 axes after quantization to 64 bins, not confirmed hits.
 
-The ROM-backed stage-two differential test seeds the previous positions from
-its checkpoint and supplies the reference device's current matrix at each
-point command. It compares the resulting pose histories, relative coordinates
-and candidate masks against the separate test-only device. It compares
+The portable affine core recovers the matrix stack, unit banks, local point
+transforms, root and two-bone limb poses, global matrix transfers, motion
+ring, and the scalar operations feeding this pose path. The ROM-backed
+stage-two test seeds its checkpoint state and compares the native affine
+state, transformed pose histories, relative coordinates and candidate masks
+against the separate test-only device. It resynchronizes the stack around
+unrecovered commands; the tested point commands can use the native current
+matrix without resynchronizing it at the point boundary. It compares
 the ensuing contact masks and all four reply words too. On the native
 kick lane the C implementation replaces `0x3b` outright, and the ROM-backed
 opponent still loses 45 health. This is not yet the playable path: the

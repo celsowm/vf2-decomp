@@ -3,6 +3,7 @@
 
 #include "tgp_lle.h"
 #include "vf2/tgp_collision_pose.h"
+#include "vf2/tgp_affine.h"
 
 typedef struct vf2_test_tgp_collision_oracle {
     vf2_model2a shadow;
@@ -12,6 +13,18 @@ typedef struct vf2_test_tgp_collision_oracle {
     vf2_model2a_copro_write_callback original_write;
     void *original_context;
     vf2_tgp_collision_pose native_pose;
+    vf2_tgp_affine_state affine;
+    uint32_t affine_args[17];
+    uint32_t affine_opcode;
+    size_t affine_used;
+    size_t affine_total;
+    size_t affine_checks;
+    size_t affine_chained;
+    size_t affine_pose_points;
+    size_t unhandled[0x80];
+    int affine_needs_stack;
+    int affine_pending;
+    int affine_seeded_units;
     uint32_t args[5];
     unsigned pending;
     unsigned used;

@@ -1,4 +1,6 @@
 #include "vf2/tgp_collision_pose.h"
+#include "vf2/tgp_affine.h"
+#include "tgp_sqrt.h"
 
 #include <math.h>
 #include <string.h>
@@ -16,23 +18,6 @@ static float from_bits(uint32_t word)
 
     memcpy(&value, &word, sizeof(value));
     return value;
-}
-
-static uint32_t transform_component(const uint32_t matrix[12],
-                                    const uint32_t xyz[3], unsigned row)
-{
-    /* The uploaded device rounds every float product and sum; don't
-     * allow the host compiler to contract these into fused operations. */
-    const volatile float mx = from_bits(matrix[row]) * from_bits(xyz[0]);
-    const volatile float my = from_bits(matrix[row + 3u]) * from_bits(xyz[1]);
-    const volatile float mz = from_bits(matrix[row + 6u]) * from_bits(xyz[2]);
-    const volatile float xy = mx + my;
-    const volatile float sum = xy + mz;
-    const float result = sum + from_bits(matrix[row + 9u]);
-    uint32_t bits;
-
-    memcpy(&bits, &result, sizeof(bits));
-    return bits;
 }
 
 vf2_status vf2_tgp_collision_pose_select(vf2_tgp_collision_pose *pose,
@@ -64,11 +49,11 @@ vf2_status vf2_tgp_collision_pose_point(vf2_tgp_collision_pose *pose,
     if (machine->buffer_ram == NULL ||
         history - VF2_BUFFER_RAM_BASE + 12u > machine->buffer_ram_size)
         return VF2_ERROR_OUT_OF_BOUNDS;
+    vf2_tgp_affine_point(matrix, xyz, next);
     for (i = 0u; i < 3u; ++i) {
         vf2_status status = vf2_model2a_read_u32(machine, current + 4u * i, &old[i]);
 
         if (status != VF2_OK) return status;
-        next[i] = transform_component(matrix, xyz, i);
     }
     for (i = 0u; i < 3u; ++i) {
         vf2_status status = vf2_model2a_write_u32(machine, history + 4u * i, old[i]);
@@ -179,34 +164,6 @@ static uint32_t to_bits(float value)
     return bits;
 }
 
-/* Return the firmware's approximation to sqrt(squared), including
- * the rounded multiply back by the full-magnitude argument. The vertical
- * response modes can feed a negative remainder after a swept contact;
- * the device still evaluates the same signed table expression. */
-static vf2_status approximate_length(vf2_tgp *tgp, float squared, float *length)
-{
-    const uint32_t bits = to_bits(squared);
-    const uint32_t mantissa = (bits & UINT32_C(0x807fffff)) | UINT32_C(0x3f800000);
-    uint32_t term0, term1;
-    vf2_status status;
-
-    if (squared == 0.0f) {
-        *length = 0.0f;
-        return VF2_OK;
-    }
-    if (!isnormal(squared)) return VF2_ERROR_UNSUPPORTED;
-    status = vf2_tgp_write_inverse_sqrt_base(tgp, bits);
-    if (status == VF2_OK) status = vf2_tgp_read_inverse_sqrt(tgp, 0u, &term0);
-    if (status == VF2_OK) status = vf2_tgp_read_inverse_sqrt(tgp, 1u, &term1);
-    if (status != VF2_OK) return status;
-    {
-        const volatile float scaled = from_bits(mantissa) * from_bits(term0);
-        const volatile float inverse = from_bits(term1) - scaled;
-
-        *length = squared * inverse;
-    }
-    return VF2_OK;
-}
 
 vf2_status vf2_tgp_collision_relative(vf2_tgp *tgp, vf2_model2a *machine,
                                        const uint32_t args[5])
@@ -223,7 +180,7 @@ vf2_status vf2_tgp_collision_relative(vf2_tgp *tgp, vf2_model2a *machine,
         norm = x2 + z2;
     }
     if (norm == 0.0f) return VF2_ERROR_UNSUPPORTED;
-    status = approximate_length(tgp, norm, &length);
+    status = vf2_tgp_table_sqrt(tgp, norm, NULL, &length);
     if (status != VF2_OK) return status;
     c = dx / length;
     s = dz / length;
@@ -376,13 +333,13 @@ vf2_status vf2_tgp_collision_narrow(vf2_tgp *tgp, vf2_model2a *machine,
                 float reach;
                 vf2_status sqrt_status;
 
-                sqrt_status = approximate_length(tgp, vertical_squared, &reach);
+                sqrt_status = vf2_tgp_table_sqrt(tgp, vertical_squared, NULL, &reach);
                 if (sqrt_status != VF2_OK) return sqrt_status;
                 reach = args[0] == 4u ? reach - now.xyz[1] : reach + now.xyz[1];
                 if (reach > vertical_depth) vertical_depth = reach;
             } else if (!swept && (!(args[3] & first_bit) || !(args[4] & second_bit))) {
                 float distance;
-                const vf2_status sqrt_status = approximate_length(tgp, squared, &distance);
+                const vf2_status sqrt_status = vf2_tgp_table_sqrt(tgp, squared, NULL, &distance);
 
                 if (sqrt_status != VF2_OK) return sqrt_status;
                 if (radius - distance > body_depth) body_depth = radius - distance;

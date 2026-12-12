@@ -459,6 +459,10 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
     CHECK(native_contact.narrow_tables == 1u && native_contact.narrow_hits == 2u);
     CHECK(pose_probe.comparison == VF2_OK);
     CHECK(pose_probe.narrow_tables >= 1u && pose_probe.narrow_hits >= 2u);
+    CHECK(pose_probe.affine_checks >= 900u && pose_probe.affine_chained >= 400u);
+    if (failures == 0)
+        printf("stage-two TGP affine: %zu commands match, %zu chained, %zu native pose inputs\n",
+               pose_probe.affine_checks, pose_probe.affine_chained, pose_probe.affine_pose_points);
     if (failures == 0)
         printf("stage-two TGP contact: %zu narrow tables and %zu contacts match (0x3b)\n",
                pose_probe.narrow_tables, pose_probe.narrow_hits);

@@ -1,4 +1,5 @@
 #include "vf2/tgp.h"
+#include "tgp_sqrt.h"
 
 #include <string.h>
 
@@ -1330,6 +1331,34 @@ vf2_status vf2_tgp_read_inverse_sqrt(
         result &= UINT32_C(0x7fffffff);
     }
     *value = result;
+    return VF2_OK;
+}
+
+vf2_status vf2_tgp_table_sqrt(vf2_tgp *tgp, float squared, float *inverse, float *length)
+{
+    uint32_t bits, mantissa, term0, term1;
+    float normalized, slope, bias, reciprocal;
+    vf2_status status;
+
+    if (tgp == NULL || (length == NULL && inverse == NULL))
+        return VF2_ERROR_INVALID_ARGUMENT;
+    memcpy(&bits, &squared, sizeof(bits));
+    mantissa = (bits & UINT32_C(0x807fffff)) | UINT32_C(0x3f800000);
+    status = vf2_tgp_write_inverse_sqrt_base(tgp, bits);
+    if (status == VF2_OK) status = vf2_tgp_read_inverse_sqrt(tgp, 0u, &term0);
+    if (status == VF2_OK) status = vf2_tgp_read_inverse_sqrt(tgp, 1u, &term1);
+    if (status != VF2_OK) return status;
+    memcpy(&normalized, &mantissa, sizeof(normalized));
+    memcpy(&slope, &term0, sizeof(slope));
+    memcpy(&bias, &term1, sizeof(bias));
+    {
+        const volatile float scaled = normalized * slope;
+        const volatile float rounded = bias - scaled;
+
+        reciprocal = rounded;
+    }
+    if (inverse != NULL) *inverse = reciprocal;
+    if (length != NULL) *length = squared * reciprocal;
     return VF2_OK;
 }
 

@@ -73,6 +73,8 @@ add_library(vf2_core STATIC
     src/hardware/scsp.c
     src/hardware/sound_board.c
     src/hardware/tgp.c
+    src/hardware/tgp_affine.c
+    src/hardware/tgp_scalar.c
     src/hardware/tgp_collision_pose.c
     src/m68k/decoder.c
     src/m68k/stepper.c
