@@ -62,7 +62,7 @@ static vf2_status player_pose_execute(
     if (cpu->ip != VF2_PLAYER_POSE_FINAL_ENTRY) {
         return VF2_ERROR_UNSUPPORTED;
     }
-    status = player_pose_execute_final(machine, cpu, 0u);
+    status = player_pose_execute_final(machine, cpu, 0u, 0);
     if (status != VF2_OK) {
         return status;
     }

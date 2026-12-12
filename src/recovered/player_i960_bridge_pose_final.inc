@@ -8,6 +8,7 @@
 #define VF2_PLAYER_POSE_FINAL_THRESHOLD UINT32_C(0x3f333333)
 
 typedef struct vf2_player_pose_final_plan {
+    uint32_t return_address;
     uint32_t player;
     uint32_t port;
     uint32_t runtime_flags;
@@ -74,12 +75,15 @@ static vf2_status player_pose_prepare_final(
 
     if (machine == NULL || cpu == NULL || plan == NULL ||
         cpu->ip != VF2_PLAYER_POSE_FINAL_ENTRY ||
-        cpu->local_frame_depth == 0u ||
-        cpu->local_frames[cpu->local_frame_depth - 1u].registers[2] !=
-            VF2_PLAYER_POSE_RETURN) {
+        cpu->local_frame_depth == 0u) {
         return VF2_ERROR_UNSUPPORTED;
     }
     memset(plan, 0, sizeof(*plan));
+    plan->return_address = cpu->local_frames[cpu->local_frame_depth - 1u].registers[2];
+    if (plan->return_address != VF2_PLAYER_POSE_RETURN &&
+        !(plan->return_address == 0x3aec8u && cpu->local_frame_depth == 3u) &&
+        !(plan->return_address == 0x3acd0u && cpu->local_frame_depth == 4u))
+        return VF2_ERROR_UNSUPPORTED;
     plan->player = cpu->registers[VF2_I960_G0_REGISTER + 7u];
     plan->port = cpu->registers[VF2_I960_G0_REGISTER + 11u] +
                  cpu->registers[VF2_I960_G0_REGISTER + 12u];
@@ -189,7 +193,8 @@ static vf2_status player_pose_prepare_final(
 static vf2_status player_pose_apply_final(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu,
-    const vf2_player_pose_final_plan *plan
+    const vf2_player_pose_final_plan *plan,
+    int exact_compare
 )
 {
     uint64_t instruction_count = UINT64_C(4);
@@ -325,6 +330,7 @@ static vf2_status player_pose_apply_final(
     if (cpu->local_frame_depth == 3u &&
         vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK)
         active = phase == 9u;
+    active |= exact_compare;
     /* The legacy setup wrapper fixes a captured condition code itself.
      * An active frame instead exposes the last real compare/bit test. */
     if (active) {
@@ -351,14 +357,15 @@ static vf2_status player_pose_apply_final(
         return status;
     }
     ++cpu->executed_instructions;
-    return cpu->ip == VF2_PLAYER_POSE_RETURN
+    return cpu->ip == plan->return_address
         ? VF2_OK : VF2_ERROR_UNSUPPORTED;
 }
 
 static vf2_status player_pose_execute_final(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu,
-    uint64_t max_steps
+    uint64_t max_steps,
+    int exact_compare
 )
 {
     vf2_player_pose_final_plan plan;
@@ -369,5 +376,5 @@ static vf2_status player_pose_execute_final(
     if (status != VF2_OK) {
         return status;
     }
-    return player_pose_apply_final(machine, cpu, &plan);
+    return player_pose_apply_final(machine, cpu, &plan, exact_compare);
 }

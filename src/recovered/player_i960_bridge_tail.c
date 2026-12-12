@@ -347,10 +347,6 @@ static vf2_status stage_two_pose_step(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     uint32_t selector = 0u;
 
-    if ((cpu->local_frame_depth != 5u && cpu->local_frame_depth != 3u) ||
-        cpu->local_frames[cpu->local_frame_depth - 1u].registers[2] != VF2_PLAYER_POSE_RETURN) {
-        return VF2_ERROR_UNSUPPORTED;
-    }
     if (cpu->ip == VF2_PLAYER_POSE_ZERO_ENTRY) {
         vf2_player_pose_zero_plan plan;
         vf2_status status = player_pose_prepare_zero(m, cpu, &plan);
@@ -375,7 +371,7 @@ static vf2_status stage_two_pose_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         return player_pose_execute_ten(m, cpu);
     }
     if (cpu->ip == VF2_PLAYER_POSE_FINAL_ENTRY) {
-        return player_pose_execute_final(m, cpu, 0u);
+        return player_pose_execute_final(m, cpu, 0u, cpu->local_frame_depth != 5u);
     }
     for (selector = 0u; selector < VF2_PLAYER_POSE_JOINT_COUNT; ++selector) {
         if (cpu->ip == player_pose_joint_entries[selector]) {
@@ -430,14 +426,21 @@ vf2_status vf2_stage_two_player_semantic_leaf(vf2_model2a *m, vf2_i960_cpu *cpu)
     case VF2_PLAYER_POSE_ZERO_ENTRY: {
         /* The aggregate returns from the pose frame. Intermediate
          * scratch registers are not visible to its caller. */
-        uint32_t block = 0u;
-        const int setup_call = cpu->local_frame_depth == 5u;
+        const unsigned depth = cpu->local_frame_depth;
+        if (depth != 3u && depth != 4u && depth != 5u)
+            return VF2_ERROR_UNSUPPORTED;
+        const uint32_t resume = cpu->local_frames[depth - 1u].registers[2];
+        if (!((resume == VF2_PLAYER_POSE_RETURN && (depth == 3u || depth == 5u)) ||
+              (resume == 0x3aec8u && depth == 3u) ||
+              (resume == 0x3acd0u && depth == 4u)))
+            return VF2_ERROR_UNSUPPORTED;
+        const int setup_call = depth == 5u;
         vf2_status status = VF2_OK;
-        for (block = 0u; block < 33u && status == VF2_OK &&
-             cpu->ip != VF2_PLAYER_POSE_RETURN; ++block) {
+        for (uint32_t block = 0u; block < 33u && status == VF2_OK &&
+             cpu->ip != resume; ++block) {
             status = stage_two_pose_step(m, cpu);
         }
-        if (status == VF2_OK && cpu->ip == VF2_PLAYER_POSE_RETURN) {
+        if (status == VF2_OK && cpu->ip == resume) {
             if (setup_call) player_pose_final_set_compare(cpu, VF2_I960_COMPARE_GREATER);
             return VF2_OK;
         }

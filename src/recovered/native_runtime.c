@@ -6200,7 +6200,7 @@ static int result_camera_needs_diagnostic(vf2_model2a *machine, const vf2_i960_c
            cpu->registers[29] == 0x515400u &&
            vf2_model2a_read(machine, 0x500054u, &stage, 1u) == VF2_OK && stage == 2u &&
            vf2_model2a_read(machine, 0x500030u, &phase, 1u) == VF2_OK &&
-           (phase == 17u || phase == 4u);
+           (phase == 17u || (phase >= 4u && phase <= 7u));
 }
 
 static int active_display_needs_diagnostic(vf2_model2a *machine, const vf2_i960_cpu *cpu)
@@ -6211,7 +6211,7 @@ static int active_display_needs_diagnostic(vf2_model2a *machine, const vf2_i960_
            cpu->local_frame_depth == 2u && cpu->registers[29] == 0x00515b00u &&
            vf2_model2a_read(machine, 0x00500054u, &stage, 1u) == VF2_OK && stage == 2u &&
            vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK &&
-           ((phase >= 9u && phase <= 14u) || phase == 17u || phase == 4u);
+           ((phase >= 9u && phase <= 14u) || phase == 17u || (phase >= 4u && phase <= 7u));
 }
 
 static vf2_status
@@ -7492,13 +7492,31 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
             local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
         }
+    } else if (state->split_stage_two_wrapper && cpu->ip == 0x16504u &&
+               (fr_active_wrapper_child_return(machine, cpu) != 0u ||
+                fr_replay_diagnostic_return(cpu) != 0u ||
+                fr_result_pose_child_return(cpu) != 0u)) {
+        const uint64_t before = cpu->executed_instructions;
+        const uint64_t calls = cpu->procedure_calls;
+        const uint64_t returns = cpu->procedure_returns;
+
+        status = vf2_stage_two_player_semantic_leaf(machine, cpu);
+        if (status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before)
+            status = execute_second_scheduler_wrapper_interpreter(machine, cpu, &local_report);
+        else if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_BRIDGE;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count = cpu->executed_instructions - before;
+            local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
+            local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
+        }
     } else if (state->split_stage_two_wrapper && fr_active_wrapper_child_return(machine, cpu) != 0u) {
         const uint64_t before = cpu->executed_instructions;
         const uint64_t calls = cpu->procedure_calls;
         const uint64_t returns = cpu->procedure_returns;
 
         const uint32_t entry = cpu->ip;
-        if (entry == 0x16504u || entry == 0x17710u ||
+        if (entry == 0x17710u ||
             entry == 0x1791cu || entry == 0x4b640u) {
             uint8_t phase = 0u;
             status = vf2_model2a_read(machine, 0x500030u, &phase, 1u);
