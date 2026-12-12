@@ -60,7 +60,7 @@ int fr_active_wrapper_address(uint32_t address)
 
 static int action_selector_return(uint32_t address)
 {
-    return address == 0x149ccu || address == 0x14a84u || address == 0x14be0u ||
+    return address == 0x15690u || address == 0x149ccu || address == 0x14a84u || address == 0x14be0u ||
            address == 0x14c70u || address == 0x14de8u || address == 0x14e10u ||
            address == 0x14e68u || address == 0x14ca8u || address == 0x14d0cu ||
            address == 0x14d44u || address == 0x14da8u;
@@ -95,16 +95,30 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
         cpu->local_frames[3].registers[2] == 0x1abecu &&
         cpu->local_frames[2].registers[2] == 0x14400u)
         return 0x1abecu;
-    if (cpu->ip == 0x1abecu && cpu->local_frame_depth == 3u &&
+    if ((cpu->ip == 0x1abecu || cpu->ip == 0x1abd4u) && cpu->local_frame_depth == 3u &&
         cpu->local_frames[2].registers[2] == 0x14400u)
         return 0x14400u;
     if (cpu->ip == 0x1abf8u && cpu->local_frame_depth == 3u &&
         cpu->local_frames[2].registers[2] == 0x14400u)
         return 0x14400u;
+    if (cpu->local_frame_depth >= 4u && cpu->local_frames[2].registers[2] == 0x14400u &&
+        cpu->local_frames[3].registers[2] == 0x1abd4u) {
+        if (cpu->local_frame_depth == 4u &&
+            (cpu->ip == 0x19ef0u || cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
+             cpu->ip == 0x1a0c8u || cpu->ip == 0x1a0ccu))
+            return 0x1abd4u;
+        if (cpu->local_frame_depth == 5u) {
+            const uint32_t child_resume = cpu->local_frames[4].registers[2];
+            if ((child_resume == 0x1a048u && cpu->ip == 0x1a1e4u) ||
+                (child_resume == 0x1a0c8u && cpu->ip == 0x26ef0u) ||
+                (child_resume == 0x1a0ccu && cpu->ip == 0x27130u))
+                return child_resume;
+        }
+    }
     if (cpu->local_frame_depth >= 4u && cpu->local_frames[2].registers[2] == 0x143ecu &&
         cpu->local_frames[3].registers[2] == 0x14790u) {
         if (cpu->local_frame_depth == 4u &&
-            (cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
+            (cpu->ip == 0x19ef0u || cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
              cpu->ip == 0x1a0c8u || cpu->ip == 0x1a0ccu))
             return 0x14790u;
         if (cpu->local_frame_depth == 5u) {
@@ -137,7 +151,7 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
                 return child_resume;
         }
         if (scaled && depth == 5u && cpu->local_frames[4].registers[2] == 0x1b680u &&
-            (cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
+            (cpu->ip == 0x19ef0u || cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
              cpu->ip == 0x1a0c8u || cpu->ip == 0x1a0ccu))
             return 0x1b680u;
     }
@@ -151,7 +165,7 @@ uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu
              child_resume == 0x14d54u || child_resume == 0x14d70u))
             return child_resume;
         if ((action_selector_return(child_resume) &&
-             (cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
+             (cpu->ip == 0x19ef0u || cpu->ip == 0x19ef8u || cpu->ip == 0x1a048u ||
               cpu->ip == 0x1a0c8u || cpu->ip == 0x1a0ccu)) ||
             ((child_resume == 0x14cb8u || child_resume == 0x14d54u) && cpu->ip == 0x1b654u) ||
             ((child_resume == 0x14cd4u || child_resume == 0x14d70u) && cpu->ip == 0x1b668u) ||
@@ -876,6 +890,54 @@ select_followup:
     return action_enter(x, 0x19ef8u, 0x14e68u);
 }
 
+/* Immediate hit reaction and its completed-animation cleanup. */
+static vf2_status action_impact(fr_ctx *x, uint32_t player, int begin)
+{
+    uint32_t *r = x->cpu->registers;
+    if (begin) {
+        r[3] = fr_ldob(x, player + 0x1b2u);
+        fr_cmpi(x, r[3], 0u);
+        fr_n(x, 2u);
+        if (r[3] == 0u) {
+            r[14] = fr_ld(x, player);
+            r[15] = r[14] | 0x10u;
+            fr_st(x, player, r[15]);
+            r[3] = 0u;
+            for (unsigned i = 0u; i < 3u; ++i) fr_st(x, player + 0x2cu + 4u * i, 0u);
+            FR_G(x, 0) = fr_ldos(x, player + 0x19cu);
+            r[14] = fr_ldob(x, player + 0x19eu);
+            fr_cmpo(x, 1u, r[14]);
+            fr_n(x, 10u);
+            return action_enter(x, 0x19ef0u, 0x15690u);
+        }
+        fr_cmpi(x, r[3], 4u);
+        fr_n(x, 4u);
+    } else {
+        r[14] = fr_ldob(x, player + 0x19eu);
+        fr_cmpo(x, 2u, r[14]);
+        r[15] = 4u;
+        fr_stob(x, player + 0x1b2u, r[15]);
+        fr_n(x, 4u);
+    }
+
+    r[13] = fr_ldos(x, player + 0x1aau);
+    r[14] = fr_ldos(x, player + 0x800u);
+    fr_cmpo(x, r[13], r[14]);
+    fr_n(x, 3u);
+    if (r[13] < r[14]) return action_return(x);
+    r[15] = fr_ld(x, player + 0x1a4u);
+    fr_n(x, 2u);
+    if (fr_bit(x, 15u, r[15])) {
+        fr_st(x, player, fr_ld(x, player) & ~0x10u);
+        fr_st(x, player + 0x19cu, 0u);
+        fr_n(x, 5u);
+    } else {
+        fr_st(x, player + 0x198u, 13u << 24);
+        fr_n(x, 2u);
+    }
+    return action_return(x);
+}
+
 /* Leave a grapple at its final key or wait while its partner is not
  * ready. The linked motion on the other edges is a separate recovery. */
 static int grapple_wait_supported(fr_ctx *x, uint32_t player)
@@ -955,16 +1017,21 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (request == 0u || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
         const uint32_t index = fr_ldob(&x, player + 0x19fu);
         const uint32_t target = fr_ld(&x, 0x1b80cu + 8u * index);
+        const int impact = target == 0x1564cu &&
+            (fr_ldob(&x, player + 0x1b2u) == 4u ||
+             (fr_ldob(&x, player + 0x1b2u) == 0u &&
+              fr_ldob(&x, player + 0x19eu) == 2u));
         if (x.status != VF2_OK || (target != 0x149ecu && target != 0x149b8u && target != 0x14b54u &&
                                          target != 0x14be4u && target != 0x14dc4u &&
                                          target != 0x14c74u && target != 0x14d10u && target != 0x14dacu &&
-                                         !(target == 0x157dcu && grapple_wait_supported(&x, player))))
+                                         !impact && !(target == 0x157dcu && grapple_wait_supported(&x, player))))
             return VF2_ERROR_UNSUPPORTED;
         r[14] = request;
         r[3] = index;
         r[4] = target;
         fr_cmpo(&x, 0u, request);
         fr_n(&x, 5u);
+        if (impact) return action_impact(&x, player, 1);
         if (target == 0x149ecu) return action_ordinary(&x, player);
         if (target == 0x14b54u || target == 0x14be4u)
             return action_direction(&x, player, target == 0x14be4u);
@@ -1001,6 +1068,8 @@ static vf2_status active_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         fr_stob(&x, player + 0x1b2u, r[15]);
         fr_n(&x, 3u);
         break;
+    case 0x15690u:
+        return action_impact(&x, player, 0);
     case 0x14de8u: case 0x14e10u: case 0x14e68u:
         return action_timed_advance(&x, player, cpu->ip);
     case 0x14a74u:

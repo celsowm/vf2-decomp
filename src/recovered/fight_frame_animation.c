@@ -226,6 +226,10 @@ vf2_status fr_active_animation_restart(vf2_model2a *machine, vf2_i960_cpu *cpu)
     uint32_t *r = cpu->registers;
     const uint32_t player = FR_G(&x, 7);
 
+    if (cpu->ip == 0x1abd4u) {
+        fr_n(&x, 1u);
+        cpu->ip = 0x1abecu;
+    }
     if (cpu->ip == 0x1abecu) {
         r[15] = 1u;
         fr_stos(&x, player + 0x1aau, 1u);
@@ -253,13 +257,20 @@ vf2_status fr_active_animation_restart(vf2_model2a *machine, vf2_i960_cpu *cpu)
         fr_n(&x, 7u);
         return vf2_i960_cpu_enter_procedure(cpu, 0x27ce0u, 0x1abf8u);
     }
-    if (counter <= duration || successor != 0xffffu) return VF2_ERROR_UNSUPPORTED;
+    if (counter <= duration || successor == 0u || successor == 0xfffeu)
+        return VF2_ERROR_UNSUPPORTED;
     r[14] = action;
     r[3] = counter;
     r[4] = duration;
     FR_G(&x, 0) = successor;
     r[13] = 0xffffu;
     fr_cmpo(&x, r[13], successor);
+    if (successor != 0xffffu) {
+        r[13] = 0xfffeu;
+        fr_cmpo(&x, 0u, successor);
+        fr_n(&x, 13u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0x19ef8u, 0x1abd4u);
+    }
     r[15] = fr_ld(&x, player + 0x6d0u);
     fr_st(&x, player + 0x82cu, r[15]);
     r[15] = fr_ld(&x, player + 0x1a4u);
@@ -590,6 +601,7 @@ static unsigned selector_field_size(uint32_t field)
     switch (field) {
     case 1u: case 12u: return 3u;
     case 2u: return 7u;
+    case 3u: return 14u;
     case 4u: return 17u;
     case 11u: return 11u;
     default: return 0u;
@@ -599,6 +611,16 @@ static unsigned selector_field_size(uint32_t field)
 static void selector_extended_field(fr_ctx *x, uint32_t player, uint32_t action,
                                     uint32_t cursor, uint32_t field)
 {
+    if (field == 3u) {
+        static const uint16_t offsets[] = {
+            0x80eu, 0x80fu, 0x816u, 0x817u, 0x818u, 0x819u,
+            0x81cu, 0x81du, 0x81eu, 0x81fu, 0x840u, 0x850u, 0x851u
+        };
+        for (unsigned i = 0u; i < 13u; ++i)
+            fr_stob(x, player + offsets[i], fr_ldob(x, cursor + 1u + i));
+        fr_n(x, 31u);
+        return;
+    }
     if (field == 12u) {
         fr_stob(x, player + 0x841u, fr_ldob(x, cursor + 1u));
         fr_stob(x, player + 0x842u, fr_ldob(x, cursor + 2u));
@@ -865,14 +887,15 @@ vf2_status fr_active_selector_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
         fr_n(&x, 5u);
         return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
 
-    case 0x19ef8u: {
+    case 0x19ef0u: case 0x19ef8u: {
         const uint32_t action = FR_G(&x, 0);
         const uint32_t profile = fr_ld(&x, 0x50016cu);
         const uint32_t options = fr_ldob(&x, profile + 0x3351u);
 
         if (!player || x.status != VF2_OK || (action != 0u && (options & 0x40u)))
             return VF2_ERROR_UNSUPPORTED;
-        r[10] = 0u;
+        r[10] = cpu->ip == 0x19ef0u;
+        fr_n(&x, r[10]);
         fr_st(&x, player + 0x5ccu, 0u);
         fr_stos(&x, player + 0x60cu, 0u);
         r[15] = fr_ld(&x, player) & ~(1u << 9u);
@@ -904,10 +927,16 @@ vf2_status fr_active_selector_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
         }
         fr_n(&x, 1u);
         if (fr_bit(&x, 6u, r[7])) {
-            fr_cmpo(&x, 1u, 0u);
-            fr_stos(&x, player + 0x26u,
-                    fr_ldis(&x, player + 0x26u) + fr_ldis(&x, player + 0x812u));
-            fr_n(&x, 5u);
+            fr_cmpo(&x, 1u, r[10]);
+            fr_n(&x, 1u);
+            if (r[10] != 1u || !fr_bit(&x, 14u, r[7])) {
+                fr_stos(&x, player + 0x26u,
+                        fr_ldis(&x, player + 0x26u) + fr_ldis(&x, player + 0x812u));
+                fr_n(&x, r[10] == 1u ? 5u : 4u);
+            } else {
+                fr_stos(&x, player + 0x26u, fr_ldis(&x, player + 0x616u));
+                fr_n(&x, 4u);
+            }
         }
         fr_n(&x, 1u);
         if (fr_bit(&x, 5u, r[7])) {
