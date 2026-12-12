@@ -186,6 +186,18 @@ int main(void)
     ) == VF2_OK);
     EXPECT_TRUE(value == UINT32_C(0xffffffff));
 
+    machine.geometry_function_ports = 1;
+    EXPECT_TRUE(vf2_model2a_write_u32(&machine, VF2_VIDEO_CONTROL_BASE + 8u, 0u) == VF2_OK);
+    EXPECT_TRUE(vf2_model2a_write_u32(&machine, VF2_GEOMETRY_BASE + 0x1008u, 0x100u) == VF2_OK);
+    EXPECT_TRUE(vf2_model2a_write_u32(&machine, VF2_GEOMETRY_BASE + 0xb0u, 0u) == VF2_OK);
+    EXPECT_TRUE(vf2_model2a_read_u32(&machine, VF2_GEOMETRY_BASE + 0x2008u, &value) == VF2_OK);
+    EXPECT_TRUE(value == 0x104u);
+    EXPECT_TRUE(vf2_model2a_read_u32(&machine, VF2_BUFFER_RAM_BASE + 0x100u, &value) == VF2_OK);
+    EXPECT_TRUE(value == 0x05800000u);
+    EXPECT_TRUE(vf2_model2a_write_u32(&machine, VF2_GEOMETRY_BASE, 0x80000320u) == VF2_OK);
+    EXPECT_TRUE(vf2_model2a_read_u32(&machine, VF2_BUFFER_RAM_BASE + 0x104u, &value) == VF2_OK);
+    EXPECT_TRUE(value == 0x80000320u);
+
     vf2_model2a_shutdown(&machine);
     return failures == 0 ? 0 : 1;
 }

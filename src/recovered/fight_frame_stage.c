@@ -202,9 +202,9 @@ void fr_sub_2ec24(fr_ctx *x)
         fr_n(x, 2u);
     }
     {
-        const uint32_t base = fr_ld(x, FR_G(x, 10) + 0x2008u);
         fr_st(x, FR_G(x, 10) + 0xb0u, 0u);
         fr_fifo(x, UINT32_C(0x1a003434));
+        const uint32_t base = fr_ld(x, FR_G(x, 10) + 0x2008u);
         fr_st(x, FR_G(x, 10) + 0x1008u, base + 0x30u);
         fr_fifo(x, base);
         (void)fr_fifo_read(x);
@@ -486,9 +486,9 @@ void fr_ground_disp_20708(fr_ctx *x)
         fr_n(x, 11u);
     }
     {
-        const uint32_t list = fr_ld(x, FR_G(x, 10) + 0x2008u);
         fr_st(x, FR_G(x, 10) + 0xb0u, 0u);
         fr_fifo(x, UINT32_C(0x1a003434));
+        const uint32_t list = fr_ld(x, FR_G(x, 10) + 0x2008u);
         fr_st(x, FR_G(x, 10) + 0x1008u, list + 0x30u);
         fr_fifo(x, list);
         (void)fr_fifo_read(x);

@@ -65,6 +65,8 @@ typedef struct vf2_tgp {
     float geometry_focus_x;
     float geometry_focus_y;
     uint32_t geometry_mode;
+    float geometry_center_x, geometry_center_y;
+    int geometry_screen_projection;
 } vf2_tgp;
 
 typedef struct vf2_tgp_geometry_stream_report {
@@ -201,6 +203,11 @@ vf2_status vf2_tgp_execute_geometry_stream(
     uint32_t color,
     vf2_tgp_geometry_stream_report *report
 );
+
+vf2_status vf2_tgp_execute_geometry_ring(vf2_tgp *tgp, const uint32_t *ring,
+                                         size_t words, uint32_t start,
+                                         vf2_platform *platform, uint32_t color,
+                                         vf2_tgp_geometry_stream_report *report);
 
 vf2_status vf2_tgp_write_sincos_base(vf2_tgp *tgp, uint32_t value);
 vf2_status vf2_tgp_read_sincos(

@@ -382,6 +382,43 @@ static void test_tgp_geometry_execution(void)
     vf2_platform_shutdown(&platform);
 }
 
+static void test_live_geometry_jump(void)
+{
+    static uint8_t tables[VF2_TGP_TABLE_WORD_COUNT * sizeof(uint32_t)];
+    static uint32_t ring[0x8000u];
+    vf2_tgp tgp;
+    vf2_platform platform;
+    vf2_tgp_geometry_stream_report report;
+    uint32_t triangle[] = {
+        0x01000000u, 0u, 0u,
+        0u, 0u, 0u, 0u, 0u, 0u,
+        2u, 0u, 0u, 0u, 0u, 0u, 0u, 0x07800000u
+    };
+    CHECK(vf2_tgp_initialize(&tgp, tables, sizeof(tables), NULL, 0u) == VF2_OK);
+    CHECK(vf2_platform_initialize(&platform, 16u, 16u) == VF2_OK);
+    CHECK(vf2_platform_begin_frame(&platform, 0u) == VF2_OK);
+    ring[0] = 0x80000100u;
+    ring[1] = 0x07800000u; /* A linear walker would stop here. */
+    ring[64] = 0x01800000u;
+    ring[67] = (8u << 16u) | 138u; /* Center after the VF2 vertical sync offset. */
+    triangle[3] = float_bits(-6.0f);
+    triangle[4] = float_bits(-6.0f);
+    triangle[5] = float_bits(2.0f);
+    triangle[6] = float_bits(6.0f);
+    triangle[7] = float_bits(-6.0f);
+    triangle[8] = float_bits(2.0f);
+    triangle[12] = float_bits(-6.0f);
+    triangle[13] = float_bits(6.0f);
+    triangle[14] = float_bits(2.0f);
+    memcpy(ring + 71u, triangle, sizeof(triangle));
+    CHECK(vf2_tgp_execute_geometry_ring(&tgp, ring, 0x8000u, 0u, &platform,
+                                        0x00abcdefu, &report) == VF2_OK);
+    CHECK(report.ended && report.direct_commands == 1u && report.rendered_triangles == 1u);
+    CHECK(platform.pixels[8u * 16u + 6u] == 0x00abcdefu);
+    CHECK(vf2_platform_end_frame(&platform) == VF2_OK);
+    vf2_platform_shutdown(&platform);
+}
+
 static void test_tgp_command_header_decode(void)
 {
     /* Header words measured in the MAME 3D frame
@@ -511,6 +548,7 @@ int main(void)
     test_tgp_reference_projection();
     test_tgp_geometry_stream_framing();
     test_tgp_geometry_execution();
+    test_live_geometry_jump();
     if (failures != 0) {
         fprintf(stderr, "%d TGP test(s) failed\n", failures);
         return 1;

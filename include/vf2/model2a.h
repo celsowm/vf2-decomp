@@ -139,6 +139,7 @@ typedef struct vf2_model2a {
     uint32_t geometry_read_start;
     uint32_t geometry_control;
     uint32_t geometry_program_count;
+    int geometry_function_ports; /* Enable live display-list construction. */
     vf2_model2a_copro_read_callback copro_read_callback;
     vf2_model2a_copro_write_callback copro_write_callback;
     void *copro_callback_context;

@@ -2,6 +2,8 @@
 #include "tgp_sqrt.h"
 
 #include <string.h>
+#include <math.h>
+#include <float.h>
 
 static uint32_t read_le32(const uint8_t *data)
 {
@@ -542,7 +544,7 @@ size_t vf2_tgp_next_command(
 static vf2_status geometry_count_words(
     const uint32_t *words,
     size_t word_count,
-    size_t *command_words
+    size_t *command_words, int ring
 )
 {
     const uint32_t opcode = (words[0] >> 23u) & UINT32_C(0x1f);
@@ -554,9 +556,15 @@ static vf2_status geometry_count_words(
     case 0x0fu:
     case 0x1fu:
         break;
+    case 0x11u:
+        if (!ring) return VF2_ERROR_UNSUPPORTED;
+        /* fall through */
     case 0x01u:
         required = 5u;
         break;
+    case 0x12u:
+        if (!ring) return VF2_ERROR_UNSUPPORTED;
+        /* fall through */
     case 0x02u:
         required = 9u;
         if (word_count < required) {
@@ -579,6 +587,9 @@ static vf2_status geometry_count_words(
             }
         }
         break;
+    case 0x13u:
+        if (!ring) return VF2_ERROR_UNSUPPORTED;
+        /* fall through */
     case 0x03u:
         required = 7u;
         break;
@@ -612,11 +623,12 @@ static vf2_status geometry_count_words(
     case 0x16u:
     case 0x17u:
     case 0x18u:
-    case 0x19u:
-    case 0x1au:
-    case 0x1bu:
-    case 0x1cu:
         required = 2u;
+        break;
+    case 0x19u: required = ring ? 3u : 2u; break;
+    case 0x1au:
+    case 0x1cu: required = ring ? 4u : 2u; break;
+    case 0x1bu: required = ring ? 13u : 2u;
         break;
     case 0x09u:
         required = 3u;
@@ -645,8 +657,25 @@ static vf2_status geometry_count_words(
         required += count;
         break;
     case 0x0eu:
+        if (!ring) return VF2_ERROR_UNSUPPORTED;
+        required = 34u;
+        if (word_count < required) return VF2_ERROR_OUT_OF_BOUNDS;
+        count = (size_t)words[33];
+        if (count > (word_count - required) / 3u) return VF2_ERROR_OUT_OF_BOUNDS;
+        required += count * 3u;
+        break;
     case 0x1du:
+        if (!ring) return VF2_ERROR_UNSUPPORTED;
+        required = 3u;
+        if (word_count < required) return VF2_ERROR_OUT_OF_BOUNDS;
+        count = (size_t)words[2];
+        if (count > (word_count - required) / 3u) return VF2_ERROR_OUT_OF_BOUNDS;
+        required += count * 3u;
+        break;
     case 0x1eu:
+        if (!ring) return VF2_ERROR_UNSUPPORTED;
+        required = 2u;
+        break;
     default:
         return VF2_ERROR_UNSUPPORTED;
     }
@@ -669,7 +698,7 @@ vf2_status vf2_tgp_geometry_command_words(
     if ((words[0] & UINT32_C(0x80000000)) != 0u) {
         return VF2_ERROR_UNSUPPORTED;
     }
-    return geometry_count_words(words, word_count, command_words);
+    return geometry_count_words(words, word_count, command_words, 0);
 }
 
 vf2_status vf2_tgp_scan_geometry_stream(
@@ -782,6 +811,36 @@ static vf2_tgp_vertex geometry_transform_point(
     return result;
 }
 
+static vf2_status geometry_render_screen(vf2_tgp *tgp, vf2_platform *platform,
+                                         const vf2_tgp_vertex *points, size_t count,
+                                         uint32_t color, vf2_tgp_geometry_stream_report *report)
+{
+    int32_t x[4], y[4];
+    for (size_t i = 0u; i < count; ++i) {
+        const vf2_tgp_vertex p = points[i];
+        if (!isfinite(p.z) || p.z < 0.0001f) return VF2_OK;
+        const float sx = tgp->geometry_center_x + p.x / p.z;
+        const float sy = (float)platform->height - tgp->geometry_center_y + 130.0f - p.y / p.z;
+        /* Bound before integer conversion and edge-product arithmetic. */
+        if (!isfinite(sx) || !isfinite(sy) || fabsf(sx) > 1048576.0f ||
+            fabsf(sy) > 1048576.0f) return VF2_OK;
+        x[i] = (int32_t)sx;
+        y[i] = (int32_t)sy;
+    }
+    vf2_status st = vf2_platform_fill_triangle_depth(platform,
+                        x[0], y[0], points[0].z, x[1], y[1], points[1].z,
+                        x[2], y[2], points[2].z, color);
+    if (st != VF2_OK) return st;
+    ++report->rendered_triangles;
+    if (count == 4u) {
+        st = vf2_platform_fill_triangle_depth(platform,
+                 x[1], y[1], points[1].z, x[2], y[2], points[2].z,
+                 x[3], y[3], points[3].z, color);
+        if (st == VF2_OK) ++report->rendered_triangles;
+    }
+    return st;
+}
+
 static vf2_status geometry_render_polygon(
     vf2_tgp *tgp,
     vf2_platform *platform,
@@ -803,6 +862,8 @@ static vf2_status geometry_render_polygon(
     for (index = 0u; index < point_count; ++index) {
         transformed[index] = geometry_transform_point(tgp, points[index]);
     }
+    if (tgp->geometry_screen_projection)
+        return geometry_render_screen(tgp, platform, transformed, point_count, color, report);
     status = vf2_tgp_render_triangle(
         platform, &identity, transformed, color
     );
@@ -965,7 +1026,7 @@ static vf2_status geometry_execute_object(
         if ((attribute & UINT32_C(3)) == 0u) {
             break;
         }
-        if ((tgp->geometry_mode & UINT32_C(3)) < 2u) {
+        if (tgp->geometry_screen_projection || (tgp->geometry_mode & UINT32_C(3)) < 2u) {
             if (geometry_source_read(source, offset++, &value) != VF2_OK ||
                 geometry_source_read(source, offset++, &value) != VF2_OK ||
                 geometry_source_read(source, offset++, &value) != VF2_OK) {
@@ -1004,12 +1065,13 @@ static vf2_status geometry_execute_object(
                 }
             }
             points[3].w = 1.0f;
+        } else if (tgp->geometry_screen_projection) {
+            /* The unused fourth vertex still occupies three words on the bus. */
+            offset += 3u;
         }
-        status = geometry_render_polygon(
-            tgp, platform, points, point_count, color, report
-        );
-        if (status != VF2_OK) {
-            return status;
+        if (!tgp->geometry_screen_projection || ((attribute >> 8u) & 3u) != 0u) {
+            status = geometry_render_polygon(tgp, platform, points, point_count, color, report);
+            if (status != VF2_OK) return status;
         }
         ++report->object_links;
         switch ((attribute >> 8u) & UINT32_C(3)) {
@@ -1159,6 +1221,82 @@ vf2_status vf2_tgp_execute_geometry_stream(
     }
     *report = local;
     return VF2_OK;
+}
+
+/* Execute the real RAM9 display list, whose jump words can splice an
+ * object list into the current scene. Math FIFO words are not geometry. */
+vf2_status vf2_tgp_execute_geometry_ring(vf2_tgp *tgp, const uint32_t *ring,
+                                         size_t words, uint32_t start,
+                                         vf2_platform *platform, uint32_t color,
+                                         vf2_tgp_geometry_stream_report *report)
+{
+    vf2_tgp_geometry_stream_report total = {0};
+    size_t index = (start & 0x1ffffu) >> 2u;
+    if (!tgp || !ring || words != 0x8000u || !platform || !report ||
+        !platform->frame_open || !platform->depth)
+        return VF2_ERROR_INVALID_ARGUMENT;
+    /* The software platform defaults to normalized depth; the geometriser
+     * compares positive distances in world units. */
+    for (size_t i = 0u; i < platform->pixel_count; ++i) platform->depth[i] = FLT_MAX;
+    tgp->geometry_screen_projection = 1;
+    tgp->geometry_center_x = (float)platform->width * 0.5f;
+    tgp->geometry_center_y = (float)platform->height * 0.5f;
+    for (size_t guard = 0u; guard < words; ++guard) {
+        const uint32_t word = ring[index];
+        const uint32_t op = (word >> 23u) & 31u;
+        size_t used = 0u;
+        if (word & 0x80000000u) {
+            index = (word & 0x1ffffu) >> 2u;
+            continue;
+        }
+        vf2_status st = geometry_count_words(ring + index, words - index, &used, 1);
+        if (st != VF2_OK) { tgp->geometry_screen_projection = 0; *report = total; return st; }
+        if (op == 0x0fu || op == 0x1fu) {
+            total.ended = 1;
+            break;
+        }
+        if (op == 0x03u || op == 0x13u) {
+            const uint32_t packed = ring[index + 3u];
+            const int32_t cx = (int32_t)((packed >> 16u) & 0xfffu);
+            const int32_t cy = (int32_t)(packed & 0xfffu);
+            tgp->geometry_center_x = (float)(cx < 2048 ? cx : cx - 4096);
+            tgp->geometry_center_y = (float)(cy < 2048 ? cy : cy - 4096);
+        }
+        if (op == 0x11u || op == 0x12u || op == 0x17u ||
+            op == 0x19u || op == 0x1bu || op == 0x1cu ||
+            op == 0x01u || op == 0x02u || op == 0x05u || op == 0x15u ||
+            op == 0x07u || op == 0x09u || op == 0x0bu || op == 0x0cu) {
+            const uint32_t *command = ring + index;
+            uint32_t short_command[13];
+            vf2_tgp_geometry_stream_report part = {0};
+            if (op >= 0x11u && op != 0x15u) {
+                /* Eye-mode aliases have the same operand layout. */
+                if (used > 13u) {
+                    index = (index + used) & 0x7fffu;
+                    continue;
+                }
+                memcpy(short_command, command, used * sizeof(*command));
+                short_command[0] &= ~(1u << 27u);
+                command = short_command;
+            }
+            st = vf2_tgp_execute_geometry_stream(tgp, command, used, platform, color, &part);
+            if (st != VF2_OK && st != VF2_ERROR_UNSUPPORTED && st != VF2_ERROR_OUT_OF_BOUNDS) {
+                tgp->geometry_screen_projection = 0;
+                *report = total;
+                return st;
+            }
+            total.rendered_triangles += part.rendered_triangles;
+            total.object_commands += part.object_commands;
+            total.direct_commands += part.direct_commands;
+            total.polygon_data_commands += part.polygon_data_commands;
+        }
+        total.words_consumed += used;
+        ++total.commands;
+        index = (index + used) & 0x7fffu;
+    }
+    tgp->geometry_screen_projection = 0;
+    *report = total;
+    return total.ended ? VF2_OK : VF2_ERROR_UNSUPPORTED;
 }
 
 vf2_status vf2_tgp_write_sincos_base(vf2_tgp *tgp, uint32_t value)

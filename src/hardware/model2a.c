@@ -650,6 +650,11 @@ vf2_status vf2_model2a_read(
     if (machine == NULL || destination == NULL) {
         return VF2_ERROR_INVALID_ARGUMENT;
     }
+    if (machine->geometry_function_ports && size == sizeof(uint32_t) &&
+        address == VF2_GEOMETRY_BASE + 0x2008u) {
+        write_le32(destination, machine->geometry_write_start);
+        return VF2_OK;
+    }
     /* The current VF2 boundary intentionally exposes the program upload
      * window as an unreadable hardware register.  Keep this measured
      * behavior while retaining uploaded words internally for a future TGP
@@ -744,6 +749,18 @@ vf2_status vf2_model2a_write(
     size_t offset = 0u;
     if (machine == NULL || source == NULL) {
         return VF2_ERROR_INVALID_ARGUMENT;
+    }
+    if (machine->geometry_function_ports && size == sizeof(uint32_t) &&
+        address >= VF2_GEOMETRY_BASE && address < VF2_GEOMETRY_BASE + 0x1000u) {
+        const uint32_t reg = address - VF2_GEOMETRY_BASE;
+        const uint32_t data = read_le32(source);
+        const uint32_t op = (reg >> 4u) & 0x3fu;
+        uint32_t word = (data & 0x800fffffu) | (op << 23u);
+
+        if (!(data & 0x80000000u) && (reg & 15u)) return VF2_OK;
+        if (!(data & 0x80000000u) && op == 1u)
+            word |= ((reg >> 10u) & 3u) << 29u;
+        return model2a_push_geometry_word(machine, word);
     }
     if (range_contains(
             VF2_GEOMETRY_BASE + UINT32_C(0x4000),

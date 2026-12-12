@@ -105,7 +105,7 @@ static vf2_status game_render_native_geometry_ring(vf2_game *game)
     uint32_t *words = NULL;
     size_t word_count = 0u;
     size_t index = 0u;
-    vf2_tgp_geometry_stream_report scan;
+    vf2_tgp_geometry_stream_report scan = {0};
     vf2_status status = VF2_OK;
 
     if (game == NULL || game->native_machine == NULL ||
@@ -135,6 +135,25 @@ static vf2_status game_render_native_geometry_ring(vf2_game *game)
     memset(game->native_geometry_preview, 0, sizeof(game->native_geometry_preview));
     memset(game->native_geometry_class_counts, 0,
            sizeof(game->native_geometry_class_counts));
+    if (game->native_machine->geometry_function_ports) {
+        /* The read start selects the active list, including its jump links
+         * into the per-object sublists in the same 128 KiB ring. */
+        const size_t count = 0x8000u;
+        words = malloc(count * sizeof(*words));
+        if (!words) return VF2_ERROR_OUT_OF_MEMORY;
+        for (index = 0u; index < count && status == VF2_OK; ++index)
+            status = vf2_model2a_read_u32(game->native_machine,
+                                          VF2_BUFFER_RAM_BASE + (uint32_t)index * 4u, &words[index]);
+        if (status == VF2_OK) {
+            status = vf2_tgp_execute_geometry_ring(game->tgp, words, count, start,
+                                                    game->platform, 0xffb4b7bcu,
+                                                    &game->native_geometry_report);
+            game->native_geometry_word_count = game->native_geometry_report.words_consumed;
+        }
+        free(words);
+        if (status == VF2_ERROR_UNSUPPORTED || status == VF2_ERROR_OUT_OF_BOUNDS) return VF2_OK;
+        return status;
+    }
     distance = ((end & (uint32_t)geometry_buffer_mask) -
                 (start & (uint32_t)geometry_buffer_mask)) &
                (uint32_t)geometry_buffer_mask;
