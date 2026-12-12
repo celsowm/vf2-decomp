@@ -542,7 +542,8 @@ done:
  * interpreter. Thereafter the two machines execute independent device
  * calls: only the comparison lane uses the dumped TGP program. */
 static void check_stage_two_native_device(vf2_i960_cpu *reference_cpu, vf2_i960_cpu *native_cpu,
-                                           vf2_tgp_lle device[2], int natural_round)
+                                           vf2_tgp_lle device[2], int natural_round,
+                                           int second_round)
 {
     static vf2_tgp_fighter_device native;
     static vf2_tgp tables;
@@ -551,8 +552,8 @@ static void check_stage_two_native_device(vf2_i960_cpu *reference_cpu, vf2_i960_
     vf2_hybrid_frame_wait_state wait[2];
     uint32_t opponents[2] = {0u, 0u}, health[2] = {0u, 0u};
     unsigned frame = 0u;
-    int reached_contact = 0, reached_result = 0;
-    const unsigned budget = natural_round ? 52000000u : 4000000u;
+    int reached_contact = 0, reached_result = 0, reached_round_two = 0;
+    const unsigned budget = second_round ? 92000000u : (natural_round ? 52000000u : 4000000u);
 
     vf2_tgp_lle_detach(&native_machine);
     CHECK(vf2_tgp_initialize(&tables, device[0].tables, device[0].tables_size,
@@ -595,6 +596,10 @@ static void check_stage_two_native_device(vf2_i960_cpu *reference_cpu, vf2_i960_
                 CHECK(phases[0] == phases[1]);
                 if (phases[0] == 17u) {
                     reached_result = 1;
+                    if (!second_round) break;
+                }
+                if (reached_result && phases[0] == 9u) {
+                    reached_round_two = 1;
                     break;
                 }
                 input = frame % 20u < 6u ? VF2_PLATFORM_BUTTON_KICK :
@@ -620,7 +625,7 @@ static void check_stage_two_native_device(vf2_i960_cpu *reference_cpu, vf2_i960_
                     frame, n, native.opcode, native.commands, reference_cpu->ip, native_cpu->ip,
                     vf2_status_string(native.error));
     }
-    CHECK(natural_round ? reached_result && frame >= 900u
+    CHECK(natural_round ? reached_result && frame >= 900u && (!second_round || reached_round_two)
                         : frame == 28u && reached_contact && native_cpu->ip == 0x10dccu);
     CHECK(native.commands >= 24000u && native.pending == 0 && native.error == VF2_OK);
     for (unsigned side = 0u; side < 2u; ++side) {
@@ -632,11 +637,12 @@ static void check_stage_two_native_device(vf2_i960_cpu *reference_cpu, vf2_i960_
             CHECK((health[side] & 0xffffu) == 176u);
         }
         CHECK(vf2_model2a_read_u32(machines[side], target + 0x1acu, &health[side]) == VF2_OK);
-        CHECK((health[side] & 0xffffu) == (natural_round ? 142u : 131u));
+        CHECK((health[side] & 0xffffu) == (second_round ? 176u : (natural_round ? 142u : 131u)));
     }
     if (failures == 0)
         printf("stage-two native TGP: %zu C commands across %u frames, %s health %u/%u\n",
-               native.commands, frame, natural_round ? "round result, player" : "opponent",
+               native.commands, frame, second_round ? "second round, player" :
+               (natural_round ? "round result, player" : "opponent"),
                health[0] & 0xffffu, health[1] & 0xffffu);
 
 cleanup:
@@ -753,15 +759,16 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
     device[0] = initial_devices[0];
     device[1] = initial_devices[1];
     if (failures == 0) {
-        const int natural_round = getenv("VF2_STAGE_TWO_FULL_ROUND") != NULL;
+        const int second_round = getenv("VF2_STAGE_TWO_SECOND_ROUND") != NULL;
+        const int natural_round = second_round || getenv("VF2_STAGE_TWO_FULL_ROUND") != NULL;
 
-        check_stage_two_native_device(reference_cpu, native_cpu, device, 0);
+        check_stage_two_native_device(reference_cpu, native_cpu, device, 0, 0);
         CHECK(vf2_i960_snapshot_restore(&initial, reference_cpu, &reference_machine) == VF2_OK);
         CHECK(vf2_i960_snapshot_restore(&initial, native_cpu, &native_machine) == VF2_OK);
         device[0] = initial_devices[0];
         device[1] = initial_devices[1];
         if (natural_round && failures == 0)
-            check_stage_two_native_device(reference_cpu, native_cpu, device, 1);
+            check_stage_two_native_device(reference_cpu, native_cpu, device, 1, second_round);
         CHECK(vf2_i960_snapshot_restore(&initial, reference_cpu, &reference_machine) == VF2_OK);
         CHECK(vf2_i960_snapshot_restore(&initial, native_cpu, &native_machine) == VF2_OK);
         device[0] = initial_devices[0];
