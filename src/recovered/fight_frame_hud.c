@@ -1508,15 +1508,8 @@ free_play_text:
  * (redraw everything) is cleared and the task word stored. Called with
  * the task's own frame entered; counts the two loads, the bbs and the
  * clrbit/st around the calls. */
-vf2_status fr_display_hud_run(vf2_model2a *m, vf2_i960_cpu *cpu,
-                              uint32_t task_word)
+void fr_display_hud_2b20c(fr_ctx *x, uint32_t task_word)
 {
-    fr_ctx ctx;
-    fr_ctx *x = &ctx;
-
-    ctx.m = m;
-    ctx.cpu = cpu;
-    ctx.status = VF2_OK;
     G(7) = fr_ld(x, UINT32_C(0x00500804));
     fr_n(x, 1u);
     fr_call(x, UINT32_C(0x0002c5f0), fr_life_bar_2c5f0);
@@ -1531,35 +1524,5 @@ vf2_status fr_display_hud_run(vf2_model2a *m, vf2_i960_cpu *cpu,
     fr_call(x, UINT32_C(0x0002b27c), fr_credit_text_2b27c);
     fr_st(x, G(13), task_word & ~(UINT32_C(1) << 28u));
     fr_n(x, 2u);
-    return x->status;
 }
 
-/* 0x2d174 on the frames where the low three bits of the frame counter
- * are zero: the result screen's blinking text at 0x1000b2e, drawn from
- * the block 0x2a6ad64 when frame bit 3 is clear and blanked (17 by 3
- * cells) when it is set. Counts the bbs and the instructions around the
- * call, beyond the five the handler takes on its other frames. */
-vf2_status fr_result_blink_run(vf2_model2a *m, vf2_i960_cpu *cpu,
-                               uint32_t frame)
-{
-    fr_ctx ctx;
-    fr_ctx *x = &ctx;
-
-    ctx.m = m;
-    ctx.cpu = cpu;
-    ctx.status = VF2_OK;
-    fr_n(x, 1u);
-    G(9) = UINT32_C(0x01000b2e);
-    if (!fr_bit(x, 3u, frame)) {
-        G(0) = UINT32_C(0x02a6ad64);
-        fr_n(x, 2u);
-        fr_call(x, UINT32_C(0x00008f1c), fr_put_block_8f1c);
-        fr_n(x, 1u);
-    } else {
-        G(0) = 17u;
-        G(1) = 3u;
-        fr_n(x, 3u);
-        fr_call(x, UINT32_C(0x00008ef0), fr_fill_text_8ef0);
-    }
-    return x->status;
-}

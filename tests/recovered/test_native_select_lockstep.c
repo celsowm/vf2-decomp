@@ -34,12 +34,12 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)19203u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20775202)
-/* The camera task's body, refused while the camera runs the round-start
- * sweep (mode 15), which has no translation yet. */
-#define NEXT_TASK UINT32_C(0x0001d458)
-#define NEXT_TASK_REFUSAL UINT32_C(0x0001d458)
+#define EXPECTED_TIMER_BLOCKS ((size_t)19211u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(20796568)
+/* The sound task's continuation, refused while its queue holds a sound
+ * to send, which has no translation yet. */
+#define NEXT_TASK UINT32_C(0x00043abc)
+#define NEXT_TASK_REFUSAL UINT32_C(0x00043abc)
 
 static int failures = 0;
 
@@ -180,8 +180,12 @@ int main(int argc, char **argv)
      * (0x51e7c, fight_frame_sampling.c) records both sides' moves for
      * the CPU opponent. The next frame's game-info task (0x1645c,
      * fight_frame_info.c) fills in each fighter's view of itself and of
-     * its opponent. The run ends at the camera task (0x1d458), which
-     * refuses while the camera runs the round-start sweep (mode 15). */
+     * its opponent. The camera task (0x1d458) then runs the round-start
+     * sweep (mode 15, 0x21bec) and the display task (0x2b1f8,
+     * fight_display_task.c) queues the round's sound codes (0x2ab94) and
+     * draws the round intro text (0x2ccd0). The run ends at the sound
+     * task's continuation (0x43abc), which refuses while its queue holds
+     * a sound to send. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
         &reference_machine, &reference_cpu, &native_machine, &native_cpu,

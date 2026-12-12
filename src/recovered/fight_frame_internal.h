@@ -167,6 +167,8 @@ int fr_osage_dsp_supported(fr_ctx *x);
 void fr_camera_script_21c08(fr_ctx *x);
 /* Nonzero when the camera script's step type is one of the ported ones. */
 int fr_camera_script_supported(fr_ctx *x);
+int fr_camera_round_start_supported(fr_ctx *x);
+void fr_camera_round_start_21bec(fr_ctx *x);
 /* Nonzero when no object in object_control's slots is live. */
 int fr_objects_idle(fr_ctx *x);
 void fr_camera_victory_6aec4(fr_ctx *x);
@@ -188,10 +190,8 @@ void fr_life_bar_2c5f0(fr_ctx *x);
 void fr_timer_2cae0(fr_ctx *x);
 void fr_win_markers_2c770(fr_ctx *x);
 void fr_credit_text_2b27c(fr_ctx *x);
-vf2_status fr_display_hud_run(vf2_model2a *m, vf2_i960_cpu *cpu,
-                              uint32_t task_word);
-vf2_status fr_result_blink_run(vf2_model2a *m, vf2_i960_cpu *cpu,
-                               uint32_t frame);
+void fr_display_hud_2b20c(fr_ctx *x, uint32_t task_word);
+void fr_random_94d0(fr_ctx *x);
 /* Nonzero when the stage profile only takes ported branches. */
 int fr_stage_supported(fr_ctx *x);
 

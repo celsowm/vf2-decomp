@@ -487,7 +487,7 @@ static void clear_block_a124(fr_ctx *x)
 /* 0x94d0: the random step. Add the four timer words at 0xf00000,
  * shifted by 4, 8, 12 and 16, to the 0x500098 seed and return bits 4..19
  * of the new seed in g0. */
-static void random_94d0(fr_ctx *x)
+void fr_random_94d0(fr_ctx *x)
 {
     uint32_t seed = fr_ld(x, UINT32_C(0x00500098));
 
@@ -508,7 +508,7 @@ static void camera_round_start_219d8(fr_ctx *x)
 
     fr_stob(x, camera + 0x40u, 15u);
     fr_n(x, 3u);
-    fr_call(x, UINT32_C(0x000094d0), random_94d0);
+    fr_call(x, UINT32_C(0x000094d0), fr_random_94d0);
     fr_st(x, camera + 0x210u,
           fr_ld(x, UINT32_C(0x0006e328) + (FR_G(x, 0) & 7u) * 4u));
     fr_n(x, 3u);

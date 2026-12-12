@@ -23,6 +23,7 @@
 #define LIGHT_FIGHTER_1 UINT32_C(0x005010ac)
 #define LIGHT_FIGHTER_2 UINT32_C(0x005010b8)
 #define POLY_COUNT UINT32_C(0x0050101c)
+#define CAMERA_ROUND_START_MODE 15u
 #define CAMERA_SCRIPT_MODE 16u
 #define CAMERA_VICTORY_MODE 4u
 
@@ -45,6 +46,8 @@ int fr_camera_control_supported(fr_ctx *x)
 
     supported = (fr_ld(x, task) & (1u << 6u)) == 0u &&
                 ((fr_ldob(x, task + 0x40u) == CAMERA_SCRIPT_MODE && fr_camera_script_supported(x)) ||
+                 (fr_ldob(x, task + 0x40u) == CAMERA_ROUND_START_MODE &&
+                  fr_camera_round_start_supported(x)) ||
                  fr_ldob(x, task + 0x40u) == CAMERA_VICTORY_MODE) &&
                 (profile & ((1u << 3u) | (1u << 4u) | (1u << 5u))) == 0u && fr_stage_supported(x) &&
                 (fr_ld(x, UINT32_C(0x00508060)) & (UINT32_C(1) << 28u)) == 0u &&
@@ -395,6 +398,8 @@ void fr_camera_control_1d458(fr_ctx *x)
             fr_call(x, UINT32_C(0x0006aec4), fr_camera_victory_6aec4);
         } else if (fr_ldob(x, task + 0x40u) == CAMERA_SCRIPT_MODE) {
             fr_call(x, UINT32_C(0x00021c08), fr_camera_script_21c08);
+        } else if (fr_ldob(x, task + 0x40u) == CAMERA_ROUND_START_MODE) {
+            fr_call(x, UINT32_C(0x00021bec), fr_camera_round_start_21bec);
         } else {
             fr_unsupported(x);
             return;
