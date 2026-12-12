@@ -5499,6 +5499,59 @@ static vf2_status hybrid_execute_player_28268_call(
  * exhausted hits, so the refusal never fires there.
  * The final bit test clears CC on the active path. Older phase-zero
  * RAM fixtures retain their separately tested EQUAL/010 contract. */
+/* Mirroring an authored curve negates/reflects the packed joint angles,
+ * flips selected float signs, and exchanges the left and right joint groups. */
+static vf2_status hybrid_mirror_player_curve(vf2_model2a *machine, uint32_t base)
+{
+    static const uint8_t negate_half[] = {0x34, 0x38};
+    static const uint8_t reflected_half[] = {0x3c, 0x44, 0x6c, 0x74};
+    static const uint8_t flip_sign[] = {0x90, 0x9c, 0xa8};
+    static const struct { uint8_t a, b, transform; } exchange[] = {
+        {0x54, 0x60, 1}, {0x58, 0x64, 1}, {0x5c, 0x68, 0},
+        {0xb4, 0xc0, 2}, {0xb8, 0xc4, 0}, {0xbc, 0xc8, 0},
+        {0x00, 0x0c, 1}, {0x04, 0x10, 1}, {0x08, 0x14, 0},
+        {0x78, 0x84, 1}, {0x7c, 0x88, 1}, {0x80, 0x8c, 0},
+        {0xd8, 0xe4, 2}, {0xdc, 0xe8, 0}, {0xe0, 0xec, 0},
+        {0x18, 0x24, 0}, {0x1c, 0x28, 1}, {0x20, 0x2c, 1}
+    };
+    vf2_status status = VF2_OK;
+    for (unsigned i = 0; i < sizeof(negate_half) && status == VF2_OK; ++i) {
+        uint16_t a;
+        status = hybrid_read_u16(machine, base + negate_half[i], &a);
+        if (status == VF2_OK)
+            status = hybrid_write_u16(machine, base + negate_half[i], (uint16_t)(0u - a));
+    }
+    for (unsigned i = 0; i < sizeof(reflected_half) && status == VF2_OK; ++i) {
+        uint16_t a;
+        status = hybrid_read_u16(machine, base + reflected_half[i], &a);
+        if (status == VF2_OK)
+            status = hybrid_write_u16(machine, base + reflected_half[i], (uint16_t)(0x8000u - a));
+    }
+    for (unsigned i = 0; i < sizeof(flip_sign) && status == VF2_OK; ++i) {
+        uint32_t a;
+        status = vf2_model2a_read_u32(machine, base + flip_sign[i], &a);
+        if (status == VF2_OK)
+            status = vf2_model2a_write_u32(machine, base + flip_sign[i], a ^ 0x80000000u);
+    }
+    for (unsigned i = 0; i < sizeof(exchange) / sizeof(exchange[0]) && status == VF2_OK; ++i) {
+        uint32_t a, b;
+        status = vf2_model2a_read_u32(machine, base + exchange[i].b, &b);
+        if (status == VF2_OK) status = vf2_model2a_read_u32(machine, base + exchange[i].a, &a);
+        if (status == VF2_OK) {
+            if (exchange[i].transform == 1u) {
+                a = 0u - a;
+                b = 0u - b;
+            } else if (exchange[i].transform == 2u) {
+                a ^= 0x80000000u;
+                b ^= 0x80000000u;
+            }
+            status = vf2_model2a_write_u32(machine, base + exchange[i].b, a);
+            if (status == VF2_OK) status = vf2_model2a_write_u32(machine, base + exchange[i].a, b);
+        }
+    }
+    return status;
+}
+
 static vf2_status hybrid_execute_player_28918_body(
     vf2_model2a *machine,
     vf2_i960_cpu *cpu
@@ -5517,7 +5570,6 @@ static vf2_status hybrid_execute_player_28918_body(
     uint32_t g11 = 0u;
     uint32_t g12 = 0u;
     uint32_t r3 = 0u;
-    uint32_t r4 = 0u;
     uint32_t r5 = 0u;
     uint32_t r6b = 0u;
     uint32_t r7 = 0u;
@@ -5593,10 +5645,6 @@ static vf2_status hybrid_execute_player_28918_body(
                 g2 += UINT32_C(4);
                 steps += UINT64_C(3);
             }
-        } else if (mode_byte == UINT8_C(5)) {
-            /* Mode-5 lerp loop (0x28a04): no live witness exists in any
-             * snapshot (mode census over 1082 snapshots); refuse. */
-            status = VF2_ERROR_UNSUPPORTED;
         } else if (mode_byte < UINT8_C(4)) {
             /* Skip/zero block (0x28a90): bg taken since 4 > mode.
              * Mode 3 zeroes (g5); modes 0/1/2 advance g2 past the word:
@@ -5614,8 +5662,9 @@ static vf2_status hybrid_execute_player_28918_body(
             /* Main-lerp shape above mode 6 is unmeasured; refuse. */
             status = VF2_ERROR_UNSUPPORTED;
         } else {
-            /* Main keyframe lerp (0x28944, mode 6 on the witness):
-             * bg not taken + ldob + addo + mov + cmpobe 5,r6. */
+            /* Both authored curve shapes store the key times separately.
+             * Mode 5 has one value per key; mode 6 has value and tangents. */
+            const int linear = mode_byte == 5u;
             steps += UINT64_C(5);
             status = hybrid_read_u8(machine, g0, &count_byte);
             if (status == VF2_OK) {
@@ -5661,18 +5710,11 @@ static vf2_status hybrid_execute_player_28918_body(
                 break;
             }
             if (found != 0u) {
-                /* Found segment (0x28988): 10 index steps + cmpobe. */
-                r4 = r11 << 2u;
-                g3 += r4;
-                r4 = r9 << 1u;
-                r4 += r9;
-                r9 = r4 << 2u;
-                r9 += g2;
-                r4 = r11 << 1u;
-                r4 += r11;
-                r11 = r4 << 2u;
-                g2 += r11;
-                steps += UINT64_C(11);
+                const uint32_t stride = linear ? 4u : 12u;
+                g3 += 4u * r11;
+                r9 = g2 + stride * r9;
+                g2 += stride * r11;
+                steps += linear ? UINT64_C(7) : UINT64_C(11);
                 if (r8 == g6) {
                     /* Exact key (0x28a84): ld (r9)->r3, st r3->(g5),
                      * b (0x28a8c). Witnessed twice on the counter=30
@@ -5682,6 +5724,22 @@ static vf2_status hybrid_execute_player_28918_body(
                         status = vf2_model2a_write_u32(machine, g5, r3);
                     }
                     steps += UINT64_C(3);
+                } else if (linear) {
+                    uint32_t left, right;
+                    staging = g11 + g12;
+                    const float previous = hybrid_float_from_bits(r7);
+                    const uint32_t span = hybrid_float_to_bits(hybrid_float_from_bits(r8) - previous);
+                    const uint32_t elapsed = hybrid_float_to_bits(hybrid_float_from_bits(g6) - previous);
+                    status = vf2_model2a_read_u32(machine, r9, &right);
+                    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, r9 - 4u, &left);
+                    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, staging, 0x18803131u);
+                    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, staging, left);
+                    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, staging, right);
+                    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, staging, elapsed);
+                    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, staging, span);
+                    if (status == VF2_OK) status = vf2_model2a_read_u32(machine, staging, &r3);
+                    if (status == VF2_OK) status = vf2_model2a_write_u32(machine, g5, r3);
+                    steps += UINT64_C(13);
                 } else {
                     /* Float lerp (0x289b0): 2 subr + 4 loads + 1 lda
                      * marker + 7 staging stores through the
@@ -5744,9 +5802,11 @@ static vf2_status hybrid_execute_player_28918_body(
                     steps += UINT64_C(17);
                 }
             } else {
-                /* Exhausted walk (0x2896c): no witness in four live runs
-                 * (every lerp vert found a segment); refuse. */
-                status = VF2_ERROR_UNSUPPORTED;
+                /* No interval beyond the last key: retain the current value
+                 * and still consume that channel's authored key stream. */
+                g3 += 4u * r11;
+                g2 += (linear ? 4u : 12u) * r11;
+                steps += linear ? UINT64_C(4) : UINT64_C(7);
             }
         }
         if (status != VF2_OK) {
@@ -5798,8 +5858,10 @@ static vf2_status hybrid_execute_player_28918_body(
     steps += UINT64_C(2);
     status = vf2_model2a_read_u32(machine, player, &r15);
     if (status == VF2_OK && (r15 & (UINT32_C(1) << 6u)) != 0u) {
-        /* Bit6-set continuation (0x28af8 stores/ldt/stt) unmeasured. */
-        status = VF2_ERROR_UNSUPPORTED;
+        if (g11 + g12 != 0x884000u)
+            return VF2_ERROR_UNSUPPORTED;
+        status = hybrid_mirror_player_curve(machine, g5);
+        steps += UINT64_C(120);
     }
     if (status != VF2_OK) {
         return status;
@@ -5814,7 +5876,8 @@ static vf2_status hybrid_execute_player_28918_body(
     cpu->registers[VF2_I960_G0_REGISTER + 6u] = g6;
     /* The active path preserves the real bit-test outcome. */
     hybrid_set_compare_result(cpu, g11 + g12 == UINT32_C(0x00884000)
-        ? VF2_I960_COMPARE_NONE : VF2_I960_COMPARE_EQUAL);
+        ? ((r15 & (1u << 6u)) != 0u ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE)
+        : VF2_I960_COMPARE_EQUAL);
     cpu->executed_instructions += steps;
     /* The oracle ret restores the 0x28270 caller frame (locals r0-r15
      * come back untouched: the body only ever used C locals plus the
@@ -5903,15 +5966,14 @@ vf2_status vf2_stage_two_active_animation_prefix(vf2_model2a *machine, vf2_i960_
  * Unported modes can fall back only in the opt-in diagnostic runtime. */
 vf2_status vf2_stage_two_active_animation_curve(vf2_model2a *machine, vf2_i960_cpu *cpu)
 {
-    uint32_t player, flags, table, counts, keys, target;
+    uint32_t player, table, counts, keys, target;
 
     if (!machine || !cpu || cpu->ip != 0x28918u ||
         cpu->registers[27] + cpu->registers[28] != 0x884000u)
         return VF2_ERROR_UNSUPPORTED;
     player = cpu->registers[VF2_I960_G0_REGISTER + 7u];
     target = hybrid_float_to_bits((float)(int32_t)cpu->registers[VF2_I960_G0_REGISTER + 6u]);
-    if (!player || vf2_model2a_read_u32(machine, player, &flags) != VF2_OK ||
-        (flags & (1u << 6u)) != 0u ||
+    if (!player ||
         vf2_model2a_read_u32(machine, player + 0xbd8u, &table) != VF2_OK || !table ||
         vf2_model2a_read_u32(machine, table + 0x784u, &counts) != VF2_OK ||
         vf2_model2a_read_u32(machine, table + 0x788u, &keys) != VF2_OK)
@@ -5923,11 +5985,11 @@ vf2_status vf2_stage_two_active_animation_curve(vf2_model2a *machine, vf2_i960_c
         unsigned k;
 
         if (hybrid_read_u8(machine, table + 0x78cu + vertex, &mode) != VF2_OK ||
-            mode == 5u || mode > 6u)
+            mode > 6u)
             return VF2_ERROR_UNSUPPORTED;
-        if (mode != 6u)
+        if (mode < 5u)
             continue;
-        if (hybrid_read_u8(machine, counts++, &key_count) != VF2_OK)
+        if (hybrid_read_u8(machine, counts++, &key_count) != VF2_OK || key_count == 0u)
             return VF2_ERROR_UNSUPPORTED;
         for (k = 0; k < key_count; ++k) {
             if (vf2_model2a_read_u32(machine, keys + 4u * k, &key) != VF2_OK ||
@@ -5936,8 +5998,6 @@ vf2_status vf2_stage_two_active_animation_curve(vf2_model2a *machine, vf2_i960_c
             if (key >= target)
                 break;
         }
-        if (k == key_count)
-            return VF2_ERROR_UNSUPPORTED;
         keys += 4u * key_count;
     }
     /* A failure past preflight is a device or memory error, not a clean

@@ -262,6 +262,85 @@ done:
     return result;
 }
 
+/* Synthetic ROM-backed differential for a linear or Hermite key channel,
+ * followed by constant channels with distinct values for the mirror swaps. */
+static int run_curve(const uint8_t *rom, size_t rom_size, const uint8_t *tables,
+                     size_t tables_size, unsigned mode, unsigned frame, int mirrored)
+{
+    enum { table = 0x520000, values = 0x531000, counts = 0x532000, times = 0x533000 };
+    vf2_model2a m[2] = {0};
+    vf2_i960_cpu cpu[2];
+    vf2_tgp tgp[2];
+    vf2_tgp_fighter_device device[2];
+    vf2_native_runtime_state state;
+    vf2_native_differential_report report = {0};
+    vf2_status status = VF2_ERROR_INVALID_ARGUMENT;
+    int result = 0;
+    const unsigned key_words = mode == 5u ? 2u : 6u;
+
+    if (vf2_native_runtime_initialize(&state, 4u) != VF2_OK) return 0;
+    state.split_stage_two_wrapper = 1;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        if (!vf2_model2a_initialize(&m[i]) ||
+            vf2_model2a_attach_main_rom(&m[i], rom, rom_size) != VF2_OK ||
+            vf2_tgp_initialize(&tgp[i], tables, tables_size, NULL, 0u) != VF2_OK ||
+            vf2_tgp_fighter_attach(&device[i], &m[i], &tgp[i]) != VF2_OK)
+            goto done;
+        vf2_i960_cpu_reset(&cpu[i], 0u, 0u, 0x1000u);
+        cpu[i].registers[1] = 0x5ff400u;
+        cpu[i].registers[21] = table + 0x690u;
+        cpu[i].registers[22] = frame;
+        cpu[i].registers[23] = FIGHTER_A;
+        cpu[i].registers[27] = 0x884000u;
+        cpu[i].registers[29] = FIGHTER_A;
+        if (vf2_i960_cpu_enter_procedure(&cpu[i], 0x10d54u, 0xa014u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x142f4u, RETURN) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x1ab74u, 0x14400u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x27ce0u, 0x1abf8u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x28184u, 0x27d04u) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(&cpu[i], 0x28918u, 0x28274u) != VF2_OK)
+            goto done;
+#define WORD(a,v) if (vf2_model2a_write_u32(&m[i], (a), (v)) != VF2_OK) goto done
+#define BYTE(a,v) if (write_byte(&m[i], (a), (v)) != VF2_OK) goto done
+        BYTE(0x500030u, 17u);
+        BYTE(0x500054u, 2u);
+        WORD(0x500804u, FIGHTER_A);
+        WORD(0x500808u, FIGHTER_B);
+        WORD(FIGHTER_A, mirrored ? 0x40u : 0u);
+        WORD(FIGHTER_A + 0xbd8u, table);
+        WORD(table + 0x780u, values);
+        WORD(table + 0x784u, counts);
+        WORD(table + 0x788u, times);
+        BYTE(counts, 2u);
+        WORD(times, 0x3f800000u);
+        WORD(times + 4u, 0x40400000u);
+        BYTE(table + 0x78cu, (uint8_t)mode);
+        for (unsigned j = 0; j < key_words; ++j) {
+            WORD(values + 4u * j, j == 0u ? 0x3f800000u :
+                                 j == key_words / 2u ? 0x41200000u : 0x3f000000u);
+        }
+        for (unsigned j = 1; j < 60u; ++j) {
+            BYTE(table + 0x78cu + j, 4u);
+            WORD(values + 4u * (key_words + j - 1u), 0x40000000u + (j << 20));
+        }
+#undef WORD
+#undef BYTE
+    }
+    status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
+                                               &state, 0x28274u, 1u, &report);
+    result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
+             report.reference_instructions_executed == report.native_recovered_instructions &&
+             device[0].commands == device[1].commands;
+done:
+    if (!result)
+        fprintf(stderr, "curve mode %u at frame %u mirror %d: status=%d, %s+%zx %llx/%llx\n",
+                mode, frame, mirrored, status, report.diff.component, report.diff.first_offset,
+                (unsigned long long)report.diff.expected_value,
+                (unsigned long long)report.diff.actual_value);
+    for (unsigned i = 0u; i < 2u; ++i) vf2_model2a_shutdown(&m[i]);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     static const struct result_case cases[] = {
@@ -324,8 +403,12 @@ int main(int argc, char **argv)
         result &= run_case(rom, rom_size, data, data_size, &cases[i]);
     for (unsigned i = 0u; i < sizeof(orbits) / sizeof(orbits[0]); ++i)
         result &= run_orbit(rom, rom_size, tables, tables_size, &orbits[i]);
+    for (unsigned mode = 5u; mode <= 6u; ++mode)
+        for (unsigned frame = 1u; frame <= 4u; ++frame)
+            for (int mirrored = 0; mirrored <= 1; ++mirrored)
+                result &= run_curve(rom, rom_size, tables, tables_size, mode, frame, mirrored);
     if (result) printf("Stage 2 result pose and camera: %zu ROM differential cases passed\n",
-                       sizeof(cases) / sizeof(cases[0]) + sizeof(orbits) / sizeof(orbits[0]));
+                       sizeof(cases) / sizeof(cases[0]) + sizeof(orbits) / sizeof(orbits[0]) + 16u);
     free(tables);
     free(rom);
     free(data);
