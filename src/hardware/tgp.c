@@ -856,8 +856,22 @@ static uint32_t geometry_color(const vf2_tgp_materials *m, uint16_t bgr, uint32_
     return rgb;
 }
 
+static void geometry_normal_state(const vf2_tgp *tgp, const float *normal,
+                                  vf2_tgp_vertex point, float transformed[3],
+                                  float *facing)
+{
+    const float *a = tgp->geometry_matrix.values;
+    transformed[0] = a[0] * normal[0] + a[4] * normal[1] + a[8] * normal[2];
+    transformed[1] = a[1] * normal[0] + a[5] * normal[1] + a[9] * normal[2];
+    transformed[2] = a[2] * normal[0] + a[6] * normal[1] + a[10] * normal[2];
+    const float px = a[0] * point.x + a[4] * point.y + a[8] * point.z + a[12];
+    const float py = a[1] * point.x + a[5] * point.y + a[9] * point.z + a[13];
+    const float pz = a[2] * point.x + a[6] * point.y + a[10] * point.z + a[14];
+    *facing = transformed[0] * px + transformed[1] * py + transformed[2] * pz;
+}
+
 static unsigned geometry_light(const vf2_tgp *tgp, uint32_t attr,
-                               const float *normal, vf2_tgp_vertex point)
+                               const float *normal, float facing)
 {
     const unsigned index = (attr >> 18u) & 31u;
     const vf2_tgp_materials *m = tgp->materials;
@@ -865,24 +879,17 @@ static unsigned geometry_light(const vf2_tgp *tgp, uint32_t attr,
      * parameter is observed, show the material under full illumination. */
     if (!(m->lighting_loaded & (1u << index))) return 255u;
     const uint32_t parameter = m->lighting[index];
-    const float *a = tgp->geometry_matrix.values;
-    const float nx = a[0] * normal[0] + a[4] * normal[1] + a[8] * normal[2];
-    const float ny = a[1] * normal[0] + a[5] * normal[1] + a[9] * normal[2];
-    const float nz = a[2] * normal[0] + a[6] * normal[1] + a[10] * normal[2];
-    const float px = a[0] * point.x + a[4] * point.y + a[8] * point.z + a[12];
-    const float py = a[1] * point.x + a[5] * point.y + a[9] * point.z + a[13];
-    const float pz = a[2] * point.x + a[6] * point.y + a[10] * point.z + a[14];
-    const float light = nx * m->light[0] + ny * m->light[1] + nz * m->light[2];
-    const float visible = nx * px + ny * py + nz * pz;
-    const float diffuse = light * visible < 0.0f ? 0.0f : fabsf(light);
+    const float light = normal[0] * m->light[0] +
+                        normal[1] * m->light[1] +
+                        normal[2] * m->light[2];
+    const float diffuse = light * facing < 0.0f ? 0.0f : fabsf(light);
     const float level = diffuse * (float)(parameter & 255u) + (float)((parameter >> 8u) & 255u);
     return isfinite(level) ? (unsigned)fminf(255.0f, fmaxf(0.0f, level)) : 0u;
 }
 
 static int geometry_load_material(vf2_tgp *tgp, geometry_material *out,
                                   uint32_t uv, uint32_t th, unsigned count,
-                                  uint32_t attr, const float *normal,
-                                  vf2_tgp_vertex point)
+                                  uint32_t attr, const float *normal, float facing)
 {
     const vf2_tgp_materials *m = tgp->materials;
     uint16_t words[4];
@@ -895,7 +902,7 @@ static int geometry_load_material(vf2_tgp *tgp, geometry_material *out,
     if ((out->header.renderer & 2u) &&
         (!m->sheet[out->header.sheet] || m->sheet_size[out->header.sheet] == 0u))
         return 0;
-    const unsigned lighting = geometry_light(tgp, attr, normal, point);
+    const unsigned lighting = geometry_light(tgp, attr, normal, facing);
     const uint16_t color = geometry_word16(m->palette, m->palette_size,
                                           out->header.color_base + 0x1000u);
     const unsigned shades = (out->header.renderer & 2u) ? 128u : 1u;
@@ -1322,12 +1329,20 @@ static vf2_status geometry_execute_object(
             offset += 3u;
         }
         if (!tgp->geometry_screen_projection || ((attribute >> 8u) & 3u) != 0u) {
-            geometry_material material;
-            if (tgp->geometry_screen_projection && tgp->materials &&
-                geometry_load_material(tgp, &material, uv, th, (unsigned)point_count,
-                                       attribute, normal, points[2])) {
-                geometry_draw_material(tgp, platform, points, (unsigned)point_count, &material, report);
-            } else {
+            int consumed = 0;
+            if (tgp->geometry_screen_projection && tgp->materials) {
+                float facing = 0.0f, transformed[3];
+                geometry_material material;
+                geometry_normal_state(tgp, normal, points[2], transformed, &facing);
+                if (!(attribute & (1u << 17u)) && facing < 0.0f) {
+                    consumed = 1;
+                } else if (geometry_load_material(tgp, &material, uv, th, (unsigned)point_count,
+                                                  attribute, transformed, facing)) {
+                    geometry_draw_material(tgp, platform, points, (unsigned)point_count, &material, report);
+                    consumed = 1;
+                }
+            }
+            if (!consumed) {
                 status = geometry_render_polygon(tgp, platform, points, point_count, color, report);
                 if (status != VF2_OK) return status;
             }
