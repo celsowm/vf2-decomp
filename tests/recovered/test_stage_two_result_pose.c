@@ -40,10 +40,18 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
 
     vf2_i960_cpu_reset(cpu, 0u, 0u, 0x1000u);
     cpu->registers[1] = 0x5ff400u;
-    cpu->registers[29] = c->entry == 0x3aadcu ? REPLAY : SIDE;
-    if (vf2_i960_cpu_enter_procedure(cpu, 0x10d54u, 0xa014u) != VF2_OK ||
-        vf2_i960_cpu_enter_procedure(cpu, c->entry, RETURN) != VF2_OK)
+    cpu->registers[29] = c->entry == 0x3aadcu ? REPLAY :
+                         c->entry == 0x1ab74u ? player : SIDE;
+    if (vf2_i960_cpu_enter_procedure(cpu, 0x10d54u, 0xa014u) != VF2_OK)
         return 0;
+    if (c->entry == 0x1ab74u) {
+        cpu->registers[23] = player;
+        if (vf2_i960_cpu_enter_procedure(cpu, 0x142f4u, RETURN) != VF2_OK ||
+            vf2_i960_cpu_enter_procedure(cpu, c->entry, 0x14400u) != VF2_OK)
+            return 0;
+    } else if (vf2_i960_cpu_enter_procedure(cpu, c->entry, RETURN) != VF2_OK) {
+        return 0;
+    }
 #define WORD(a,v) if (vf2_model2a_write_u32(m, (a), (v)) != VF2_OK) return 0
 #define BYTE(a,v) if (write_byte(m, (a), (v)) != VF2_OK) return 0
     WORD(0x500804u, FIGHTER_A);
@@ -94,6 +102,11 @@ static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
             WORD(row + 0x14u, 0x00201002u);
         }
     }
+    if (c->entry == 0x1ab74u) {
+        WORD(player + 0x1a8u, (uint32_t)c->elapsed << 16 | 0x18au);
+        WORD(player + 0x800u, 49u);  /* duration 49; no successor action */
+        WORD(player + 0xbd8u, 0x5207c8u);
+    }
 #undef BYTE
 #undef WORD
     return 1;
@@ -109,7 +122,8 @@ static int run_case(const uint8_t *rom, size_t rom_size,
     vf2_native_differential_report report = {0};
     vf2_status status = VF2_ERROR_INVALID_ARGUMENT;
     int result = 0;
-    const uint32_t stop = test->entry == 0x3aadcu && test->condition >= 4u ? 0x3aec4u : RETURN;
+    const uint32_t stop = test->entry == 0x1ab74u ? 0x28918u :
+                          test->entry == 0x3aadcu && test->condition >= 4u ? 0x3aec4u : RETURN;
 
     if (vf2_native_runtime_initialize(&state, 4u) != VF2_OK)
         return 0;
@@ -271,6 +285,9 @@ int main(int argc, char **argv)
         {0x3aadcu, 3, 0, 0, 0, 0, 0x10, 0, 0},  /* voice + skip button */
         {0x3aadcu, 4, 0, 0, 0, 0, 0, 0, 0},     /* same-action interpolation */
         {0x3aadcu, 5, 0, 0, 0, 0, 0, 0, 0},     /* different actions */
+        {0x1ab74u, 0, 0, 0, 0, 48, 0, 0, 0},   /* below duration */
+        {0x1ab74u, 0, 0, 0, 0, 49, 0, 0, 0},   /* exactly at last key */
+        {0x1ab74u, 0, 0, 0, 0, 50, 0, 0, 0},   /* hold last key */
     };
     static const struct orbit_case orbits[] = {
         {7, 0, 0, 1, 2, 0, 1, 0, 0},      /* special yaw */

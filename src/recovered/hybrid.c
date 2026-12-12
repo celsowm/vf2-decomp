@@ -5848,7 +5848,7 @@ static vf2_status hybrid_execute_player_28270_call(
  * current animation counter, not the scripted phase-zero counter. */
 vf2_status vf2_stage_two_active_animation_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu)
 {
-    uint16_t action, counter, duration;
+    uint16_t action, counter, duration, next = 0u;
     uint32_t mode, curve, table;
     uint32_t player;
     vf2_status status;
@@ -5860,7 +5860,9 @@ vf2_status vf2_stage_two_active_animation_prefix(vf2_model2a *machine, vf2_i960_
     if (!player ||
         hybrid_read_u16(machine, player + 0x1a8u, &action) != VF2_OK || !action ||
         hybrid_read_u16(machine, player + 0x1aau, &counter) != VF2_OK || counter <= 1u ||
-        hybrid_read_u16(machine, player + 0x800u, &duration) != VF2_OK || counter >= duration ||
+        hybrid_read_u16(machine, player + 0x800u, &duration) != VF2_OK || duration <= 1u ||
+        (counter > duration &&
+         (hybrid_read_u16(machine, player + 0x802u, &next) != VF2_OK || next != 0u)) ||
         vf2_model2a_read_u32(machine, 0x500068u, &mode) != VF2_OK ||
         (mode & ((1u << 17u) | (1u << 20u))) != 0u ||
         vf2_model2a_read_u32(machine, player + 0x854u, &curve) != VF2_OK || curve ||
@@ -5870,7 +5872,17 @@ vf2_status vf2_stage_two_active_animation_prefix(vf2_model2a *machine, vf2_i960_
     cpu->registers[14] = action;
     cpu->registers[3] = counter;
     cpu->registers[4] = duration;
-    hybrid_set_compare_result(cpu, VF2_I960_COMPARE_LESS);
+    if (counter > duration) {
+        /* This animation has no successor. Hold its last keyframe. */
+        status = hybrid_write_u16(machine, player + 0x1aau, duration);
+        if (status != VF2_OK)
+            return status;
+        cpu->registers[VF2_I960_G0_REGISTER] = next;
+        cpu->registers[13] = 0xfffeu;
+        cpu->executed_instructions += UINT64_C(8);
+    }
+    hybrid_set_compare_result(cpu, counter < duration ? VF2_I960_COMPARE_LESS :
+                                                       VF2_I960_COMPARE_EQUAL);
     cpu->ip = 0x1abf4u;
     cpu->executed_instructions += UINT64_C(6);
     status = hybrid_execute_player_27ce0_prefix(machine, cpu);
