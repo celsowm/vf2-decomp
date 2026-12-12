@@ -104,6 +104,24 @@ void fr_sub_2fcbc(fr_ctx *x);
 void fr_sub_2f988(fr_ctx *x);
 void fr_happa_disp_2eed0(fr_ctx *x);
 void fr_yasi_disp_2fa14(fr_ctx *x);
+void fr_object_control_6ca84(fr_ctx *x);
+void fr_sub_202e8(fr_ctx *x);
+void fr_sub_30500(fr_ctx *x);
+void fr_sub_21368(fr_ctx *x);
+void fr_stage_disp_20064(fr_ctx *x);
+void fr_sub_30e74(fr_ctx *x);
+void fr_sub_30eac(fr_ctx *x);
+void fr_sub_31408(fr_ctx *x);
+void fr_make_kage_matrix_2173c(fr_ctx *x);
+void fr_calc_effect_matrix_1e52c(fr_ctx *x);
+void fr_rob_area_check_19ebc(fr_ctx *x);
+void fr_rob_kage_parts_61ba0(fr_ctx *x);
+void fr_rob_kage_disp_outside_61b88(fr_ctx *x);
+void fr_rob_kage_disp_61ac4(fr_ctx *x);
+void fr_rob_kage_flags_61a14(fr_ctx *x);
+void fr_rob_kage_set_flag_61684(fr_ctx *x);
+/* Nonzero when no object in object_control's slots is live. */
+int fr_objects_idle(fr_ctx *x);
 /* Nonzero when the stage profile only takes ported branches. */
 int fr_stage_supported(fr_ctx *x);
 

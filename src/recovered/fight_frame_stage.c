@@ -35,7 +35,7 @@ int fr_stage_supported(fr_ctx *x)
     if ((features & ((1u << 7u) | (1u << 9u) | (1u << 11u))) != 0u) {
         return 0;
     }
-    return type != 1u && type != 3u && type != 7u;
+    return type != 1u && type != 3u && type != 4u && type != 5u && type != 7u;
 }
 
 /* Queues display object g0 = id with g1 = 0. */
@@ -623,5 +623,419 @@ void fr_ground_disp_20708(fr_ctx *x)
             return;
         }
         floor_grid(x, features, octant, cx, cz);
+    }
+}
+
+/* 0x6ca84 object_control: runs the handler of every live object in the
+ * three slots at 0x6cad4. A live object (bit 31 of its first word) runs
+ * code that is not ported yet, so it is refused. */
+void fr_object_control_6ca84(fr_ctx *x)
+{
+    uint32_t sp = x->cpu->registers[1] + 4u;
+    uint32_t count = fr_ld(x, UINT32_C(0x0006cad0));
+    uint32_t left = count;
+
+    x->cpu->registers[1] = sp;
+    fr_st(x, sp - 4u, FR_G(x, 13));
+    fr_n(x, 3u);
+    for (;;) {
+        const uint32_t slot = fr_ld(x, UINT32_C(0x0006cad4) + (left - 1u) * 4u);
+        uint32_t head = 0u;
+
+        FR_G(x, 13) = fr_ld(x, slot);
+        head = fr_ld(x, FR_G(x, 13));
+        fr_n(x, 5u);
+        if (fr_bit(x, 31u, head)) {
+            fr_unsupported(x);
+            return;
+        }
+        fr_cmpo(x, 1u, left);
+        fr_n(x, 2u);
+        if (!(1u < left--)) {
+            break;
+        }
+    }
+    FR_G(x, 13) = fr_ld(x, sp - 4u);
+    x->cpu->registers[1] = sp - 4u;
+    fr_n(x, 2u);
+}
+
+/* Nonzero when no object in object_control's slots is live. */
+int fr_objects_idle(fr_ctx *x)
+{
+    const uint32_t count = fr_ld(x, UINT32_C(0x0006cad0));
+    uint32_t i = 0u;
+
+    for (i = 0u; i < count && i < 64u; ++i) {
+        const uint32_t task = fr_ld(x, fr_ld(x, UINT32_C(0x0006cad4) + i * 4u));
+        if ((fr_ld(x, task) & UINT32_C(0x80000000)) != 0u) {
+            return 0;
+        }
+    }
+    return count <= 64u;
+}
+
+/* Sends the scale packet 0x03800707 (sx, 1, sz) with sx = sz = `scale`. */
+static void send_scale(fr_ctx *x, uint32_t scale)
+{
+    fr_fifo(x, UINT32_C(0x03800707));
+    fr_fifo(x, scale);
+    fr_fifo(x, UINT32_C(0x3f800000));
+    fr_fifo(x, scale);
+}
+
+/* Sends the translate packet 0x03000606 (x, 0, 0). */
+static void send_shift(fr_ctx *x, uint32_t dx)
+{
+    fr_fifo(x, UINT32_C(0x03000606));
+    fr_fifo(x, dx);
+    fr_fifo(x, 0u);
+    fr_fifo(x, 0u);
+}
+
+/* 0x2025c: the backdrop dome scaled to the stage range (shared tail of
+ * stage_disp and 0x202e8). */
+static void dome_2025c(fr_ctx *x, uint32_t base, uint32_t features)
+{
+    uint32_t id = fr_ldos(x, UINT32_C(0x0006ee9a) + base);
+
+    (void)fr_ld(x, PROFILES + base);
+    fr_n(x, 3u);
+    if (fr_bit(x, 6u, features)) {
+        const uint32_t byte = fr_ldob(x, FR_G(x, 13) + 0xdfu);
+        fr_n(x, 2u);
+        if (fr_bit(x, 0u, byte)) {
+            id = fr_ldos(x, UINT32_C(0x0006fe9a));
+            fr_n(x, 1u);
+        }
+    }
+    fr_cmpo(x, NO_OBJECT, id);
+    fr_n(x, 2u);
+    if (id == NO_OBJECT) {
+        return;
+    }
+    fr_fifo(x, UINT32_C(0x00800101));
+    send_scale(x, fr_divr(UINT32_C(0x40c00000), fr_ld(x, UINT32_C(0x0050a00c))));
+    fr_n(x, 11u);
+    queue_object(x, id);
+    fr_fifo(x, UINT32_C(0x01000202));
+    fr_n(x, 2u);
+}
+
+/* 0x202e8: the sky ring (feature bit 3, ten pieces from the camera's
+ * list at +0x150) or, failing that, the backdrop dome scaled to the
+ * stage range (0x2025c). */
+void fr_sub_202e8(fr_ctx *x)
+{
+    const uint32_t base = profile_base(x);
+    const uint32_t features = fr_ld(x, PROFILES + base);
+    uint32_t id = 0u;
+
+    fr_n(x, 4u);
+    if (!fr_bit(x, 3u, features)) {
+        return;
+    }
+    id = fr_ldos(x, UINT32_C(0x0006ee98) + base);
+    fr_cmpo(x, NO_OBJECT, id);
+    fr_n(x, 3u);
+    if (id != NO_OBJECT) {
+        uint32_t left = 10u;
+
+        fr_fifo(x, UINT32_C(0x00800101));
+        fr_n(x, 4u);
+        if (fr_bit(x, 4u, fr_ld(x, UINT32_C(0x00500068)))) {
+            send_scale(x, fr_divr(UINT32_C(0x41300000), UINT32_C(0x40e00000)));
+            fr_n(x, 9u);
+        }
+        send_shift(x, UINT32_C(0x411e6666));
+        fr_n(x, 9u);
+        for (;;) {
+            const uint32_t piece = fr_ld(x, FR_G(x, 13) + 0x150u + (left - 1u) * 4u);
+            FR_G(x, 1) = 0u;
+            FR_G(x, 0) = piece;
+            fr_n(x, 4u);
+            fr_call(x, UINT32_C(0x00007c60), fr_set_obj_7c60);
+            send_shift(x, UINT32_C(0xc00ccccd));
+            fr_cmpo(x, 1u, left);
+            fr_n(x, 10u);
+            if (!(1u < left--)) {
+                break;
+            }
+        }
+        fr_fifo(x, UINT32_C(0x01000202));
+        fr_n(x, 2u);
+        queue_object(x, UINT32_C(0x764));
+        return;
+    }
+
+    dome_2025c(x, base, features);
+}
+
+/* 0x30500: stage extras of feature bit 11 (refused by the gate). */
+void fr_sub_30500(fr_ctx *x)
+{
+    fr_n(x, 4u);
+    if (fr_bit(x, 11u, fr_ld(x, PROFILES + profile_base(x)))) {
+        fr_unsupported(x);
+    }
+}
+
+/* 0x21368: the stage's far pieces: feature bit 11's backdrop (refused by
+ * the gate), profile 3's rail behind z = -16 and stage type 3's extras
+ * (refused by the gate). */
+void fr_sub_21368(fr_ctx *x)
+{
+    const uint32_t base = profile_base(x);
+    uint32_t index = 0u;
+    uint32_t type = 0u;
+
+    fr_n(x, 4u);
+    if (fr_bit(x, 11u, fr_ld(x, PROFILES + base))) {
+        fr_unsupported(x);
+        return;
+    }
+    index = fr_ldob(x, PROFILE_INDEX);
+    fr_cmpo(x, 3u, index);
+    fr_n(x, 3u);
+    if (index == 3u) {
+        const uint32_t cz = fr_ld(x, FR_G(x, 13) + 0x20u);
+        fr_cmpr(x, cz, UINT32_C(0xc1800000));
+        fr_n(x, 4u);
+        if (!(fr_f(cz) >= -16.0f)) {
+            queue_object(x, UINT32_C(0x1402));
+        }
+    }
+    type = fr_ldob(x, PROFILES + 0xeu + base);
+    fr_cmpo(x, 3u, type);
+    fr_n(x, 2u);
+    if (type == 3u) {
+        fr_unsupported(x);
+    }
+}
+
+/* Queues `id`, first queuing `fill` unless `id` is one of `skip`. */
+static void queue_with_fill(fr_ctx *x, uint32_t id, const uint32_t *skip,
+                            unsigned count, uint32_t fill, uint32_t lead)
+{
+    unsigned i = 0u;
+
+    fr_n(x, lead);
+    for (i = 0u; i < count; ++i) {
+        fr_cmpo(x, skip[i], id);
+        if (i != 0u) {
+            fr_n(x, 2u);
+        }
+        if (id == skip[i]) {
+            break;
+        }
+    }
+    if (i == count) {
+        queue_object(x, fill);
+    }
+    queue_object(x, id);
+}
+
+/* 0x20064 stage_disp: the ring itself. Feature bit 12 stages draw one
+ * fixed piece; feature bit 3 stages build the ring edge from the eight
+ * pieces in the camera's list at +0x100, each paired with a filler
+ * piece; then the backdrop dome. */
+void fr_stage_disp_20064(fr_ctx *x)
+{
+    static const uint32_t end_pieces[2] = {UINT32_C(0x68e), UINT32_C(0x6a6)};
+    static const uint32_t side_pieces[4] = {UINT32_C(0x6bf), UINT32_C(0x6ff),
+                                            UINT32_C(0x6df), UINT32_C(0x71f)};
+    const uint32_t base = profile_base(x);
+    const uint32_t features = fr_ld(x, PROFILES + base);
+    const uint32_t list = FR_G(x, 13) + 0x100u;
+    uint32_t id = 0u;
+    uint32_t left = 6u;
+
+    fr_n(x, 4u);
+    if (fr_bit(x, 12u, features)) {
+        queue_object(x, UINT32_C(0x8ff));
+        fr_n(x, 1u);
+        return;
+    }
+    fr_n(x, 1u);
+    if (fr_bit(x, 3u, features)) {
+        id = fr_ldos(x, UINT32_C(0x0006ee98) + base);
+        fr_cmpo(x, NO_OBJECT, id);
+        fr_n(x, 3u);
+    }
+    if (fr_bit(x, 3u, features) && id != NO_OBJECT) {
+        fr_fifo(x, UINT32_C(0x00800101));
+        send_scale(x, fr_divr(UINT32_C(0x40c00000), fr_ld(x, UINT32_C(0x0050a00c))));
+        send_shift(x, UINT32_C(0x40accccd));
+        queue_with_fill(x, fr_ld(x, list + 7u * 4u), end_pieces, 2u,
+                        UINT32_C(0x6a6), 23u);
+        send_shift(x, UINT32_C(0xbfb33333));
+        fr_n(x, 9u);
+        for (;;) {
+            queue_with_fill(x, fr_ld(x, list + left * 4u), side_pieces, 4u,
+                            UINT32_C(0x6ff), 3u);
+            send_shift(x, UINT32_C(0xbfcccccd));
+            fr_cmpo(x, 1u, left);
+            fr_n(x, 10u);
+            if (!(1u < left--)) {
+                break;
+            }
+        }
+        send_shift(x, UINT32_C(0x3e4ccccd));
+        queue_with_fill(x, fr_ld(x, list), end_pieces, 2u, UINT32_C(0x6a6), 11u);
+        fr_fifo(x, UINT32_C(0x01000202));
+        fr_n(x, 2u);
+    }
+    dome_2025c(x, base, features);
+}
+
+/* 0x30e74: stage type 12's animated piece, from the frame counter. */
+void fr_sub_30e74(fr_ctx *x)
+{
+    const uint32_t id = fr_ldos(
+        x, UINT32_C(0x00070fbc) + ((fr_ld(x, UINT32_C(0x00500020)) >> 1u) & 0xffu) * 2u);
+    /* `ldos 0xffff` is a load from address 0xffff, not a constant. */
+    const uint32_t none = fr_ldos(x, UINT32_C(0x0000ffff));
+
+    fr_cmpo(x, none, id);
+    fr_n(x, 7u);
+    if (id != none) {
+        queue_object(x, id);
+    }
+}
+
+/* 0x30eac: stage type 7 and 12's ring-out splash. It starts when either
+ * fighter's state at +0x1a8 is 0x40a with +0x1aa == 1 and then plays
+ * 0xb1 frames of two pieces at that fighter's position. */
+void fr_sub_30eac(fr_ctx *x)
+{
+    const uint32_t splash = fr_ld(x, UINT32_C(0x0050084c));
+    uint32_t flags = fr_ld(x, splash + 0x40u);
+
+    fr_n(x, 3u);
+    if (!fr_bit(x, 0u, flags)) {
+        const uint32_t first = fr_ld(x, UINT32_C(0x00500804));
+        const uint32_t second = fr_ld(x, UINT32_C(0x00500808));
+        const uint32_t state1 = fr_ldos(x, first + 0x1a8u);
+        const uint32_t state2 = fr_ldos(x, second + 0x1a8u);
+
+        fr_cmpo(x, UINT32_C(0x40a), state1);
+        fr_n(x, 6u);
+        if (state1 == UINT32_C(0x40a)) {
+            const uint32_t phase = fr_ldos(x, first + 0x1aau);
+            fr_cmpo(x, 1u, phase);
+            fr_n(x, 2u);
+            if (phase != 1u) {
+                return;
+            }
+            fr_stob(x, splash + 0x45u, 0u);
+            fr_n(x, 3u);
+        } else {
+            fr_cmpo(x, UINT32_C(0x40a), state2);
+            fr_n(x, 1u);
+            if (state2 != UINT32_C(0x40a)) {
+                fr_n(x, 1u);
+                return;
+            }
+            {
+                const uint32_t phase = fr_ldos(x, second + 0x1aau);
+                fr_cmpo(x, 1u, phase);
+                fr_n(x, 2u);
+                if (phase != 1u) {
+                    return;
+                }
+            }
+            fr_stob(x, splash + 0x45u, 1u);
+            fr_n(x, 2u);
+        }
+        fr_stob(x, splash + 0x44u, 0u);
+        fr_st(x, splash + 0x40u, flags | 1u);
+        fr_n(x, 5u);
+        return;
+    }
+    {
+        const uint32_t frame = fr_ldob(x, splash + 0x44u);
+        const uint32_t next = frame + 1u;
+        uint32_t first = 0u;
+        uint32_t second = 0u;
+        uint32_t fighter = 0u;
+        uint32_t index = 0u;
+
+        fr_cmpo(x, UINT32_C(0xb1), next);
+        fr_n(x, 4u);
+        if (!(UINT32_C(0xb1) >= next)) {
+            flags = fr_ld(x, splash + 0x40u);
+            fr_st(x, splash + 0x40u, flags & ~1u);
+            fr_n(x, 4u);
+            return;
+        }
+        fr_stob(x, splash + 0x44u, next);
+        first = fr_ldos(x, UINT32_C(0x00070cfc) + frame * 2u);
+        second = fr_ldos(x, UINT32_C(0x00070e3c) + frame * 2u);
+        fighter = fr_ld(x, UINT32_C(0x00500804));
+        {
+            const uint32_t which = fr_ldob(x, splash + 0x45u);
+            fr_cmpo(x, 0u, which);
+            fr_n(x, 6u);
+            if (which != 0u) {
+                fighter = fr_ld(x, UINT32_C(0x00500808));
+                fr_n(x, 1u);
+            }
+        }
+        fr_fifo(x, UINT32_C(0x00800101));
+        index = fr_ld(x, RING_INDEX);
+        {
+            const uint32_t px = fr_ld(x, fighter + 0x1f4u);
+            const uint32_t py = fr_subr(UINT32_C(0x3fc00000), fr_ld(x, fighter + 0x1f8u));
+            const uint32_t pz = fr_ld(x, fighter + 0x1fcu);
+            fr_st(x, RING_BASE + index, px);
+            index = (index + 4u) & ~UINT32_C(0x100);
+            fr_st(x, RING_BASE + index, py);
+            index = (index + 4u) & ~UINT32_C(0x100);
+            fr_st(x, RING_BASE + index, pz);
+            fr_stob(x, RING_INDEX, index + 4u);
+        }
+        fr_fifo(x, UINT32_C(0x37806f6f));
+        fr_cmpo(x, first, NO_OBJECT);
+        fr_n(x, 19u);
+        if (first != NO_OBJECT) {
+            queue_object(x, first);
+        }
+        fr_cmpo(x, second, NO_OBJECT);
+        fr_n(x, 1u);
+        if (second != NO_OBJECT) {
+            queue_object(x, second);
+        }
+        fr_fifo(x, UINT32_C(0x01000202));
+        fr_n(x, 2u);
+    }
+}
+
+/* 0x31408: stage type extras: type 12 runs 0x30e74 and 0x30eac, type 7
+ * runs 0x30eac; types 4 and 5 run helpers that are refused by the gate. */
+void fr_sub_31408(fr_ctx *x)
+{
+    const uint32_t type = stage_type(x);
+
+    fr_cmpo(x, 4u, type);
+    fr_n(x, 4u);
+    if (type == 4u) {
+        fr_unsupported(x);
+        return;
+    }
+    fr_cmpo(x, 12u, type);
+    fr_n(x, 1u);
+    if (type == 12u) {
+        fr_call(x, UINT32_C(0x00030e74), fr_sub_30e74);
+        fr_call(x, UINT32_C(0x00030eac), fr_sub_30eac);
+    }
+    fr_cmpo(x, 7u, type);
+    fr_n(x, 1u);
+    if (type == 7u) {
+        fr_call(x, UINT32_C(0x00030eac), fr_sub_30eac);
+    }
+    fr_cmpo(x, 5u, type);
+    fr_n(x, 1u);
+    if (type == 5u) {
+        fr_unsupported(x);
     }
 }
