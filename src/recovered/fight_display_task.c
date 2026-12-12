@@ -753,9 +753,9 @@ vf2_status fr_active_display_mode(vf2_model2a *machine, vf2_i960_cpu *cpu)
 static void active_display_sound_queue(fr_ctx *x)
 {
     const uint32_t task = FR_G(x, 13);
-    const uint32_t head = fr_ldob(x, task + 0x5bu);
+    uint32_t head = fr_ldob(x, task + 0x5bu);
     uint32_t tail = fr_ldob(x, task + 0x6cu);
-    const uint32_t flags = fr_ld(x, task);
+    uint32_t flags = fr_ld(x, task);
     const uint32_t mode = fr_ldob(x, RUN_MODE);
     const uint32_t phase = fr_ldob(x, RUN_PHASE);
     uint32_t holds[2];
@@ -773,6 +773,30 @@ static void active_display_sound_queue(fr_ctx *x)
         }
     }
     fr_n(x, 10u);
+    if (flags & (1u << 14u)) {
+        const uint32_t announced = fr_ldob(x, 0x500065u);
+        const uint32_t side = fr_ldob(x, 0x50004cu);
+        flags &= ~(1u << 14u);
+        fr_n(x, 5u);
+        if (announced == 0u) {
+            fr_n(x, 1u);
+            if (side == 1u) fr_n(x, 1u);
+            else {
+                queue_event(x, task, &head, 0x92u, 0x2ae48u);
+                fr_n(x, 5u);
+            }
+        } else {
+            fr_n(x, 1u);
+            if (announced == 1u) {
+                fr_n(x, 2u);
+                if (side == 0u) fr_n(x, 1u);
+                else {
+                    queue_event(x, task, &head, 0x9au, 0x2ae48u);
+                    fr_n(x, 5u);
+                }
+            }
+        }
+    }
     if (mode == 2u || mode == 3u) {
         fr_n(x, mode == 2u ? 3u : 5u);
     } else {
@@ -811,7 +835,7 @@ vf2_status fr_active_display_events(vf2_model2a *machine, vf2_i960_cpu *cpu)
     phase = fr_ldob(&x, RUN_PHASE);
     mode = fr_ldob(&x, RUN_MODE);
     const uint32_t flags = fr_ld(&x, task);
-    if (x.status != VF2_OK || (flags & (PENDING_EVENT_BITS | (3u << 11u))) != 0u)
+    if (x.status != VF2_OK || (flags & ((PENDING_EVENT_BITS | (3u << 11u)) & ~(1u << 14u))) != 0u)
         return VF2_ERROR_UNSUPPORTED;
     if (mode != 2u && mode != 3u && (phase == 8u || phase == 9u)) {
         const uint32_t side = fr_ldob(&x, 0x50004cu);
