@@ -5048,7 +5048,9 @@ static vf2_status hybrid_execute_player_143e4_prefix(
  * Reuse only native bodies, not the scheduler-owned task completion. */
 vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
-    const uint32_t fighter = UINT32_C(0x00510980);
+    const int right = cpu->local_frames[3].registers[2] == UINT32_C(0x0000d774);
+    const uint32_t fighter = right ? UINT32_C(0x00512980) : UINT32_C(0x00510980);
+    const uint8_t character = right ? 2u : 0u;
     uint32_t flags = 0u;
     uint32_t profile = 0u;
     uint32_t optional = 0u;
@@ -5061,20 +5063,21 @@ vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
 
     if (cpu->local_frame_depth == 0u ||
         cpu->local_frame_depth > VF2_I960_MAX_LOCAL_FRAMES ||
-        cpu->local_frames[cpu->local_frame_depth - 1u].registers[2] !=
-            UINT32_C(0x0000d764) ||
+        cpu->local_frame_depth != 4u ||
+        cpu->local_frames[3].registers[2] != (right ? UINT32_C(0x0000d774)
+                                                  : UINT32_C(0x0000d764)) ||
         cpu->registers[VF2_I960_G0_REGISTER + 13u] != fighter ||
         hybrid_read_u8(m, UINT32_C(0x00500054), &stage) != VF2_OK ||
         hybrid_read_u8(m, UINT32_C(0x00500030), &phase) != VF2_OK ||
         stage != 2u || phase != 0u ||
-        hybrid_read_u8(m, fighter + 0x1b0u, &index) != VF2_OK || index != 0u ||
+        hybrid_read_u8(m, fighter + 0x1b0u, &index) != VF2_OK || index != character ||
         (cpu->ip != VF2_PLAYER_TASK_ENTRY &&
          cpu->registers[VF2_I960_G0_REGISTER + 7u] != fighter)) {
         return VF2_ERROR_UNSUPPORTED;
     }
     switch (cpu->ip) {
     case UINT32_C(0x00014288):
-        if (cpu->registers[VF2_I960_G0_REGISTER] != UINT32_C(0x505)) {
+        if (cpu->registers[VF2_I960_G0_REGISTER] != (right ? UINT32_C(0x4f5) : UINT32_C(0x505))) {
             return VF2_ERROR_UNSUPPORTED;
         }
         return hybrid_execute_player_19ef8(m, cpu);
@@ -5105,7 +5108,7 @@ vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
             return VF2_ERROR_UNSUPPORTED;
         }
         status = hybrid_execute_player_14310(m, cpu);
-        if (status == VF2_OK) {
+        if (status == VF2_OK && !right) {
             /* For a live selector the final bit-7 test at 0x143b4
              * clears the condition in the architectural stepper. */
             hybrid_set_compare_result(cpu, cpu->registers[3] == 0u
@@ -5130,11 +5133,12 @@ vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
     }
     if (cpu->ip != VF2_PLAYER_TASK_ENTRY ||
         hybrid_read_u8(m, fighter + 0x1b1u, &fighter_type) != VF2_OK ||
-        fighter_type != 0u ||
+        fighter_type != character ||
         vf2_model2a_read_u32(m, UINT32_C(0x00500068), &flags) != VF2_OK ||
         (flags & (1u << 25u)) != 0u ||
-        vf2_model2a_read_u32(m, UINT32_C(0x0200620c), &profile) != VF2_OK ||
-        profile != UINT32_C(0x02001208) ||
+        vf2_model2a_read_u32(m, UINT32_C(0x0200620c) + (uint32_t)character * 4u,
+                              &profile) != VF2_OK ||
+        profile != (right ? UINT32_C(0x02001928) : UINT32_C(0x02001208)) ||
         vf2_model2a_read_u32(m, profile + 0x40u, &optional) != VF2_OK ||
         vf2_model2a_read_u32(m, optional, &optional) != VF2_OK ||
         optional != 0u ||
@@ -5147,6 +5151,11 @@ vf2_status vf2_stage_two_fighter_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
         /* The fight setup supplied -1.0 rather than the scheduler
          * fixture's zero; the LDT at 0x14108 leaves it in r4. */
         cpu->registers[4] = facing;
+        if (right) {
+            cpu->registers[14] = fighter_type;
+            status = vf2_model2a_read_u32(m, profile + 0x30u, &cpu->registers[15]);
+            hybrid_set_compare_result(cpu, VF2_I960_COMPARE_GREATER);
+        }
     }
     return status;
 }
@@ -6039,7 +6048,7 @@ static vf2_status hybrid_execute_player_2826c_to_27d90(
         (word & UINT32_C(0x00020010)) != 0u || status_byte != 0u ||
         (flags & (UINT32_C(1) << 2u)) != 0u || phase_word > UINT32_C(6) ||
         state_code == UINT16_C(0x00d8) || state_code == UINT16_C(0x0519) ||
-        (control_byte & UINT8_C(1)) != 0u) {
+        control_byte > 1u) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
     }
 
@@ -6204,7 +6213,7 @@ static vf2_status hybrid_execute_player_2826c_to_27d90(
     }
     if (status == VF2_OK) {
         status = vf2_model2a_write_u32(
-            machine, copro_address, UINT32_C(29) << 9u
+            machine, copro_address, control_byte != 0u ? UINT32_C(0x3b00) : UINT32_C(0x3a00)
         );
     }
     if (status == VF2_OK) {
@@ -6225,7 +6234,7 @@ static vf2_status hybrid_execute_player_2826c_to_27d90(
     cpu->registers[VF2_I960_G0_REGISTER + 6u] = UINT32_C(0x000296a0);
     cpu->compare_result = VF2_I960_COMPARE_EQUAL;
     cpu->ip = UINT32_C(0x00027d90);
-    cpu->executed_instructions += UINT64_C(222);
+    cpu->executed_instructions += control_byte != 0u ? UINT64_C(221) : UINT64_C(222);
     return VF2_OK;
 }
 
@@ -6252,6 +6261,7 @@ static vf2_status hybrid_execute_player_2901c_first_to_27dcc(
     uint32_t r13 = 0u;
     uint32_t r14 = 0u;
     uint32_t cursor = 0u;
+    uint64_t instructions = UINT64_C(94);
     uint16_t half = 0u;
     uint8_t bdc = 0u;
     uint8_t control = 0u;
@@ -6291,7 +6301,7 @@ static vf2_status hybrid_execute_player_2901c_first_to_27dcc(
         (state_flags & UINT32_C(0x00016000)) != 0u ||
         (state_flags & UINT32_C(0x0000020c)) == 0u ||
         (player_flags & (UINT32_C(1) << 6u)) != 0u ||
-        (control & UINT8_C(1)) != 0u) {
+        control > 1u) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
     }
 
@@ -6418,10 +6428,18 @@ static vf2_status hybrid_execute_player_2901c_first_to_27dcc(
     status = hybrid_read_u16(machine, player + UINT32_C(0xbe6), &half);
     if (status == VF2_OK) {
         r10 = (uint32_t)(int32_t)(int16_t)half;
+        /* The angle moves at most 256 units per update. The ROM
+         * also clamps the adjusted value to the 0..8192 range. */
         {
-            const int32_t delta = (int32_t)r10 - (int32_t)r11;
-            if (delta < -256 || delta > 256) {
-                return VF2_ERROR_UNSUPPORTED;
+            const int32_t delta = (int32_t)r11 - (int32_t)r10;
+            if (delta > 256) {
+                const int32_t limited = (int32_t)r10 + 256;
+                r11 = (uint32_t)(limited <= 8192 ? limited : 8192);
+                instructions += limited <= 8192 ? UINT64_C(1) : UINT64_C(3);
+            } else if (delta < -256) {
+                const int32_t limited = (int32_t)r10 - 256;
+                r11 = (uint32_t)(limited >= 0 ? limited : 0);
+                instructions += limited >= 0 ? UINT64_C(2) : UINT64_C(3);
             }
         }
         status = hybrid_write_u16(
@@ -6504,37 +6522,46 @@ static vf2_status hybrid_execute_player_2901c_first_to_27dcc(
             (uint16_t)r5
         );
     }
-    if (status != VF2_OK || r4 == 0u || r5 != 0u) {
-        return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
-    }
-
-    /* r4 is nonzero on the measured path, so the ROM appends one signed
-     * diagnostic word to the geometry log ring and advances its byte cursor. */
-    status = vf2_model2a_read_u32(machine, UINT32_C(0x005001e4), &cursor);
-    if (status == VF2_OK) {
-        status = vf2_model2a_write_u32(
-            machine, UINT32_C(0x0090e000) + cursor, r4
-        );
-    }
-    cursor += UINT32_C(4);
-    cursor_byte = (uint8_t)cursor;
-    if (status == VF2_OK) {
-        status = vf2_model2a_write(
-            machine, UINT32_C(0x005001e4), &cursor_byte, sizeof(cursor_byte)
-        );
-    }
-    if (status == VF2_OK) {
-        status = vf2_model2a_write_u32(machine, port, UINT32_C(0x37006e6e));
-    }
     if (status != VF2_OK) {
         return status;
+    }
+
+    /* Nonzero angle components each append a signed diagnostic word. */
+    {
+        const uint32_t components[2] = {r4, r5};
+        const uint32_t codes[2] = {UINT32_C(0x37006e6e), UINT32_C(0x36806d6d)};
+        size_t index = 0u;
+
+        for (index = 0u; index < 2u; ++index) {
+            if (components[index] == 0u) {
+                if (index == 0u) instructions -= UINT64_C(6);
+                continue;
+            }
+            status = vf2_model2a_read_u32(machine, UINT32_C(0x005001e4), &cursor);
+            if (status == VF2_OK) {
+                status = vf2_model2a_write_u32(machine, UINT32_C(0x0090e000) + cursor,
+                                               components[index]);
+            }
+            cursor_byte = (uint8_t)(cursor + 4u);
+            if (status == VF2_OK) {
+                status = vf2_model2a_write(machine, UINT32_C(0x005001e4),
+                                           &cursor_byte, sizeof(cursor_byte));
+            }
+            if (status == VF2_OK) {
+                status = vf2_model2a_write_u32(machine, port, codes[index]);
+            }
+            if (status != VF2_OK) {
+                return status;
+            }
+            if (index == 1u) instructions += UINT64_C(6);
+        }
     }
 
     cpu->registers[VF2_I960_G0_REGISTER + 6u] += UINT32_C(12);
     cpu->registers[VF2_I960_G0_REGISTER + 4u] += UINT32_C(12);
     cpu->registers[VF2_I960_G0_REGISTER] += UINT32_C(6);
     cpu->registers[VF2_I960_G0_REGISTER + 1u] += UINT32_C(1);
-    cpu->executed_instructions += UINT64_C(94);
+    cpu->executed_instructions += instructions;
     status = vf2_i960_cpu_return_procedure(cpu, machine);
     if (status != VF2_OK || cpu->ip != UINT32_C(0x00027d94)) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
@@ -6544,7 +6571,7 @@ static vf2_status hybrid_execute_player_2901c_first_to_27dcc(
     /* 0x27d94..0x27dc8 is the caller tail before the second 0x2901c call. */
     status = vf2_model2a_write_u32(machine, port, UINT32_C(0x33806767));
     if (status == VF2_OK) {
-        status = vf2_model2a_write_u32(machine, port, UINT32_C(0x00003a0c));
+        status = vf2_model2a_write_u32(machine, port, control != 0u ? UINT32_C(0x3b0c) : UINT32_C(0x3a0c));
     }
     if (status == VF2_OK) {
         status = vf2_model2a_write_u32(machine, port, UINT32_C(0x00800101));
@@ -6555,8 +6582,33 @@ static vf2_status hybrid_execute_player_2901c_first_to_27dcc(
     cpu->registers[15u] = UINT32_C(0x00800101);
     cpu->compare_result = VF2_I960_COMPARE_EQUAL;
     cpu->ip = UINT32_C(0x00027dcc);
-    cpu->executed_instructions += UINT64_C(9);
+    cpu->executed_instructions += control != 0u ? UINT64_C(8) : UINT64_C(9);
     return VF2_OK;
+}
+
+/* Each nonzero angle records one diagnostic word, advances the
+ * byte cursor and publishes the matching command. */
+static vf2_status stage_two_fighter_log_word(
+    vf2_model2a *m, uint32_t port, uint32_t word,
+    uint32_t command, uint64_t *instructions)
+{
+    uint32_t cursor = 0u;
+    vf2_status status = VF2_OK;
+
+    if (word != 0u) {
+        status = vf2_model2a_read_u32(m, UINT32_C(0x005001e4), &cursor);
+        if (status == VF2_OK) {
+            status = vf2_model2a_write_u32(m, UINT32_C(0x0090e000) + cursor, word);
+        }
+        if (status == VF2_OK) {
+            status = hybrid_write_u8(m, UINT32_C(0x005001e4), (uint8_t)(cursor + 4u));
+        }
+        if (status == VF2_OK) {
+            status = vf2_model2a_write_u32(m, port, command);
+        }
+        *instructions += UINT64_C(6);
+    }
+    return status;
 }
 
 static vf2_status hybrid_execute_player_2901c_second_to_27dd0(
@@ -6581,6 +6633,7 @@ static vf2_status hybrid_execute_player_2901c_second_to_27dd0(
     uint32_t r14 = 0u;
     uint16_t half = 0u;
     uint8_t bdc = 0u;
+    uint64_t instructions = UINT64_C(59);
     vf2_status status = VF2_OK;
 
     if (machine == NULL || cpu == NULL ||
@@ -6607,12 +6660,16 @@ static vf2_status hybrid_execute_player_2901c_second_to_27dd0(
     if (status == VF2_OK) {
         status = vf2_model2a_read_u32(machine, player, &player_flags);
     }
-    if (status != VF2_OK || half != 0u || (bdc & UINT8_C(4)) != 0u ||
+    if (status != VF2_OK || (bdc & UINT8_C(4)) != 0u ||
         (player_flags & (UINT32_C(1) << 21u)) == 0u) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
     }
 
-    status = vf2_model2a_write_u32(machine, port, UINT32_C(0x03000606));
+    status = stage_two_fighter_log_word(machine, port,
+        (uint32_t)(int32_t)(int16_t)half, UINT32_C(0x36006c6c), &instructions);
+    if (status == VF2_OK) {
+        status = vf2_model2a_write_u32(machine, port, UINT32_C(0x03000606));
+    }
     if (status == VF2_OK) {
         status = hybrid_read_u32_triple(
             machine, cpu->registers[VF2_I960_G0_REGISTER + 6u],
@@ -6767,15 +6824,23 @@ static vf2_status hybrid_execute_player_2901c_second_to_27dd0(
             (uint16_t)r5
         );
     }
-    if (status != VF2_OK || r4 != 0u || r5 != 0u) {
-        return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
+    if (status == VF2_OK) {
+        status = stage_two_fighter_log_word(machine, port, r4,
+            UINT32_C(0x37006e6e), &instructions);
+    }
+    if (status == VF2_OK) {
+        status = stage_two_fighter_log_word(machine, port, r5,
+            UINT32_C(0x36806d6d), &instructions);
+    }
+    if (status != VF2_OK) {
+        return status;
     }
 
     cpu->registers[VF2_I960_G0_REGISTER + 6u] += UINT32_C(12);
     cpu->registers[VF2_I960_G0_REGISTER + 4u] += UINT32_C(12);
     cpu->registers[VF2_I960_G0_REGISTER] += UINT32_C(6);
     cpu->registers[VF2_I960_G0_REGISTER + 1u] += UINT32_C(1);
-    cpu->executed_instructions += UINT64_C(59);
+    cpu->executed_instructions += instructions;
     status = vf2_i960_cpu_return_procedure(cpu, machine);
     if (status != VF2_OK || cpu->ip != UINT32_C(0x00027dd0)) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
@@ -6821,7 +6886,7 @@ static vf2_status hybrid_execute_player_27dd0_to_27fa0(
         return VF2_ERROR_UNSUPPORTED;
     }
     status = hybrid_read_u8(machine, player + UINT32_C(4), &control);
-    if (status != VF2_OK || (control & UINT8_C(1)) != 0u) {
+    if (status != VF2_OK || control > 1u) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
     }
 
@@ -6960,8 +7025,8 @@ static vf2_status hybrid_execute_player_27dd0_to_27fa0(
             status = vf2_model2a_write_u32(machine, port + UINT32_C(4), r13);
         }
         if (status == VF2_OK) {
-            const uint32_t base = iteration == 0u
-                ? UINT32_C(0x00003a30) : UINT32_C(0x00003a54);
+            const uint32_t base = (iteration == 0u
+                ? UINT32_C(0x3a30) : UINT32_C(0x3a54)) + (uint32_t)control * 0x100u;
             status = vf2_model2a_write_u32(machine, port, base);
             if (status == VF2_OK) {
                 status = vf2_model2a_write_u32(
@@ -6997,7 +7062,7 @@ static vf2_status hybrid_execute_player_27dd0_to_27fa0(
     cpu->registers[15u] = UINT32_C(0x01000202);
     cpu->compare_result = VF2_I960_COMPARE_EQUAL;
     cpu->ip = UINT32_C(0x00027fa0);
-    cpu->executed_instructions += UINT64_C(92);
+    cpu->executed_instructions += control != 0u ? UINT64_C(90) : UINT64_C(92);
     return VF2_OK;
 }
 
@@ -7044,7 +7109,7 @@ static vf2_status hybrid_execute_player_2901c_third_to_27fa4(
     }
 
     status = hybrid_read_u8(machine, player + UINT32_C(0xbdc), &bdc);
-    if (status != VF2_OK || (bdc & (UINT8_C(1) << 5u)) != 0u) {
+    if (status != VF2_OK) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
     }
 
@@ -7128,6 +7193,32 @@ static vf2_status hybrid_execute_player_2901c_third_to_27fa4(
         return VF2_ERROR_UNSUPPORTED;
     }
     cpu->registers[VF2_I960_G0_REGISTER + 3u] += UINT32_C(6);
+
+    if (status == VF2_OK && (bdc & (UINT8_C(1) << 5u)) != 0u) {
+        uint16_t angle_a = 0u;
+        uint16_t angle_b = 0u;
+        uint64_t instructions = UINT64_C(31);
+        const uint32_t angles = cpu->registers[VF2_I960_G0_REGISTER];
+
+        status = hybrid_read_u16(machine, angles + 4u, &angle_a);
+        if (status == VF2_OK) status = hybrid_read_u16(machine, angles + 2u, &angle_b);
+        if (status == VF2_OK) {
+            status = stage_two_fighter_log_word(machine, port, angle_a,
+                UINT32_C(0x37006e6e), &instructions);
+        }
+        if (status == VF2_OK) {
+            status = stage_two_fighter_log_word(machine, port, angle_b,
+                UINT32_C(0x36806d6d), &instructions);
+        }
+        if (status != VF2_OK) return status;
+
+        cpu->registers[VF2_I960_G0_REGISTER + 6u] += 12u;
+        cpu->registers[VF2_I960_G0_REGISTER + 4u] += 12u;
+        cpu->registers[VF2_I960_G0_REGISTER] += 6u;
+        cpu->registers[VF2_I960_G0_REGISTER + 1u] += 1u;
+        cpu->executed_instructions += instructions;
+        return vf2_i960_cpu_return_procedure(cpu, machine);
+    }
 
     if (status == VF2_OK) {
         status = vf2_model2a_write_u32(machine, port, UINT32_C(0x35006a6a));
@@ -7297,7 +7388,7 @@ static vf2_status hybrid_execute_player_27fa4_to_28174(
         return VF2_ERROR_UNSUPPORTED;
     }
     status = hybrid_read_u8(machine, player + UINT32_C(4), &control);
-    if (status != VF2_OK || (control & UINT8_C(1)) != 0u) {
+    if (status != VF2_OK || control > 1u) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
     }
 
@@ -7435,8 +7526,8 @@ static vf2_status hybrid_execute_player_27fa4_to_28174(
             status = vf2_model2a_write_u32(machine, port + UINT32_C(4), r13);
         }
         if (status == VF2_OK) {
-            const uint32_t high = iteration == 0u
-                ? UINT32_C(0x00003a84) : UINT32_C(0x00003aa8);
+            const uint32_t high = (iteration == 0u
+                ? UINT32_C(0x3a84) : UINT32_C(0x3aa8)) + (uint32_t)control * 0x100u;
             status = vf2_model2a_write_u32(machine, port, high);
             if (status == VF2_OK) {
                 status = vf2_model2a_write_u32(
@@ -7472,7 +7563,7 @@ static vf2_status hybrid_execute_player_27fa4_to_28174(
     cpu->registers[15u] = UINT32_C(0x01000202);
     cpu->compare_result = VF2_I960_COMPARE_EQUAL;
     cpu->ip = UINT32_C(0x00028174);
-    cpu->executed_instructions += UINT64_C(93);
+    cpu->executed_instructions += control != 0u ? UINT64_C(91) : UINT64_C(93);
     return VF2_OK;
 }
 
@@ -40541,4 +40632,140 @@ vf2_status vf2_hybrid_set_obj_7c60_execute(
     vf2_i960_cpu *cpu)
 {
     return hybrid_execute_set_obj_7c60(machine, cpu);
+}
+
+
+/* The older geometry helpers pin conditions for legacy scheduler probes.
+ * Their branch guards still inspect the live registers and memory. Supply
+ * their legacy entry condition internally, then report the architectural
+ * result at the measured boundary of this synchronous route. */
+static vf2_status stage_two_legacy_fighter_cc(
+    vf2_model2a *m, vf2_i960_cpu *cpu,
+    vf2_status (*body)(vf2_model2a *, vf2_i960_cpu *),
+    vf2_i960_compare_result post)
+{
+    const vf2_i960_compare_result entry = cpu->compare_result;
+    const uint32_t ac = cpu->arithmetic_control;
+    vf2_status status;
+
+    hybrid_set_compare_result(cpu, VF2_I960_COMPARE_EQUAL);
+    status = body(m, cpu);
+    if (status == VF2_OK) {
+        hybrid_set_compare_result(cpu, post);
+    } else {
+        cpu->compare_result = entry;
+        cpu->arithmetic_control = ac;
+    }
+    return status;
+}
+
+/* Continue a synchronous bootstrap. Treat each child frame as a
+ * separate differential boundary instead of using the scheduler's
+ * interpreted task completion. */
+vf2_status vf2_stage_two_fighter_late(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    const uint32_t ret = cpu->local_frames[cpu->local_frame_depth - 1u].registers[2];
+    const int right = cpu->local_frames[3].registers[2] == UINT32_C(0x0000d774);
+    const uint32_t fighter = right ? UINT32_C(0x00512980) : UINT32_C(0x00510980);
+    uint8_t stage = 0u;
+    uint8_t phase = 0u;
+
+    if ((!right && cpu->local_frames[3].registers[2] != UINT32_C(0x0000d764)) ||
+        cpu->registers[VF2_I960_G0_REGISTER + 13u] != fighter ||
+        hybrid_read_u8(m, UINT32_C(0x00500054), &stage) != VF2_OK ||
+        hybrid_read_u8(m, UINT32_C(0x00500030), &phase) != VF2_OK ||
+        stage != 2u || phase != 0u) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+
+    vf2_status status = VF2_OK;
+    switch (cpu->ip) {
+    case UINT32_C(0x000143fc):
+        status = hybrid_execute_player_1ab74_prefix(m, cpu);
+        if (status == VF2_OK) {
+            hybrid_set_compare_result(cpu, VF2_I960_COMPARE_LESS);
+        }
+        return status;
+    case UINT32_C(0x0001abf4):
+        status = hybrid_execute_player_27ce0_prefix(m, cpu);
+        if (status == VF2_OK && cpu->ip == UINT32_C(0x27d00)) {
+            const uint32_t value = cpu->registers[15];
+            hybrid_set_compare_result(cpu, value > 1u
+                ? VF2_I960_COMPARE_LESS : VF2_I960_COMPARE_GREATER);
+        }
+        return status;
+    case UINT32_C(0x00027d00):
+        return hybrid_execute_player_27d00_call(m, cpu);
+    case UINT32_C(0x00028184):
+        status = hybrid_execute_player_28184_prefix(m, cpu);
+        if (status == VF2_OK && cpu->ip == UINT32_C(0x28268)) {
+            /* The last 0x28264 bit test finds bit zero clear. */
+            hybrid_set_compare_result(cpu, VF2_I960_COMPARE_NONE);
+        }
+        return status;
+    case UINT32_C(0x00028268):
+        return hybrid_execute_player_28268_call(m, cpu);
+    case UINT32_C(0x00028780):
+        return hybrid_execute_player_28780(m, cpu);
+    case UINT32_C(0x0002826c):
+        status = hybrid_execute_player_2826c_to_27d90(m, cpu);
+        if (status == VF2_OK) hybrid_set_compare_result(cpu,
+            right ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE);
+        return status;
+    case UINT32_C(0x00027d90):
+        return hybrid_execute_player_27d90_call(m, cpu);
+    case UINT32_C(0x0002901c):
+        if (ret == UINT32_C(0x00027d94)) {
+            return stage_two_legacy_fighter_cc(m, cpu,
+                hybrid_execute_player_2901c_first_to_27dcc,
+                right ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE);
+        }
+        if (ret == UINT32_C(0x00027dd0)) {
+            return stage_two_legacy_fighter_cc(m, cpu,
+                hybrid_execute_player_2901c_second_to_27dd0,
+                VF2_I960_COMPARE_LESS);
+        }
+        if (ret == UINT32_C(0x00027fa4)) {
+            return stage_two_legacy_fighter_cc(m, cpu,
+                hybrid_execute_player_2901c_third_to_27fa4,
+                VF2_I960_COMPARE_EQUAL);
+        }
+        return VF2_ERROR_UNSUPPORTED;
+    case UINT32_C(0x00027dcc):
+        return hybrid_execute_player_repeated_call(cpu, cpu->ip, 0x2901cu, 0x27dd0u);
+    case UINT32_C(0x00027dd0):
+        return stage_two_legacy_fighter_cc(m, cpu,
+            hybrid_execute_player_27dd0_to_27fa0,
+            right ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE);
+    case UINT32_C(0x00027fa0):
+        return hybrid_execute_player_repeated_call(cpu, cpu->ip, 0x2901cu, 0x27fa4u);
+    case UINT32_C(0x00027fa4):
+        return stage_two_legacy_fighter_cc(m, cpu,
+            hybrid_execute_player_27fa4_to_28174,
+            right ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE);
+    case UINT32_C(0x00028174):
+        return hybrid_execute_player_repeated_call(cpu, cpu->ip, 0x29414u, 0x28178u);
+    case UINT32_C(0x00029414):
+        status = hybrid_execute_player_29414(m, cpu);
+        if (status == VF2_OK) hybrid_set_compare_result(cpu, VF2_I960_COMPARE_GREATER);
+        return status;
+    case UINT32_C(0x00014400):
+        return hybrid_execute_player_repeated_call(cpu, cpu->ip, 0x17710u, 0x14404u);
+    case UINT32_C(0x00014404):
+        return hybrid_execute_player_repeated_call(cpu, cpu->ip, 0x1791cu, 0x14408u);
+    case UINT32_C(0x00014408):
+        return hybrid_execute_player_repeated_call(cpu, cpu->ip, 0x4b640u, 0x1440cu);
+    case UINT32_C(0x00014414):
+        return hybrid_execute_player_repeated_call(cpu, cpu->ip, 0x16504u, 0x14418u);
+    case UINT32_C(0x00014418):
+        return hybrid_execute_player_repeated_call(cpu, cpu->ip, 0x180bcu, 0x1441cu);
+    case UINT32_C(0x000180bc):
+        status = hybrid_execute_player_180bc(m, cpu);
+        if (status == VF2_OK) hybrid_set_compare_result(cpu, VF2_I960_COMPARE_NONE);
+        return status;
+    case UINT32_C(0x0001441c):
+        return hybrid_execute_player_1441c_tail(m, cpu);
+    default:
+        return vf2_stage_two_player_semantic_leaf(m, cpu);
+    }
 }

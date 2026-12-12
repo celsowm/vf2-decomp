@@ -79,29 +79,20 @@ losing route (`0xf544`) still refuses without changing CPU or RAM;
 versus and stage 11 or later are also gated. This proves the advance
 to the stage-2 setup boundary, not stage-2 loading or gameplay.
 
-### Stage-2 setup: native through the first fighter's 0x143fc boundary
+### Stage-2 setup: phase 0 complete on the native route
 
-On the observed one-player winning route, `0x9ff8` reaches the entered
-selector-9 phase-0 handler `ROUND_MASK_INT` (`0xd4ac`) in **286 native
-instructions**, split at `mode_control` (`0xa6c0`) to preserve both live
-call frames. The next **116 native instructions** select the opponent,
-set up the fighter and hair descriptors, save the register area, and
-enter the first `0x13f08` call.
+Starting at the winning route's `0x9ff8`, the ROM-backed lockstep test
+follows **121,550 native instructions** through selector 9, both
+synchronous fighter bootstraps, display-profile setup and return to
+`0xa010`. Stage 2 is then in phase 1. The test verifies the architectural
+state throughout and checks that the native interpreter count does not
+increase in this corridor.
 
-The first fighter's synchronous bootstrap then matches **11,870 native
-instructions** through `0x143fc`. This reuses the measured fighter
-prefix and geometry routines while preserving the live selector and
-round-mask frames; it does not use the scheduler task return or its
-interpreted continuation. The ROM-backed lockstep test starts at
-fighter select and reaches this boundary without forcing the stage,
-phase or instruction pointer. It checks the native interpreter counter
-across the entire **12,272-instruction** stage-2 corridor.
-
-The next native block is the first fighter's call to `0x1ab74`.
-The original alone runs the remaining **109,278 instructions** to
-`0xa010` with stage 2 in phase 1. A separate coverage probe of the original
-can reach phase 9 (`0xe474`); the native route has not reached stage-2
-control or gameplay.
+The native stage-2 route has not reached player control. The next
+boundary is the phase-1 display-only scheduler sweep at `0xa010`;
+the reference uses HUD mode 21 (`0x2db04`) in that sweep. Separate
+reference coverage reaches phase 9 (`0xe474`), which does not establish
+native gameplay.
 
 ## v0733 `block_coverage.py` factory: per-function coverage report
 

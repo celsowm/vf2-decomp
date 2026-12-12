@@ -6871,25 +6871,56 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
                 cpu->executed_instructions - before;
             local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
         }
-    } else if ((cpu->ip == VF2_NATIVE_PLAYER_TASK_ENTRY ||
-                cpu->ip == UINT32_C(0x00014288) ||
-                cpu->ip == UINT32_C(0x0001428c) ||
-                cpu->ip == UINT32_C(0x000142c0) ||
-                cpu->ip == UINT32_C(0x00014310) ||
-                cpu->ip == UINT32_C(0x000143e4) ||
-                cpu->ip == UINT32_C(0x000143fc)) &&
-               cpu->local_frame_depth > 0u &&
-               cpu->local_frame_depth <= VF2_I960_MAX_LOCAL_FRAMES &&
-               (cpu->local_frames[cpu->local_frame_depth - 1u].registers[2] ==
-                    UINT32_C(0x0000d764) ||
-                cpu->local_frames[cpu->local_frame_depth - 1u].registers[2] ==
-                    UINT32_C(0x0000d774))) {
+    } else if (cpu->ip == UINT32_C(0x0000d764)) {
+        status = fr_stage_two_second_fighter_call(machine, cpu);
+        if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_BRIDGE;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count = 3u;
+            local_report.recovered_procedure_calls = 1u;
+        }
+    } else if (cpu->ip == UINT32_C(0xd774) || cpu->ip == UINT32_C(0xcf18) ||
+               cpu->ip == UINT32_C(0xcfa4) || cpu->ip == UINT32_C(0xd7f0) ||
+               (cpu->ip == VF2_DISPLAY_PROFILE_APPLY_ENTRY &&
+                cpu->local_frame_depth == 5u &&
+                cpu->local_frames[4].registers[2] == UINT32_C(0xcfa4))) {
         const uint64_t before = cpu->executed_instructions;
         const uint64_t calls = cpu->procedure_calls;
         const uint64_t returns = cpu->procedure_returns;
 
-        /* The scheduler task recovery uses a different return contract. */
-        status = vf2_stage_two_fighter_prefix(machine, cpu);
+        if (cpu->ip == VF2_DISPLAY_PROFILE_APPLY_ENTRY) {
+            vf2_hybrid_bridge_report bridge = {0};
+            status = execute_display_profile_apply(machine, cpu, &bridge);
+        } else {
+            status = fr_stage_two_finish_setup(machine, cpu);
+        }
+        if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_BRIDGE;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count =
+                cpu->executed_instructions - before;
+            local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
+            local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
+        }
+    } else if (cpu->local_frame_depth >= 4u &&
+               cpu->local_frame_depth <= VF2_I960_MAX_LOCAL_FRAMES &&
+               (cpu->local_frames[3].registers[2] == UINT32_C(0x0000d764) ||
+                cpu->local_frames[3].registers[2] == UINT32_C(0x0000d774))) {
+        const uint64_t before = cpu->executed_instructions;
+        const uint64_t calls = cpu->procedure_calls;
+        const uint64_t returns = cpu->procedure_returns;
+
+        /* This call chain returns to ROUND_MASK_INT, not the scheduler. */
+        if (cpu->ip == VF2_NATIVE_PLAYER_TASK_ENTRY ||
+            cpu->ip == UINT32_C(0x00014288) ||
+            cpu->ip == UINT32_C(0x0001428c) ||
+            cpu->ip == UINT32_C(0x000142c0) ||
+            cpu->ip == UINT32_C(0x00014310) ||
+            cpu->ip == UINT32_C(0x000143e4)) {
+            status = vf2_stage_two_fighter_prefix(machine, cpu);
+        } else {
+            status = vf2_stage_two_fighter_late(machine, cpu);
+        }
         if (status == VF2_OK) {
             local_report.kind = VF2_NATIVE_RUNTIME_STEP_BRIDGE;
             local_report.exit_address = cpu->ip;

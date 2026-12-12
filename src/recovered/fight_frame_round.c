@@ -794,6 +794,109 @@ vf2_status fr_stage_two_setup_prefix(vf2_model2a *m, vf2_i960_cpu *cpu)
                                         UINT32_C(0x0000d764));
 }
 
+vf2_status fr_stage_two_second_fighter_call(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {m, cpu, VF2_OK};
+    const uint32_t fighter = fr_ld(&x, UINT32_C(0x00500808));
+    const uint32_t target = fr_ld(&x, fighter + 0x0cu);
+
+    if (cpu->ip != UINT32_C(0x0000d764) || cpu->local_frame_depth != 3u ||
+        cpu->local_frames[2].registers[2] != UINT32_C(0x0000d4a8) ||
+        fr_ldob(&x, RD_PHASE) != 0u ||
+        fr_ldob(&x, UINT32_C(0x00500054)) != 2u ||
+        fighter != UINT32_C(0x00512980) ||
+        target != UINT32_C(0x00013f08) || x.status != VF2_OK) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    FR_G(&x, 13) = fighter;
+    cpu->registers[3] = target;
+    fr_n(&x, 3u);
+    return vf2_i960_cpu_enter_procedure(cpu, target, UINT32_C(0x0000d774));
+}
+
+static void round_mask_restore(fr_ctx *x, uint32_t first, uint32_t count)
+{
+    const uint32_t sp = x->cpu->registers[1] - count * 4u;
+    uint32_t i = 0u;
+    for (i = 0u; i < count; ++i) {
+        x->cpu->registers[first + i] = fr_ld(x, sp + i * 4u);
+    }
+    x->cpu->registers[1] = sp;
+    fr_n(x, 2u);
+}
+
+vf2_status fr_stage_two_finish_setup(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {m, cpu, VF2_OK};
+    uint32_t flags = fr_ld(&x, RD_FLAGS);
+    uint32_t reg = 0u;
+
+    if (fr_ldob(&x, RD_PHASE) != 0u ||
+        fr_ldob(&x, UINT32_C(0x00500054)) != 2u ||
+        cpu->local_frame_depth < 3u ||
+        cpu->local_frames[2].registers[2] != UINT32_C(0x0000d4a8) ||
+        x.status != VF2_OK) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    switch (cpu->ip) {
+    case UINT32_C(0xd774):
+        if (cpu->local_frame_depth != 3u ||
+            cpu->registers[1] < VF2_WORK_RAM_BASE + 112u ||
+            cpu->registers[1] > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        for (reg = 30u; reg >= 28u; --reg) round_mask_restore(&x, reg, 1u);
+        for (reg = 24u; reg >= 4u; reg -= 4u) round_mask_restore(&x, reg, 4u);
+        round_mask_restore(&x, 3u, 1u);
+        if (x.status != VF2_OK) return x.status;
+        fr_n(&x, 1u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0xcf18u, 0xd7f0u);
+    case UINT32_C(0xcf18):
+        if (cpu->local_frame_depth != 4u || (flags & (1u << 15u)) != 0u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        (void)fr_bit(&x, 15u, flags);
+        cpu->registers[3] = fr_ldob(&x, 0x1250cu);
+        fr_stob(&x, RD_STAGE, cpu->registers[3]);
+        fr_st(&x, 0x0050a00cu, fr_ld(&x, 0x0050a704u));
+        cpu->registers[15] = flags & ~(1u << 15u);
+        fr_st(&x, RD_FLAGS, cpu->registers[15]);
+        if (x.status != VF2_OK) return x.status;
+        fr_n(&x, 11u);
+        return vf2_i960_cpu_enter_procedure(cpu, 0x1fcc0u, 0xcfa4u);
+    case UINT32_C(0xcfa4):
+        if (cpu->local_frame_depth != 4u) return VF2_ERROR_UNSUPPORTED;
+        cpu->registers[15] = flags & ~(1u << 21u);
+        fr_st(&x, RD_FLAGS, cpu->registers[15]);
+        if (x.status != VF2_OK) return x.status;
+        fr_n(&x, 4u);
+        return vf2_i960_cpu_return_procedure(cpu, m);
+    case UINT32_C(0xd7f0):
+        if (cpu->local_frame_depth != 3u || (flags & (1u << 23u)) != 0u) {
+            return VF2_ERROR_UNSUPPORTED;
+        }
+        fr_stob(&x, RD_PHASE, 1u);
+        (void)fr_bit(&x, 23u, flags);
+        cpu->registers[3] = 0x0100a00cu;
+        fr_stos(&x, cpu->registers[3], fr_ldos(&x, cpu->registers[3]) | 0x8000u);
+        cpu->registers[4] = fr_ldos(&x, cpu->registers[3] + 2u) | 0x8000u;
+        fr_stos(&x, cpu->registers[3] + 2u, cpu->registers[4]);
+        fr_st(&x, 0x00500024u, 64u);
+        cpu->registers[15] = 63u;
+        fr_st(&x, 0x00500024u, 63u);
+        if (x.status != VF2_OK) return x.status;
+        fr_n(&x, 18u);
+        for (reg = 0u; reg < 3u; ++reg) {
+            x.status = vf2_i960_cpu_return_procedure(cpu, m);
+            if (x.status != VF2_OK) return x.status;
+            fr_n(&x, 1u);
+        }
+        return VF2_OK;
+    default:
+        return VF2_ERROR_UNSUPPORTED;
+    }
+}
+
 /* 0xdb98 (phase 4): after the first round (round counter 0x500055 not 1)
  * put both fighters back; then start the fight: release the 0x500860
  * task, clear the stage scroll state, start the camera's round-start

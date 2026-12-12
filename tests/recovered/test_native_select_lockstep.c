@@ -16,9 +16,8 @@
  * and the start of round two through the first frame of its camera
  * script and its round banner. It follows the voice queue and the
  * remainder of the round through phases 16 and 17, then the match-end
- * statistics and the next stage entry, then follows the native phase-zero
- * dispatcher and first fighter bootstrap to 0x143fc. The original i960
- * alone runs the rest of phase zero as a witness for later recovery.
+ * statistics and the next stage entry, then follows the complete native
+ * phase-zero dispatcher, both fighter bootstraps and display setup.
  */
 
 #include <stdio.h>
@@ -91,10 +90,7 @@ static void check_stage_two_setup(vf2_i960_cpu *reference_cpu,
 {
     vf2_native_differential_report dispatch;
     vf2_native_differential_report fighter;
-    const vf2_i960_run_options to_dispatch_return = {
-        .stop_address = PHASE16_RETURN, .max_steps = 130000u,
-    };
-    vf2_i960_run_result result;
+    vf2_native_differential_report setup_tail;
     vf2_i960_snapshot_diff diff;
     vf2_native_differential_step_report step;
     uint32_t flags = 0u;
@@ -187,28 +183,30 @@ static void check_stage_two_setup(vf2_i960_cpu *reference_cpu,
     printf("native-select-lockstep: 11870 native instructions through "
            "the first fighter bootstrap to 0x143fc\n");
 
-    before = native_cpu->executed_instructions;
-    CHECK(vf2_native_runtime_step(&native_machine, native_cpu, state, NULL) ==
-          VF2_ERROR_UNSUPPORTED);
-    CHECK(native_cpu->executed_instructions == before);
-    CHECK(vf2_i960_compare_live_state(reference_cpu, &reference_machine,
-                                      native_cpu, &native_machine, &diff) ==
-          VF2_OK && diff.equal);
+    CHECK(vf2_native_differential_run_until(
+        &reference_machine, reference_cpu, &native_machine, native_cpu,
+        state, PHASE16_RETURN, 96u, &setup_tail) == VF2_OK);
+    CHECK(setup_tail.reached_stop && setup_tail.diff.equal);
+    CHECK(setup_tail.reference_instructions_executed == UINT64_C(109278));
+    CHECK(setup_tail.native_recovered_instructions == UINT64_C(109278));
+    CHECK(native_cpu->interpreted_instructions == interpreted);
     if (failures != 0) {
+        fprintf(stderr, "stage-two phase zero: entry=0x%x ref=0x%x native=0x%x "
+                        "%s offset=%zu expected=0x%x actual=0x%x steps=%llu\n",
+                setup_tail.last_step.entry_address, setup_tail.final_reference_address,
+                setup_tail.final_native_address, setup_tail.diff.component,
+                setup_tail.diff.first_offset, setup_tail.diff.expected_value,
+                setup_tail.diff.actual_value,
+                (unsigned long long)setup_tail.reference_instructions_executed);
         return;
     }
-
-    CHECK(vf2_i960_run(reference_cpu, &reference_machine,
-                       &to_dispatch_return, &result) == VF2_OK);
-    CHECK(result.halt_reason == VF2_I960_HALT_STOP_ADDRESS);
-    CHECK(result.executed_instructions == UINT64_C(109278));
     CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
                            &phase, sizeof(phase)) == VF2_OK && phase == 1u);
     CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500054),
                            &stage, sizeof(stage)) == VF2_OK && stage == 2u);
     if (failures == 0) {
-        printf("native-select-lockstep: oracle only after the prefix: "
-               "stage 2 phase 0 -> 1\n");
+        printf("native-select-lockstep: phase zero complete: 121550 native "
+               "instructions to stage 2 phase 1\n");
     }
 }
 
@@ -668,6 +666,6 @@ cleanup:
                 failures);
         return 1;
     }
-    printf("native-select-lockstep: equal through stage-2 fighter entry 0x143fc\n");
+    printf("native-select-lockstep: equal through stage-2 phase 0\n");
     return 0;
 }

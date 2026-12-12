@@ -1,3 +1,5 @@
+#include "fight_frame_internal.h"
+
 /* Earlier sixth-dispatch corridors and the original player bridge. */
 #define vf2_hybrid_i960_run_tail vf2_hybrid_i960_run_tail_base
 #include "player_i960_bridge_tail_previous.inc"
@@ -336,3 +338,110 @@ static vf2_status vf2_hybrid_i960_run_tail_1791c(
 
 /* Complete player state update immediately following the pose corridor. */
 #include "player_i960_bridge_status_logic.inc"
+
+
+/* Use the semantic pose blocks directly. The legacy aggregate wrapper
+ * admits a single scheduler fixture using full-state CRCs; a round setup
+ * has different frame ancestry and uses the same per-joint operations. */
+static vf2_status stage_two_pose_step(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    uint32_t selector = 0u;
+
+    if (cpu->local_frame_depth != 5u ||
+        cpu->local_frames[4].registers[2] != VF2_PLAYER_POSE_RETURN) {
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    if (cpu->ip == VF2_PLAYER_POSE_ZERO_ENTRY) {
+        vf2_player_pose_zero_plan plan;
+        vf2_status status = player_pose_prepare_zero(m, cpu, &plan);
+
+        if (status == VF2_OK) {
+            status = player_pose_apply_zero(m, cpu, &plan);
+        }
+        if (status == VF2_OK) {
+            if (plan.write_branch_vector != 0u) {
+                cpu->registers[12] = plan.branch_vector[0];
+                cpu->registers[13] = plan.branch_vector[1];
+                cpu->registers[14] = plan.branch_vector[2];
+            }
+            cpu->registers[15] = plan.current_angle;
+            /* 0x16634 is the final side-bit test before the first joint. */
+            player_pose_final_set_compare(cpu, (plan.side & 1u) != 0u
+                ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE);
+        }
+        return status;
+    }
+    if (cpu->ip == VF2_PLAYER_POSE_TEN_ENTRY) {
+        return player_pose_execute_ten(m, cpu);
+    }
+    if (cpu->ip == VF2_PLAYER_POSE_FINAL_ENTRY) {
+        return player_pose_execute_final(m, cpu, 0u);
+    }
+    for (selector = 0u; selector < VF2_PLAYER_POSE_JOINT_COUNT; ++selector) {
+        if (cpu->ip == player_pose_joint_entries[selector]) {
+            return player_pose_execute_joint(m, cpu, selector, 0u);
+        }
+        if (player_pose_prepare_descriptor_for(selector, cpu->ip) != NULL) {
+            return player_pose_execute_preparation(m, cpu, selector);
+        }
+        if (player_pose_diag_descriptor_for(selector, cpu->ip) != NULL) {
+            return player_pose_execute_diagnostics(m, cpu, selector);
+        }
+    }
+    return VF2_ERROR_UNSUPPORTED;
+}
+
+/* Unlike the hybrid run adapters above, this entry never falls back to
+ * the interpreter when a semantic implementation refuses a branch. */
+vf2_status vf2_stage_two_player_semantic_leaf(vf2_model2a *m, vf2_i960_cpu *cpu)
+{
+    switch (cpu->ip) {
+    case UINT32_C(0x00028178):
+        return player_execute_28178_stream(m, cpu, 0u, NULL);
+    case UINT32_C(0x00017710): {
+        vf2_player_17710_plan plan;
+        vf2_status status = player_prepare_17710(m, cpu, &plan);
+
+        if (status == VF2_OK) {
+            status = player_execute_17710(m, cpu, 0u);
+        } else if (status == VF2_ERROR_UNSUPPORTED) {
+            status = player_execute_17710_rotation(m, cpu, 0u);
+        }
+        if (status == VF2_OK) {
+            player_pose_final_set_compare(cpu, VF2_I960_COMPARE_NONE);
+        }
+        return status;
+    }
+    case UINT32_C(0x0001791c): {
+        const vf2_status status = player_execute_1791c(m, cpu, 0u);
+        if (status == VF2_OK) {
+            player_pose_final_set_compare(cpu, VF2_I960_COMPARE_NONE);
+        }
+        return status;
+    }
+    case UINT32_C(0x0004b640): {
+        const vf2_status status = player_execute_4b640_general(m, cpu, 0u, NULL);
+        if (status == VF2_OK) {
+            player_pose_final_set_compare(cpu, VF2_I960_COMPARE_LESS);
+        }
+        return status;
+    }
+    case VF2_PLAYER_POSE_ZERO_ENTRY: {
+        /* The aggregate returns from the pose frame. Intermediate
+         * scratch registers are not visible to its caller. */
+        uint32_t block = 0u;
+        vf2_status status = VF2_OK;
+        for (block = 0u; block < 33u && status == VF2_OK &&
+             cpu->ip != VF2_PLAYER_POSE_RETURN; ++block) {
+            status = stage_two_pose_step(m, cpu);
+        }
+        if (status == VF2_OK && cpu->ip == VF2_PLAYER_POSE_RETURN) {
+            player_pose_final_set_compare(cpu, VF2_I960_COMPARE_GREATER);
+            return VF2_OK;
+        }
+        return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
+    }
+    default:
+        return VF2_ERROR_UNSUPPORTED;
+    }
+}
