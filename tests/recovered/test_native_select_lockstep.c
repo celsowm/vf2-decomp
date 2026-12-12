@@ -852,11 +852,12 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
     vf2_native_runtime_state state;
     uint64_t interpreted_before;
     const uint32_t saved_input = native_machine.input;
-    const int synchronized = route == 3u;
+    const int synchronized = route >= 3u;
+    const int winning = route == 4u;
     const unsigned synchronized_frames = 6120u;
     const int saved_geometry_ports = native_machine.geometry_function_ports;
     const char *const name = route == 0u ? "idle" : route == 1u ? "kick" :
-                       route == 2u ? "advance-kick" : "synchronized opening kick";
+                       route == 2u ? "advance-kick" : winning ? "synchronized kick-to-punch" : "synchronized opening kick";
     unsigned saw_hit_reaction = 0u;
     unsigned saw_ground_recovery = 0u;
     unsigned saw_simultaneous_contact = 0u;
@@ -894,6 +895,11 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
                 if (frame % 40u < 10u) buttons = VF2_PLATFORM_BUTTON_RIGHT;
                 else if (frame % 40u < 18u) buttons = VF2_PLATFORM_BUTTON_KICK;
             }
+            /* The timed punch burst interrupts the opponent's tiebreak
+             * comeback. Keep the loss route as a separate regression. */
+            if (winning && frame >= 5320u && frame < 5465u &&
+                (frame - 5320u) % 10u < 3u)
+                buttons = VF2_PLATFORM_BUTTON_PUNCH;
             ++frame;
             CHECK(vf2_model2a_read(&native_machine, 0x500054u, &stage, 1u) == VF2_OK);
             CHECK(vf2_model2a_read(&native_machine, 0x500030u, &phase, 1u) == VF2_OK);
@@ -909,7 +915,14 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
         status = vf2_native_runtime_step(&native_machine, native_cpu, &state, NULL);
         if (status != VF2_OK || fighter_device.error != VF2_OK) break;
     }
-    const int completed = synchronized ?
+    uint8_t winner = 0xffu, own_side = 0xffu;
+    if (winning) {
+        CHECK(vf2_model2a_read(&native_machine, 0x50004eu, &winner, 1u) == VF2_OK);
+        CHECK(vf2_model2a_read(&native_machine, 0x50004cu, &own_side, 1u) == VF2_OK);
+    }
+    const int completed = winning ?
+        stage == 3u && phase == 0u && results == 3u && winner == own_side :
+        synchronized ?
         frame == synchronized_frames + 1u && stage == 2u && phase == 17u && results == 3u &&
         saw_hit_reaction && saw_ground_recovery && saw_simultaneous_contact :
         stage == 3u && results >= 2u;
@@ -923,7 +936,7 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
     CHECK(native_cpu->interpreted_instructions == interpreted_before);
     if (failures == 0) {
         printf("strict Stage 2: %s %s after %u frames, zero interpreter instructions\n",
-               name, synchronized ? "completes three rounds and the post-match camera sequence" : "reaches Stage 3",
+               name, synchronized && !winning ? "completes three rounds and the post-match camera sequence" : "reaches Stage 3",
                synchronized ? frame - 1u : frame);
     }
 
@@ -978,7 +991,7 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
         if (failures != 0) goto cleanup_tgp;
     }
     export_stage_two_fixture(reference_cpu, &device[0]);
-    for (unsigned route = 0u; route < 4u && failures == 0; ++route)
+    for (unsigned route = 0u; route < 5u && failures == 0; ++route)
         check_stage_two_strict_route(reference_cpu, native_cpu, device, route);
     if (failures != 0) goto cleanup_tgp;
     for (frame = 0u; frame < 240u; ++frame) {

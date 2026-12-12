@@ -218,6 +218,7 @@ static void usage(const char *p)
         "          [--audio-pre-event-word <u32>] (checkpoint only on matching command)\n"
         "          [--verified-audio-copy] [--verified-audio-90] (accepted, no effect)\n"
         "          [--input-cycle <mask,mask,...>] (repeat deterministic controller inputs)\n"
+        "          [--input-override <start,count,mask,period,on>] (zero-based frames)\n"
         "       %s --selftest [--frames <n>]\n"
         "Keys: arrows, Z/X/C, Enter, 5=coin, F1=test, F2=service, P2 on IJKL/ASD;\n"
         "      P pause, N step, F10 integer scale, F11 fullscreen, Esc quit.\n",
@@ -255,6 +256,30 @@ static int parse_input_cycle(
     }
     *count = n;
     return 1;
+}
+
+typedef struct input_override {
+    uint32_t start, count, mask, period, on;
+} input_override;
+
+static int parse_input_override(const char *text, input_override *rule)
+{
+    uint32_t values[VF2_HOST_INPUT_CYCLE_CAP];
+    size_t count = 0u;
+    if (!parse_input_cycle(text, values, &count) || count != 5u ||
+        values[1] == 0u || values[3] == 0u || values[4] == 0u ||
+        values[4] > values[3]) return 0;
+    *rule = (input_override){values[0], values[1], values[2], values[3], values[4]};
+    return 1;
+}
+
+static uint32_t override_frame_input(const input_override *rule,
+                                     uint32_t frame, uint32_t base)
+{
+    if (rule->count == 0u || frame < rule->start) return base;
+    const uint32_t elapsed = frame - rule->start;
+    return elapsed < rule->count && elapsed % rule->period < rule->on ?
+        rule->mask : base;
 }
 
 static int load_bindings(host *h, const char *path)
@@ -317,6 +342,21 @@ static int selftest(host *h, uint32_t frames)
             parse_input_cycle("4294967296", masks, &n) ||
             parse_input_cycle("-1", masks, &n)) {
             fprintf(stderr, "selftest: deterministic input-cycle parser failed\n");
+            ++failures;
+        }
+    }
+
+    {
+        input_override rule = {0};
+        if (!parse_input_override("5320,145,0x10,10,3", &rule) ||
+            override_frame_input(&rule, 5319u, 32u) != 32u ||
+            override_frame_input(&rule, 5320u, 32u) != 16u ||
+            override_frame_input(&rule, 5323u, 32u) != 32u ||
+            override_frame_input(&rule, 5462u, 32u) != 16u ||
+            override_frame_input(&rule, 5465u, 32u) != 32u ||
+            parse_input_override("0,1,0,0,1", &rule) ||
+            parse_input_override("0,1,0,2,3", &rule)) {
+            fprintf(stderr, "selftest: deterministic input override failed\n");
             ++failures;
         }
     }
@@ -547,6 +587,8 @@ int main(int argc, char **argv)
     const char *audio_evidence_path = NULL;
     const char *audio_pre_event_path = NULL;
     const char *input_cycle_text = NULL;
+    const char *input_override_text = NULL;
+    input_override scripted_override = {0};
     const char *pre_event_pc_text = NULL;
     const char *pre_event_word_text = NULL;
     uint32_t input_cycle[VF2_HOST_INPUT_CYCLE_CAP] = {0u};
@@ -593,6 +635,8 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--input-cycle") == 0 &&
                  i + 1 < argc)
             input_cycle_text = argv[++i];
+        else if (strcmp(argv[i], "--input-override") == 0 && i + 1 < argc)
+            input_override_text = argv[++i];
         else if (strcmp(argv[i], "--audio-pre-event-pc") == 0 &&
                  i + 1 < argc)
             pre_event_pc_text = argv[++i];
@@ -651,6 +695,11 @@ int main(int argc, char **argv)
         !parse_input_cycle(input_cycle_text, input_cycle,
                            &input_cycle_count)) {
         fprintf(stderr, "invalid --input-cycle (expected comma-separated uint32 masks, max 64)\n");
+        return EXIT_FAILURE;
+    }
+    if (input_override_text != NULL &&
+        !parse_input_override(input_override_text, &scripted_override)) {
+        fprintf(stderr, "invalid --input-override (expected start,count,mask,period,on)\n");
         return EXIT_FAILURE;
     }
     if (bindings_path != NULL && !load_bindings(&h, bindings_path)) return EXIT_FAILURE;
@@ -724,6 +773,7 @@ int main(int argc, char **argv)
                 uint32_t input = input_cycle_count != 0u
                     ? input_cycle[frame % input_cycle_count]
                     : vf2_host_input_mask(&h.input);
+                input = override_frame_input(&scripted_override, frame, input);
                 uint8_t queue_before = 0u, queue_after = 0u;
                 vf2_status pump_status;
                 vf2_status render_status;

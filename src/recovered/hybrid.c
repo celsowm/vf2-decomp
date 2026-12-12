@@ -26943,7 +26943,7 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
         return attacker == 0x00512980u && move == 0x017du &&
                (state == 0x10123u || state == 0x14221u) && hp_scale == 40u;
     if (scan != 0u) return false;
-    if (attacker == 0x00510980u && move == 0x0012u && (state == 0x103u || state == 0x20004u))
+    if (attacker == 0x00510980u && move == 0x0012u && (state == 0x103u || state == 0x20004u || state == 0x123u))
         return hp_scale == 12u;
     if (attacker == 0x00512980u && ((move == 0x01f9u && (state == 0x5u || state == 0x103u)) ||
                                      (move == 0x01f8u && state == 0x103u) ||

@@ -23,13 +23,33 @@ Areas already recovered natively include the boot and phase corridors, model2rec
 The project is still a clean-room recovery and validation effort, not a complete playable port. Character/arena selection, the complete match state machine, fighter physics and combat, ring-out behavior, CPU decision logic, and substantial geometry, audio and hardware behavior remain open. Full TGP firmware execution, polygon rasterization, tile/video timing and SCSP DSP behavior remain explicitly outside the bounded hardware model (FM synthesis is proven absent from the sound driver).
 
 The ROM-backed `vf2_native_select_lockstep_differential` regression runs a
-scripted Stage 2 match from a synchronized opening checkpoint. The timed-kick
-route plays all three rounds, including each result and replay, and enters the
-post-match camera in recovered C with the native TGP device and no i960
-interpreter fallback. The measured route loses the match; it does not establish
-the winning transition to Stage 3. Other inputs and cold boot require separate
-qualification. The locally generated reference fixture is not distributed; see
+scripted Stage 2 match from a synchronized opening checkpoint. One route
+plays all three rounds and the post-match camera after losing. A second route uses a timed
+punch burst during the deciding round, wins the match 2–1, and verifies entry
+to Stage 3. Both use recovered C and the native TGP device with no i960
+interpreter fallback. These are checkpoint-based scripted regressions; a
+cold start and unrestricted interactive play are not yet qualified. The
+locally generated reference fixture is not distributed; see
 [`scripts/fight_fixtures.sh`](scripts/fight_fixtures.sh).
+
+To reproduce the winning route through the SDL host, build with
+`-DVF2_BUILD_HOST=ON -DVF2_BUILD_TESTS=ON`. Generate the private fixture with
+your own ROMs, then export and run the synchronized opening:
+
+```sh
+scripts/fight_fixtures.sh /path/to/vf2 build
+build/vf2_native_select_lockstep_tests /path/to/vf2 \
+  out/fight-select.vf2snap out/local-stage-two
+build/vf2_host --rom-dir /path/to/vf2 \
+  --snapshot out/local-stage-two.vf2snap \
+  --stage-two-seed out/local-stage-two.vf2aff \
+  --input-cycle 0x20,0x20,0x20,0x20,0x20,0x20,0,0,0,0,0,0,0,0,0,0,0,0,0,0 \
+  --input-override 5320,145,0x10,10,3 --frames 6000
+```
+
+The host stops at the Stage 3 entry on frame 5,859 and reports
+`interpreted 0`. The final-stage transition is the validation boundary;
+this does not qualify Stage 3 gameplay. Do not distribute either fixture file.
 
 The plan to a playable native Windows build is in [`docs/NATIVE_WINDOWS_PLAN.md`](docs/NATIVE_WINDOWS_PLAN.md).
 
