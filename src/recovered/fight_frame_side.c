@@ -349,7 +349,6 @@ static vf2_status side2_ai_track_observations(fr_ctx *x)
     if (x->cpu->local_frame_depth < 2u ||
         x->cpu->local_frames[x->cpu->local_frame_depth - 1u].registers[2] != 0x3d52cu ||
         fr_ldob(x, 0x00500054u) != 2u || fr_ldob(x, 0x00500030u) != 9u ||
-        fr_ldob(x, side + 0xa3u) != fr_ldob(x, side + 0xa4u) ||
         (fr_ld(x, side + 0x40u) & 0x800u) != 0u ||
         x->status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
 
@@ -465,9 +464,62 @@ static vf2_status side2_ai_track_observations(fr_ctx *x)
     r[7] = fr_ldob(x, side + 0xa3u);
     r[8] = fr_ldob(x, side + 0xa4u);
     fr_cmpo(x, r[7], r[8]);
+    fr_n(x, 3u);
+    if (r[7] != r[8]) {
+        const uint32_t action = r[7];
+        int restart;
+
+        fr_cmpo(x, 20u, action);
+        fr_n(x, 1u);
+        restart = action == 20u;
+        if (!restart) {
+            fr_cmpo(x, 16u, action);
+            fr_n(x, 1u);
+            restart = action == 16u;
+        }
+        if (!restart) {
+            fr_cmpo(x, 5u, action);
+            fr_n(x, 1u);
+            restart = action == 5u;
+        }
+        if (restart) {
+            static const uint8_t bytes[] = {0x9eu, 0x9fu, 0xa0u, 0xa1u,
+                                            0xabu, 0xacu, 0xa2u};
+            static const uint8_t halves[] = {0x86u, 0x9cu, 0x92u};
+
+            r[15] = 0u;
+            for (index = 0u; index < sizeof(bytes); ++index)
+                fr_stob(x, side + bytes[index], 0u);
+            for (index = 0u; index < sizeof(halves); ++index)
+                fr_stos(x, side + halves[index], 0u);
+            r[3] = fr_ld(x, side + 0x40u) | 1u;
+            fr_st(x, side + 0x40u, r[3]);
+            fr_n(x, 23u);
+            FR_G(x, 9) = 0x01000392u;
+            FR_G(x, 0) = 3u;
+            FR_G(x, 1) = 1u;
+            x->cpu->ip = 0x3d960u;
+            fr_n(x, 3u);
+            fr_call(x, 0x8ef0u, fr_fill_text_8ef0);
+            FR_G(x, 9) = 0x010003e4u;
+            FR_G(x, 0) = 3u;
+            FR_G(x, 1) = 1u;
+            x->cpu->ip = 0x3d974u;
+            fr_n(x, 3u);
+            fr_call(x, 0x8ef0u, fr_fill_text_8ef0);
+        }
+        r[15] = fr_ldis(x, side + 0x4eu);
+        fr_stos(x, side + 0x90u, r[15]);
+        fr_stob(x, side + 0xa4u, action);
+        fr_n(x, 3u);
+        x->cpu->ip = 0x3d984u;
+        fr_call(x, 0x94d0u, fr_random_94d0);
+        fr_stob(x, side + 0xb1u, FR_G(x, 0));
+        fr_n(x, 1u);
+    }
     r[15] = fr_ld(x, side + 0x40u);
     (void)fr_bit(x, 11u, r[15]);
-    fr_n(x, 5u);
+    fr_n(x, 2u);
     x->cpu->ip = 0x3da3cu;
     return x->status;
 }
@@ -666,6 +718,10 @@ vf2_status fr_side_task_run(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx check = {m, cpu, VF2_OK};
 
+    if (cpu->ip == 0x3d540u || cpu->ip == 0x3d554u)
+        return fr_side_action_step(m, cpu);
+    if (cpu->ip == 0x3d52cu || cpu->ip == 0x3e044u)
+        return fr_side_decision_prefix(m, cpu);
     if (cpu->ip == 0x3d678u) return side2_ai_track_observations(&check);
     if (cpu->ip == 0x3da3cu) {
         if (cpu->local_frame_depth < 2u ||

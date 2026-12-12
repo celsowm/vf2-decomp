@@ -116,9 +116,14 @@ dispatch). The CPU-controlled side's active wrapper and observation
 pass now match another 262 instructions in C. They capture health
 difference, recovery timers, ring-edge distances and recent attacks,
 and adjust the character's decision thresholds before entering
-`0x3d52c`. The original character decision and action dispatch are
-not yet recovered on this path. Continuing only the ROM reference
-confirms 30 sustained
+`0x3d52c`. The selected character now evaluates its priority rules
+and the tested attack, crouch, approach and defense states in C.
+With the CPU opponent enabled, UP press and release match six live
+frames; a separate 12-frame PUNCH run matches the player's strike
+and the opponent's defensive reaction (decision 14, action `0x03ba`).
+These checks use the reference TGP to supply the game geometry; they
+do not demonstrate a landed hit or a native geometry implementation.
+Continuing only the ROM reference confirms 30 sustained
 phase-9 frames. To test the human input while the opponent AI is
 unfinished, the diagnostic then restores the two machines to the
 same live state and switches the opponent to human control in the

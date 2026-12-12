@@ -7217,7 +7217,11 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
                cpu->ip == VF2_NATIVE_SIDE1_BODY ||
                cpu->ip == VF2_NATIVE_SIDE2_BODY ||
                cpu->ip == UINT32_C(0x0003d678) ||
-               cpu->ip == UINT32_C(0x0003da3c)) {
+               cpu->ip == UINT32_C(0x0003da3c) ||
+               cpu->ip == UINT32_C(0x0003d52c) ||
+               cpu->ip == UINT32_C(0x0003e044) ||
+               cpu->ip == UINT32_C(0x0003d540) ||
+               cpu->ip == UINT32_C(0x0003d554)) {
         status = execute_side_task(machine, cpu, &local_report);
     } else if (cpu->ip == VF2_NATIVE_RECORD_ENTRY ||
                cpu->ip == VF2_NATIVE_RECORD_BODY) {

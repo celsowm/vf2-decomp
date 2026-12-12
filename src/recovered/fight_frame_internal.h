@@ -207,6 +207,8 @@ int fr_key_task_supported(fr_ctx *x);
 void fr_side_task(fr_ctx *x);
 int fr_side_task_supported(fr_ctx *x);
 vf2_status fr_side_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
+vf2_status fr_side_decision_prefix(vf2_model2a *m, vf2_i960_cpu *cpu);
+vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu);
 /* fight_frame_record.c: the fight recorder task 0x3a728 / 0x3a76c. */
 void fr_record_task(fr_ctx *x);
 int fr_record_task_supported(fr_ctx *x);

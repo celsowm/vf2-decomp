@@ -122,6 +122,62 @@ static int cm_pattern_history(fr_ctx *x, cm_pattern *p)
     return 1;
 }
 
+/* Retry an earlier input sample while preserving the allowed hold mask. */
+static int cm_pattern_retry_1d080(fr_ctx *x, cm_pattern *p)
+{
+    const uint32_t mask = FR_G(x, 2);
+
+    fr_cmpo(x, 0u, mask);
+    fr_n(x, 1u);
+    if (mask == 0u) {
+        fr_cmpo(x, p->r10, p->r8);
+        fr_n(x, 1u);
+        return p->r10 == p->r8 && cm_pattern_history(x, p);
+    }
+    fr_cmpo(x, mask, p->r10);
+    fr_n(x, 1u);
+    if (mask == p->r10) {
+        const uint32_t count = FR_G(x, 3);
+        FR_G(x, 3) = count - 1u;
+        fr_cmpi(x, 0u, count);
+        fr_n(x, 2u);
+        if ((int32_t)count <= 0) return 0;
+        fr_cmpo(x, p->r8, p->r8 & mask);
+        fr_n(x, 2u);
+        if ((p->r8 & mask) != p->r8) return 0;
+        FR_G(x, 2) = p->r8;
+        p->r10 = p->r8;
+        fr_n(x, 3u);
+        return cm_pattern_history(x, p);
+    }
+    fr_cmpo(x, p->r10, p->r8);
+    fr_n(x, 1u);
+    if (p->r10 != p->r8) {
+        fr_cmpo(x, 0u, p->r8);
+        fr_n(x, 1u);
+        if (p->r8 != 0u) {
+            fr_cmpo(x, p->r8, p->r8 & mask);
+            fr_n(x, 2u);
+            if ((p->r8 & mask) != p->r8) return 0;
+            FR_G(x, 2) = p->r8;
+            FR_G(x, 3) -= 1u;
+            fr_n(x, 2u);
+        }
+        p->r10 = p->r8;
+        fr_n(x, 2u);
+    }
+    return cm_pattern_history(x, p);
+}
+
+static void cm_accept_predicate(fr_ctx *x, cm_pattern *p, uint32_t bits, uint32_t bytes)
+{
+    p->r10 = bits;
+    FR_G(x, 4) += bytes;
+    FR_G(x, 2) = 0u;
+    FR_G(x, 3) = 0u;
+    fr_n(x, 5u);
+}
+
 static int cm_pattern_pop(fr_ctx *x, cm_pattern *p)
 {
     const uint32_t sp = x->cpu->registers[1];
@@ -169,8 +225,10 @@ static int cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
     if (task != 0x00510880u ||
         (release && (FR_G(x, 7) != 0x00512980u ||
                      FR_G(x, 0) != 0u || FR_G(x, 4) != 0x36004u)) ||
-        (!release && (FR_G(x, 7) != 0x00510980u ||
-                      FR_G(x, 0) != 1u || FR_G(x, 4) != 0x346b8u)) ||
+        (!release && !((FR_G(x, 7) == 0x00510980u &&
+                        FR_G(x, 0) == 1u && FR_G(x, 4) == 0x346b8u) ||
+                       (FR_G(x, 7) == 0x00512980u &&
+                        FR_G(x, 0) == 4u && FR_G(x, 4) == 0x36004u))) ||
         fr_ldob(x, 0x00500054u) != 2u || fr_ldob(x, 0x00500030u) != 9u ||
         initial_sp < VF2_WORK_RAM_BASE ||
         initial_sp > VF2_WORK_RAM_BASE + VF2_WORK_RAM_SIZE - 0x180u ||
@@ -179,7 +237,8 @@ static int cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
         return 0;
     }
 
-    FR_G(x, 14) = release ? 0x1c3c8u : 0x1c3a0u;
+    FR_G(x, 14) = release ? 0x1c3c8u :
+        (FR_G(x, 0) == 4u ? 0x1bf34u : 0x1c3a0u);
     fr_stob(x, task + 0x42u, 0xf4u);
     fr_stob(x, task + 0x43u, 0xffu);
     if (!release) fr_st(x, cm_g7(x, 0x1218u), 0u);
@@ -281,10 +340,7 @@ static int cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
                     fr_n(x, 1u);
                     reject = bits != p.r8;
                 }
-                if (!reject) {
-                    fr_unsupported(x);
-                    return 0;
-                }
+                if (!reject) cm_accept_predicate(x, &p, bits, 3u);
             }
             break;
         }
@@ -297,37 +353,46 @@ static int cm_walk_pattern(fr_ctx *x, const cm_regs *r, int release)
             if (fr_bit(x, 1u, mode)) { bits |= 1u << (r->r7 & 31u); fr_n(x, 1u); }
             fr_cmpo(x, bits, p.r8);
             if (p.r8 == bits) {
-                fr_unsupported(x);
-                return 0;
+                cm_accept_predicate(x, &p, bits, 3u);
             } else {
                 fr_cmpo(x, p.r10, p.r8);
                 fr_n(x, 1u);
                 if (p.r10 != p.r8) {
-                    fr_unsupported(x);
-                    return 0;
+                    fr_n(x, 1u);
+                    reject = !cm_pattern_retry_1d080(x, &p);
+                } else {
+                    reject = !cm_pattern_history(x, &p);
                 }
-                reject = !cm_pattern_history(x, &p);
             }
             break;
         }
-        case 0x1c87cu: {
+        case 0x1c87cu:
+        case 0x1cf44u: {
             const uint32_t operand = fr_ldob(x, pointer + 1u);
             const uint32_t bit = operand == 8u ? r->r6 : operand == 9u ? r->r7 : operand;
             fr_n(x, operand == 8u ? 4u : operand == 9u ? 6u : 7u);
-            if (fr_bit(x, bit & 31u, p.r8)) {
-                fr_unsupported(x);
-                return 0;
+            const int inverted = target == 0x1cf44u;
+            if (fr_bit(x, bit & 31u, p.r8) != inverted) {
+                cm_accept_predicate(x, &p, p.r8, inverted ? 3u : 2u);
             } else {
                 fr_cmpo(x, p.r10, p.r8);
                 fr_n(x, 1u);
                 if (p.r10 != p.r8) {
-                    fr_unsupported(x); /* Later counter/combination op. */
-                    return 0;
+                    fr_n(x, 1u);
+                    reject = !cm_pattern_retry_1d080(x, &p);
+                } else {
+                    reject = !cm_pattern_history(x, &p);
                 }
-                reject = !cm_pattern_history(x, &p);
             }
             break;
         }
+        case 0x1cab8u:
+            /* End of this table: discard all alternatives and restore
+             * the original matcher cursor without a condition test. */
+            FR_G(x, 4) = fr_ld(x, initial_sp + 16u);
+            x->cpu->registers[1] = initial_sp;
+            fr_n(x, 7u);
+            return 0;
         case 0x1ce7cu: {
             const uint32_t d = fr_ldob(x, cm_ring(x, p.cursor, 1u));
             fr_n(x, 3u);
@@ -1399,6 +1464,7 @@ flags:
     /* 0x1bebc */
     fr_n(x, 1u);
     if (fr_bit(x, 2u, r.r9)) {
+        int match = 0;
         fr_n(x, 2u);
         fr_cmpo(x, 0u, r.r9 & 3u);
         if ((r.r9 & 3u) != 0u) {
@@ -1417,16 +1483,25 @@ flags:
             fr_cmpo(x, 0u, fr_ldos(x, cm_g7(x, 0x120eu)));
             if (fr_ldos(x, cm_g7(x, 0x120eu)) == 0u) {
                 fr_n(x, 1u);
-                goto matcher;
+                match = 1;
             }
         } else {
             fr_n(x, 1u);
             if (!fr_bit(x, 0u, FR_G(x, 6))) {
                 fr_n(x, 2u);
                 if (!fr_bit(x, 4u, fr_ld(x, cm_g7(x, 0x1a4u)))) {
-                    goto matcher;
+                    match = 1;
                 }
             }
+        }
+        if (match) {
+            FR_G(x, 0) = 4u;
+            fr_n(x, 1u);
+            if (cm_walk_pattern(x, &r, 0)) {
+                cm_exit_run(x, CM_EXIT_CURSORS);
+                return;
+            }
+            if (x->status != VF2_OK) return;
         }
         /* 0x1bf34 */
         {
@@ -1491,6 +1566,4 @@ flags:
     }
     cm_exit_run(x, exit);
     return;
-matcher:
-    cm_matcher(x);
 }

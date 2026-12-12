@@ -271,6 +271,74 @@ static void check_stage_two_human_input(vf2_i960_cpu *reference_cpu,
     }
 }
 
+/* The real single-player gate: don't disable AI. The opponent must
+ * observe the punch and actually enter its defensive action. */
+static void check_stage_two_active_opponent(vf2_i960_cpu *reference_cpu,
+                                            vf2_i960_cpu *native_cpu,
+                                            vf2_native_runtime_state *state,
+                                            vf2_tgp_lle device[2],
+                                            uint32_t button)
+{
+    static vf2_tgp_lle initial_devices[2];
+    vf2_model2a *machines[] = {&reference_machine, &native_machine};
+    vf2_i960_snapshot checkpoint;
+    const vf2_native_runtime_state initial = *state;
+    const unsigned frames = button == VF2_PLATFORM_BUTTON_PUNCH ? 12u : 6u;
+    uint32_t fighter = 0u, opponent = 0u, opponent_task = 0u;
+    uint32_t action = 0u;
+    uint8_t phase = 0u;
+
+    vf2_i960_snapshot_init(&checkpoint);
+    CHECK(vf2_i960_snapshot_capture(&checkpoint, reference_cpu,
+                                    &reference_machine) == VF2_OK);
+    if (failures != 0) goto done;
+    initial_devices[0] = device[0];
+    initial_devices[1] = device[1];
+    CHECK(vf2_model2a_read_u32(&native_machine, 0x00500804u, &fighter) == VF2_OK);
+    CHECK(vf2_model2a_read_u32(&native_machine, 0x00500808u, &opponent) == VF2_OK);
+    CHECK(vf2_model2a_read_u32(&native_machine, 0x00500848u, &opponent_task) == VF2_OK);
+    CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u, &action) == VF2_OK);
+    CHECK((action & 0xffffu) == 0x0505u);
+
+    for (unsigned f = 0u; f < frames && failures == 0; ++f) {
+        if (f == 0u || f == 4u) {
+            CHECK(vf2_model2a_set_input(machines[0], f == 0u ? button : 0u) == VF2_OK);
+            CHECK(vf2_model2a_set_input(machines[1], f == 0u ? button : 0u) == VF2_OK);
+        }
+        CHECK(next_fight_frame(reference_cpu, native_cpu, state));
+        CHECK(vf2_model2a_read(&native_machine, 0x00500030u, &phase, 1u) == VF2_OK);
+        CHECK(phase == 9u);
+        if (button == VF2_PLATFORM_BUTTON_PUNCH && f == 3u) {
+            uint8_t decision = 0u;
+
+            CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u, &action) == VF2_OK);
+            CHECK((action & 0xffffu) == 0x0012u);
+            CHECK(vf2_model2a_read(&native_machine, opponent_task + 0xa3u,
+                                   &decision, 1u) == VF2_OK);
+            CHECK(decision == 14u);
+            CHECK(vf2_model2a_read_u32(&native_machine, opponent + 0x1a8u,
+                                       &action) == VF2_OK);
+            CHECK((action & 0xffffu) == 0x03bau);
+        } else if (button == VF2_PLATFORM_BUTTON_UP && (f == 1u || f == 5u)) {
+            CHECK(vf2_model2a_read_u32(&native_machine, fighter + 0x1a8u, &action) == VF2_OK);
+            CHECK((action & 0xffffu) == (f == 1u ? 0x02d5u : 0x02d6u));
+        }
+    }
+    if (failures == 0) {
+        printf("stage-two TGP diagnostic: %u live frames with CPU opponent "
+               "enabled; %s matches the ROM\n", frames,
+               button == VF2_PLATFORM_BUTTON_PUNCH ? "punch and CPU defense" : "UP press and release");
+    }
+    CHECK(vf2_i960_snapshot_restore(&checkpoint, reference_cpu, machines[0]) == VF2_OK);
+    CHECK(vf2_i960_snapshot_restore(&checkpoint, native_cpu, machines[1]) == VF2_OK);
+    device[0] = initial_devices[0];
+    device[1] = initial_devices[1];
+    *state = initial;
+
+done:
+    vf2_i960_snapshot_destroy(&checkpoint);
+}
+
 /* The short no-device test above has a stale sphere table. This independent
  * diagnostic enables the tool-only TGP after stage-2 initialization, using
  * the booted device from fighter select. The CPU reached this checkpoint
@@ -325,6 +393,13 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
                                &opponent) == VF2_OK);
     CHECK(vf2_model2a_read_u32(&native_machine, opponent, &flags) == VF2_OK);
     CHECK((flags & (UINT32_C(1) << 5u)) == 0u);
+    if (failures != 0) goto cleanup_tgp;
+
+    check_stage_two_active_opponent(reference_cpu, native_cpu, state, device,
+                                    VF2_PLATFORM_BUTTON_PUNCH);
+    if (failures != 0) goto cleanup_tgp;
+    check_stage_two_active_opponent(reference_cpu, native_cpu, state, device,
+                                    VF2_PLATFORM_BUTTON_UP);
     if (failures != 0) goto cleanup_tgp;
 
     /* The first live sweep starts the side tasks. The second already
