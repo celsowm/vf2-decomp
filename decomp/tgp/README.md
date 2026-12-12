@@ -59,7 +59,9 @@ unrecovered match and fighter state machines are not synthesized here.
 `0x39` (transform an affine pose point and retain its previous position),
 `0x3e` (express both world-space histories in the fighters' horizontal
 collision frame) and `0x3a` (generate candidate masks for pairs of swept
-spheres). Point transforms use the current 3×4 matrix supplied by the caller.
+spheres). It also covers `0x3b` (actual sphere contacts, using static or
+swept distance as selected by the input masks, and the separation replies).
+Point transforms use the current 3×4 matrix supplied by the caller.
 Relative transforms use the game's lookup table and the observed binary32
 operation ordering. Candidate masks represent inclusive overlap on all three
 axes after quantization to 64 bins, not confirmed hits.
@@ -67,6 +69,9 @@ axes after quantization to 64 bins, not confirmed hits.
 The ROM-backed stage-two differential test seeds the previous positions from
 its checkpoint and supplies the reference device's current matrix at each
 point command. It compares the resulting pose histories, relative coordinates
-and candidate masks against the separate test-only device. This is not yet
-the playable path: matrix command state, attack contact selection (`0x3b`)
-and gameplay-device integration still need verification.
+and candidate masks against the separate test-only device. It compares
+the ensuing contact masks and all four reply words too. On the native
+kick lane the C implementation replaces `0x3b` outright, and the ROM-backed
+opponent still loses 45 health. This is not yet the playable path: the
+matrix-command state is still supplied by the separate reference device,
+and the standalone game does not drive this collision pipeline.

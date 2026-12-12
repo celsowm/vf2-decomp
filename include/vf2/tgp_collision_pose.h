@@ -34,4 +34,12 @@ vf2_status vf2_tgp_collision_relative(vf2_tgp *tgp, vf2_model2a *machine,
  * the collision frame and returns one candidate bitmask per point. */
 vf2_status vf2_tgp_collision_area(vf2_model2a *machine);
 
+/* Command 0x3b: refine candidate pairs to actual contact bits using
+ * the current or swept sphere distance. Reply: tested pairs, contacts,
+ * and the maximum body and vertical penetration as binary32 words.
+ * Args: response mode, swept mask for each side, body-exclusion mask
+ * for each side (body penetration is omitted when both bits are set). */
+vf2_status vf2_tgp_collision_narrow(vf2_tgp *tgp, vf2_model2a *machine,
+                                    const uint32_t args[5], uint32_t reply[4]);
+
 #endif

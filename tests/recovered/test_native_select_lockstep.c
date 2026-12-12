@@ -371,7 +371,7 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
     vf2_i960_snapshot initial;
     vf2_i960_snapshot collision;
     vf2_hybrid_frame_wait_state wait;
-    vf2_test_tgp_collision_oracle pose_probe;
+    static vf2_test_tgp_collision_oracle pose_probe, native_contact;
     const vf2_native_runtime_state saved_state = *state;
     vf2_native_differential_report report;
     unsigned frame = 0u;
@@ -410,7 +410,6 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
         }
         CHECK(vf2_i960_step(reference_cpu, &reference_machine, NULL) == VF2_OK);
     }
-    vf2_test_tgp_collision_oracle_finish(&pose_probe);
     CHECK(pose_probe.comparison == VF2_OK);
     CHECK(pose_probe.area_tables >= 27u && pose_probe.area_tables == pose_probe.relative_tables);
     CHECK(pose_probe.points[0] == 30u * (pose_probe.area_tables + 1u));
@@ -429,6 +428,7 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
         CHECK(vf2_i960_snapshot_restore(&collision, native_cpu, &native_machine) == VF2_OK);
         device[1] = device[0];
         CHECK(vf2_tgp_lle_attach(&device[1], &native_machine) == VF2_OK);
+        CHECK(vf2_test_tgp_collision_oracle_replace_narrow(&native_contact, &device[1]) == VF2_OK);
     }
     if (failures == 0) {
         const uint64_t interpreted = native_cpu->interpreted_instructions;
@@ -444,7 +444,7 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
         CHECK((health & 0xffffu) == 131u);
         if (failures == 0)
             printf("stage-two close-range kick: 9186 C instructions match "
-                   "through contact; opponent health 176 -> 131 with AI enabled\n");
+                   "through contact (native 0x3b); opponent health 176 -> 131 with AI enabled\n");
         else
             fprintf(stderr, "stage-two hit: ref %x C %x instr %llu %s @%zx "
                             "expected %x actual %x\n",
@@ -453,6 +453,15 @@ static void check_stage_two_landed_kick(vf2_i960_cpu *reference_cpu,
                     report.diff.component, report.diff.first_offset,
                     (unsigned)report.diff.expected_value, (unsigned)report.diff.actual_value);
     }
+    vf2_test_tgp_collision_oracle_finish(&pose_probe);
+    vf2_test_tgp_collision_oracle_finish(&native_contact);
+    CHECK(native_contact.comparison == VF2_OK && native_contact.replacement_remaining == 0u);
+    CHECK(native_contact.narrow_tables == 1u && native_contact.narrow_hits == 2u);
+    CHECK(pose_probe.comparison == VF2_OK);
+    CHECK(pose_probe.narrow_tables >= 1u && pose_probe.narrow_hits >= 2u);
+    if (failures == 0)
+        printf("stage-two TGP contact: %zu narrow tables and %zu contacts match (0x3b)\n",
+               pose_probe.narrow_tables, pose_probe.narrow_hits);
     CHECK(vf2_i960_snapshot_restore(&initial, reference_cpu, &reference_machine) == VF2_OK);
     CHECK(vf2_i960_snapshot_restore(&initial, native_cpu, &native_machine) == VF2_OK);
     device[0] = initial_devices[0];
