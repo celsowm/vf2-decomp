@@ -6052,47 +6052,6 @@ execute_recurring_camera_task(vf2_model2a *machine, vf2_i960_cpu *cpu,
     return status;
 }
 
-static vf2_status
-execute_texture_selector_interpreter(vf2_model2a *machine,
-                                     vf2_i960_cpu *cpu,
-                                     uint32_t stop_address,
-                                     vf2_native_runtime_step_report *report)
-{
-    vf2_i960_run_options options;
-    vf2_i960_run_result result;
-    const uint64_t start_instructions = cpu->executed_instructions;
-    const uint64_t start_calls = cpu->procedure_calls;
-    const uint64_t start_returns = cpu->procedure_returns;
-    vf2_status status = VF2_OK;
-
-    if (machine == NULL || cpu == NULL || report == NULL ||
-        cpu->ip != VF2_TEXTURE_RECORD_STATUS_SETUP_ENTRY ||
-        cpu->local_frame_depth == 0u) {
-        return VF2_ERROR_INVALID_ARGUMENT;
-    }
-    memset(&options, 0, sizeof(options));
-    options.stop_address = stop_address;
-    options.max_steps = UINT64_C(20000000);
-    options.stop_on_self_branch = false;
-    memset(&result, 0, sizeof(result));
-    status = vf2_i960_run(cpu, machine, &options, &result);
-    if (status != VF2_OK) {
-        return status;
-    }
-    if (result.halt_reason != VF2_I960_HALT_STOP_ADDRESS ||
-        cpu->ip != stop_address) {
-        return VF2_ERROR_UNSUPPORTED;
-    }
-    report->kind = VF2_NATIVE_RUNTIME_STEP_BRIDGE;
-    report->bridge_kind = VF2_HYBRID_BRIDGE_TEXTURE_SELECTOR_INTERPRETER;
-    report->exit_address = cpu->ip;
-    report->recovered_instruction_count =
-        cpu->executed_instructions - start_instructions;
-    report->recovered_procedure_calls = cpu->procedure_calls - start_calls;
-    report->recovered_procedure_returns = cpu->procedure_returns - start_returns;
-    return VF2_OK;
-}
-
 typedef struct vf2_native_wrapper_boundary_context {
     uint32_t hit_address;
     uint32_t resume_address;
@@ -7407,50 +7366,6 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
                 bridge_report.recovered_procedure_calls;
             local_report.recovered_procedure_returns =
                 bridge_report.recovered_procedure_returns;
-        }
-    } else if (cpu->ip == VF2_TEXTURE_RECORD_STATUS_SETUP_ENTRY) {
-        uint32_t selector_flags = 0u;
-        uint16_t selected_value = 0u;
-        const uint32_t relevant_flags =
-            (UINT32_C(1) << 4u) | (UINT32_C(1) << 3u) | (UINT32_C(1) << 1u);
-        status = vf2_model2a_read_u32(
-            machine, cpu->registers[5] + UINT32_C(0x10), &selector_flags
-        );
-        if (status == VF2_OK &&
-            (selector_flags & relevant_flags) != 0u) {
-            const uint32_t selected_offset =
-                (selector_flags & (UINT32_C(1) << 4u)) != 0u
-                    ? UINT32_C(0x0a) : UINT32_C(6);
-            status = vf2_model2a_read(
-                machine, cpu->registers[5] + selected_offset,
-                &selected_value, sizeof(selected_value)
-            );
-            if (status == VF2_OK) {
-                status = execute_texture_selector_interpreter(
-                    machine, cpu,
-                    selected_value == 0u
-                        ? VF2_TEXTURE_STATUS_DISPATCH_ENTRY
-                        : VF2_TEXTURE_STREAM_HEADER_CALL_ENTRY,
-                    &local_report
-                );
-            }
-        } else if (status == VF2_OK) {
-            vf2_hybrid_bridge_report bridge_report;
-            memset(&bridge_report, 0, sizeof(bridge_report));
-            status = vf2_hybrid_post_frame_bridge_execute(
-                machine, cpu, &bridge_report
-            );
-            if (status == VF2_OK) {
-                local_report.kind = VF2_NATIVE_RUNTIME_STEP_BRIDGE;
-                local_report.bridge_kind = bridge_report.kind;
-                local_report.exit_address = cpu->ip;
-                local_report.recovered_instruction_count =
-                    bridge_report.recovered_instruction_count;
-                local_report.recovered_procedure_calls =
-                    bridge_report.recovered_procedure_calls;
-                local_report.recovered_procedure_returns =
-                    bridge_report.recovered_procedure_returns;
-            }
         }
     } else if (cpu->ip == VF2_TEXTURE_COUNTER_UPDATE_ENTRY) {
         if (status == VF2_OK) {

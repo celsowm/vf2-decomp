@@ -966,6 +966,7 @@ vf2_status execute_texture_record_status_setup(
 {
     uint16_t short_value = 0u;
     uint32_t flags = 0u;
+    uint64_t instructions = 22u;
     vf2_status status = VF2_OK;
 
     if (cpu->local_frame_depth == 0u) {
@@ -1050,12 +1051,12 @@ vf2_status execute_texture_record_status_setup(
         return status;
     }
 
-    /* These are effective-address overrides in the original routine, not
-     * table loads. Bit 4 selects the record's alternate pair at +8/+a;
-     * bit 3 or bit 1 selects the pair at +4/+6. */
+    /* Bit 4 and the lower-pair switch are independent adjustments to
+     * the encoded stream cursor. If both select, apply both offsets. */
     if ((flags & (UINT32_C(1) << 4u)) != 0u) {
         uint16_t table_index = 0u;
         uint16_t selected_value = 0u;
+        instructions += 4u;
         status = read_u16(
             machine, cpu->registers[5] + UINT32_C(8), &table_index
         );
@@ -1071,10 +1072,12 @@ vf2_status execute_texture_record_status_setup(
             cpu->registers[9] += (uint32_t)table_index * UINT32_C(4);
             cpu->registers[10] += (uint32_t)table_index * UINT32_C(4);
         }
-    } else if ((flags & ((UINT32_C(1) << 3u) |
-                         (UINT32_C(1) << 1u))) != 0u) {
+    }
+    if (status == VF2_OK && (flags & ((UINT32_C(1) << 3u) |
+                                     (UINT32_C(1) << 1u))) != 0u) {
         uint16_t table_index = 0u;
         uint16_t selected_value = 0u;
+        instructions += (flags & (UINT32_C(1) << 3u)) != 0u ? 2u : 4u;
         status = read_u16(
             machine, cpu->registers[5] + UINT32_C(4), &table_index
         );
@@ -1115,11 +1118,7 @@ vf2_status execute_texture_record_status_setup(
     cpu->ip = cpu->registers[8] == 0u
         ? VF2_TEXTURE_STATUS_DISPATCH_ENTRY
         : VF2_TEXTURE_RECORD_STATUS_SETUP_EXIT;
-    cpu->executed_instructions +=
-        ((flags & ((UINT32_C(1) << 4u) |
-                   (UINT32_C(1) << 3u) |
-                   (UINT32_C(1) << 1u))) != 0u)
-            ? UINT64_C(26) : UINT64_C(22);
+    cpu->executed_instructions += instructions;
 
     report->kind = VF2_HYBRID_BRIDGE_TEXTURE_RECORD_STATUS_SETUP;
     report->entry_address = VF2_TEXTURE_RECORD_STATUS_SETUP_ENTRY;
@@ -1127,11 +1126,7 @@ vf2_status execute_texture_record_status_setup(
     report->iterations = UINT64_C(1);
     report->changed_values = UINT64_C(4);
     report->bytes_written = 12u;
-    report->recovered_instruction_count =
-        ((flags & ((UINT32_C(1) << 4u) |
-                   (UINT32_C(1) << 3u) |
-                   (UINT32_C(1) << 1u))) != 0u)
-            ? UINT64_C(26) : UINT64_C(22);
+    report->recovered_instruction_count = instructions;
     report->cpu_poststate_applied = 1;
     return VF2_OK;
 }
@@ -1847,7 +1842,10 @@ vf2_status execute_texture_color_prepare(
     vf2_hybrid_bridge_report timer_report;
     const uint32_t mask = UINT32_C(0x000fffff);
     uint32_t tick = 0u;
-    uint32_t timer2 = 0u;
+    uint32_t timer_threshold = 0u;
+    uint32_t saved_entry = 0u;
+    uint64_t setup_steps = 13u;
+    uint64_t tail_steps = 8u;
     uint32_t timer3 = 0u;
     uint32_t input = 0u;
     uint32_t child_state = 0u;
@@ -1867,27 +1865,33 @@ vf2_status execute_texture_color_prepare(
             machine, VF2_FRAME_STATE, &frame_state, sizeof(frame_state)
         );
     }
-    if (status == VF2_OK) {
-        status = vf2_model2a_read_u32(machine, UINT32_C(0x00f00008), &timer2);
-    }
-    if (status == VF2_OK) {
-        status = vf2_model2a_read_u32(machine, UINT32_C(0x00f0000c), &timer3);
-    }
-    if (status != VF2_OK || frame_state != 0u) {
-        return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
-    }
-    cpu->registers[13] = mask - UINT32_C(25) * tick;
-    cpu->registers[14] = mask;
-    cpu->registers[15] = timer3 & mask;
-    if (cpu->registers[15] == mask ||
-        cpu->registers[15] > cpu->registers[13]) {
+    if (status == VF2_OK && frame_state == 0u)
+        status = vf2_model2a_read_u32(machine, 0x00f0000cu, &timer3);
+    if (status == VF2_OK)
+        status = vf2_model2a_read_u32(machine, 0x00550008u, &input);
+    if (status == VF2_OK)
+        status = vf2_model2a_read_u32(machine, VF2_TEXTURE_HEADER_STATE, &child_state);
+    if (status == VF2_OK && child_state != 0u)
+        status = vf2_model2a_read_u32(machine, 0x005500f0u, &saved_entry);
+    if (status == VF2_OK && child_state == 0u)
+        status = vf2_model2a_read_u32(machine, VF2_TEXTURE_ACTIVE_FLAGS, &flags);
+    if (status != VF2_OK) return status;
+    if ((child_state != 0u && saved_entry != 0x4cdd0u) ||
+        (child_state == 0u && (flags & 2u) != 0u))
+        return VF2_ERROR_UNSUPPORTED;
+
+    timer_threshold = mask - 25u * tick;
+    timer3 &= mask;
+    if (frame_state != 0u) {
+        setup_steps = 8u;
+    } else if (timer3 == mask) {
+        --setup_steps;
+    } else if (timer3 > timer_threshold) {
         return VF2_ERROR_UNSUPPORTED;
     }
-    (void)timer2;
-    status = vf2_model2a_read_u32(machine, UINT32_C(0x00550008), &input);
-    if (status != VF2_OK) {
-        return status;
-    }
+    cpu->registers[13] = timer_threshold;
+    cpu->registers[14] = frame_state != 0u ? frame_state : mask;
+    cpu->registers[15] = frame_state != 0u ? mask : timer3;
     cpu->registers[16] = input;
     status = vf2_i960_cpu_enter_procedure(
         cpu, VF2_TIMER_WAIT_UPDATE_ENTRY, VF2_TEXTURE_COLOR_PREPARE_TIMER_RETURN
@@ -1895,41 +1899,40 @@ vf2_status execute_texture_color_prepare(
     if (status != VF2_OK) {
         return status;
     }
-    cpu->executed_instructions += UINT64_C(13);
+    cpu->executed_instructions += setup_steps;
     status = execute_timer_wait_update(machine, cpu, &timer_report);
     if (status != VF2_OK || cpu->ip != VF2_TEXTURE_COLOR_PREPARE_TIMER_RETURN) {
         return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
     }
-    status = vf2_model2a_read_u32(machine, VF2_TEXTURE_HEADER_STATE, &child_state);
-    if (status == VF2_OK) {
-        status = vf2_model2a_read_u32(machine, VF2_TEXTURE_ACTIVE_FLAGS, &flags);
+    if (child_state != 0u) {
+        tail_steps = 6u;
+        status = vf2_model2a_write_u32(machine, VF2_TEXTURE_HEADER_STATE, 0u);
+        cpu->registers[16] = 0x00550084u;
+        if (status == VF2_OK)
+            status = texture_context_restore(machine, cpu, &tail_steps);
+        if (status != VF2_OK) return status;
+        cpu->arithmetic_control = (cpu->arithmetic_control & ~7u) | 4u;
+        cpu->compare_result = VF2_I960_COMPARE_LESS;
+    } else {
+        cpu->registers[16] = flags;
+        status = read_u16(machine, 0x0055c320u, &width);
+        if (status == VF2_OK) status = read_u16(machine, 0x0055c322u, &height);
+        if (status != VF2_OK) return status;
+        cpu->registers[11] = 0x0055c2f8u;
+        cpu->registers[12] = width;
+        cpu->registers[13] = height;
+        cpu->registers[26] = 1u << 11u;
+        cpu->ip = VF2_TEXTURE_COLOR_PREPARE_EXIT;
     }
-    if (status != VF2_OK || child_state != 0u ||
-        (flags & (UINT32_C(1) << 1u)) != 0u) {
-        return status == VF2_OK ? VF2_ERROR_UNSUPPORTED : status;
-    }
-    cpu->registers[16] = flags;
-    status = read_u16(machine, UINT32_C(0x0055c320), &width);
-    if (status == VF2_OK) {
-        status = read_u16(machine, UINT32_C(0x0055c322), &height);
-    }
-    if (status != VF2_OK) {
-        return status;
-    }
-    cpu->registers[11] = UINT32_C(0x0055c2f8);
-    cpu->registers[12] = width;
-    cpu->registers[13] = height;
-    cpu->registers[26] = UINT32_C(1) << 11u;
-    cpu->ip = VF2_TEXTURE_COLOR_PREPARE_EXIT;
-    cpu->executed_instructions += UINT64_C(8);
+    cpu->executed_instructions += tail_steps;
 
     report->kind = VF2_HYBRID_BRIDGE_TEXTURE_COLOR_PREPARE;
     report->entry_address = VF2_TEXTURE_COLOR_PREPARE_ENTRY;
-    report->exit_address = VF2_TEXTURE_COLOR_PREPARE_EXIT;
+    report->exit_address = cpu->ip;
     report->iterations = UINT64_C(1);
-    report->bytes_written = timer_report.bytes_written;
+    report->bytes_written = timer_report.bytes_written + (child_state != 0u ? 4u : 0u);
     report->recovered_instruction_count =
-        UINT64_C(21) + timer_report.recovered_instruction_count;
+        setup_steps + tail_steps + timer_report.recovered_instruction_count;
     report->recovered_procedure_calls = UINT64_C(1);
     report->recovered_procedure_returns = timer_report.recovered_procedure_returns;
     report->cpu_poststate_applied = 1;
@@ -3356,14 +3359,19 @@ vf2_status execute_texture_convert(
     uint32_t even_address = VF2_TEXTURE_CONVERT_EVEN;
     uint32_t current = 0u;
     uint32_t previous = UINT32_MAX;
-    uint32_t rows = cpu->registers[28];
+    const bool resume_row = cpu->ip == 0x4cf20u;
+    const uint32_t entry = cpu->ip;
+    uint32_t rows = resume_row ? cpu->registers[12] : cpu->registers[28];
     const uint32_t input_rows = rows;
     const uint32_t columns = cpu->registers[29];
     uint32_t repeat_value = 0u;
     uint32_t nibble_value = 0u;
-    uint64_t instructions = UINT64_C(8);
+    uint64_t instructions = resume_row ? 0u : 8u;
     uint64_t changed_pixels = 0u;
     uint64_t pixels = 0u;
+    bool yielded = false;
+    bool check_frame = !resume_row;
+    uint32_t extra_writes = 0u;
     vf2_status status = VF2_OK;
 
     if (cpu->local_frame_depth == 0u || rows == 0u || columns == 0u ||
@@ -3384,19 +3392,77 @@ vf2_status execute_texture_convert(
     if (status != VF2_OK) {
         return status;
     }
-    if (saved_state != 0u || frame_state != 0u || frame_wait != 0u) {
-        return VF2_ERROR_UNSUPPORTED;
+    if (!resume_row && saved_state != 0u) {
+        uint32_t target = 0u;
+        status = vf2_model2a_read_u32(machine, 0x00550164u, &target);
+        if (status != VF2_OK) return status;
+        if (target != 0x4cf20u) return VF2_ERROR_UNSUPPORTED;
+        status = vf2_model2a_write_u32(machine, VF2_TEXTURE_CONVERT_STATE, 0u);
+        if (status != VF2_OK) return status;
+        cpu->registers[16] = 0x005500f8u;
+        instructions = 6u;
+        status = texture_context_restore(machine, cpu, &instructions);
+        if (status != VF2_OK) return status;
+        tw_set_cc(cpu, VF2_I960_COMPARE_LESS);
+        cpu->executed_instructions += instructions;
+        report->kind = VF2_HYBRID_BRIDGE_TEXTURE_COLOR_CONVERT;
+        report->entry_address = entry;
+        report->exit_address = cpu->ip;
+        report->bytes_written = 4u;
+        report->recovered_instruction_count = instructions;
+        report->cpu_poststate_applied = 1;
+        return VF2_OK;
     }
-    cpu->registers[24] = UINT32_MAX;
-    status = vf2_model2a_read_u32(machine, source, &current);
-    if (status != VF2_OK) {
-        return status;
+    if (resume_row) {
+        source = cpu->registers[9];
+        odd_address = cpu->registers[3];
+        even_address = cpu->registers[4];
+        current = cpu->registers[8];
+        previous = cpu->registers[24];
+        repeat_value = cpu->registers[6];
+        nibble_value = cpu->registers[5];
+    } else {
+        cpu->registers[24] = UINT32_MAX;
+        repeat_value = cpu->registers[6];
+        nibble_value = cpu->registers[5];
+        status = vf2_model2a_read_u32(machine, source, &current);
+        if (status != VF2_OK) return status;
     }
 
     while (rows != 0u) {
         uint32_t destination = cpu->registers[27];
         uint32_t remaining = columns;
-        instructions += UINT64_C(12);
+        if (check_frame && (frame_state != 0u || frame_wait != 0u)) {
+            if (frame_state != 0u) {
+                const uint8_t one = 1u;
+                status = vf2_model2a_write(machine, 0x50006du, &one, 1u);
+                if (status != VF2_OK) return status;
+                instructions += 4u;
+                ++extra_writes;
+            } else {
+                instructions += 5u;
+            }
+            cpu->registers[3] = odd_address;
+            cpu->registers[4] = even_address;
+            cpu->registers[5] = nibble_value;
+            cpu->registers[6] = repeat_value;
+            cpu->registers[8] = current;
+            cpu->registers[9] = source;
+            cpu->registers[12] = rows;
+            status = vf2_model2a_write_u32(machine, VF2_TEXTURE_CONVERT_STATE, 1u);
+            if (status == VF2_OK) status = vf2_model2a_write_u32(machine, 0x00550164u, 0x4cf20u);
+            if (status != VF2_OK) return status;
+            cpu->registers[16] = 0x005500f8u;
+            cpu->registers[24] = previous;
+            instructions += 6u;
+            status = texture_context_save(machine, cpu, &instructions);
+            if (status != VF2_OK) return status;
+            extra_writes += 116u;
+            yielded = true;
+            break;
+        }
+        instructions += check_frame ? 12u : 8u;
+        check_frame = true;
         cpu->registers[16] = 0u;
         cpu->registers[27] += cpu->registers[26];
 
@@ -3450,6 +3516,8 @@ vf2_status execute_texture_convert(
             --remaining;
             ++pixels;
         }
+        cpu->registers[10] = destination;
+        cpu->registers[13] = 0u;
         {
             const uint32_t swap = odd_address;
             cpu->registers[16] = swap;
@@ -3462,19 +3530,19 @@ vf2_status execute_texture_convert(
     instructions += UINT64_C(1);
     cpu->registers[24] = previous;
     cpu->executed_instructions += instructions;
-    set_equal_condition(cpu);
+    tw_set_cc(cpu, yielded ? VF2_I960_COMPARE_LESS : VF2_I960_COMPARE_EQUAL);
     status = vf2_i960_cpu_return_procedure(cpu, machine);
     if (status != VF2_OK) {
         return status;
     }
 
     report->kind = VF2_HYBRID_BRIDGE_TEXTURE_COLOR_CONVERT;
-    report->entry_address = VF2_TEXTURE_CONVERT_ENTRY;
+    report->entry_address = entry;
     report->exit_address = cpu->ip;
     report->iterations = pixels;
-    report->rows = input_rows;
+    report->rows = input_rows - rows;
     report->changed_values = changed_pixels;
-    report->bytes_written = (size_t)pixels * 3u;
+    report->bytes_written = (size_t)pixels * 3u + extra_writes;
     report->recovered_instruction_count = instructions;
     report->recovered_procedure_returns = UINT64_C(1);
     report->cpu_poststate_applied = 1;
@@ -3697,6 +3765,7 @@ vf2_status execute_texture_active_prepare_call(
     uint32_t flags = 0u;
     uint32_t stream_word = 0u;
     uint32_t table_index = 0u;
+    uint64_t instructions = 8u;
     vf2_status status = VF2_OK;
 
     if (cpu->local_frame_depth == 0u) {
@@ -3726,47 +3795,42 @@ vf2_status execute_texture_active_prepare_call(
 
     cpu->registers[7] = flags;
     cpu->registers[8] = (uint32_t)(int32_t)(int16_t)raw_count;
-    if ((flags & (UINT32_C(1) << 3u)) != 0u ||
-        (flags & (UINT32_C(1) << 4u)) != 0u ||
-        (int32_t)cpu->registers[8] <= 0) {
+    if ((int32_t)cpu->registers[8] <= 0)
         return VF2_ERROR_UNSUPPORTED;
-    }
     status = vf2_model2a_write_u32(machine, VF2_TEXTURE_ACTIVE_FLAGS, flags);
-    if (status == VF2_OK) {
-        status = vf2_model2a_read_u32(machine, cpu->registers[9], &stream_word);
-    }
-    if (status != VF2_OK) {
-        return status;
-    }
+    if (status != VF2_OK) return status;
 
     cpu->registers[6] = 1u;
-    cpu->registers[18] = stream_word;
-    cpu->registers[24] = (stream_word ^ flags) & UINT32_C(1);
-    table_index = (stream_word & UINT32_C(0xffff)) >> 1u;
-    cpu->registers[16] = table_index;
-    status = read_u16(
-        machine,
-        VF2_TEXTURE_COORD_TABLE + table_index * UINT32_C(4),
-        &raw_x
-    );
-    if (status == VF2_OK) {
-        status = read_u16(
-            machine,
-            VF2_TEXTURE_COORD_TABLE + table_index * UINT32_C(4) + UINT32_C(2),
-            &raw_y
-        );
-    }
-    if (status != VF2_OK) {
-        return status;
+    if ((flags & (1u << 3u)) == 0u) {
+        status = vf2_model2a_read_u32(machine, cpu->registers[9], &stream_word);
+        if (status != VF2_OK) return status;
+        cpu->registers[18] = stream_word;
+        cpu->registers[24] = (stream_word ^ flags) & 1u;
+        table_index = (stream_word & 0xffffu) >> 1u;
+        status = read_u16(machine, VF2_TEXTURE_COORD_TABLE + 4u * table_index, &raw_x);
+        if (status == VF2_OK)
+            status = read_u16(machine, VF2_TEXTURE_COORD_TABLE + 4u * table_index + 2u, &raw_y);
+        if (status != VF2_OK) return status;
+        cpu->registers[16] = stream_word >> 24u;
+        cpu->registers[17] = (stream_word >> 16u) & 0xffu;
+        cpu->registers[22] = raw_x + cpu->registers[16];
+        cpu->registers[23] = raw_y + cpu->registers[17];
+        instructions += 13u;
+    } else {
+        cpu->registers[22] = 0x100u;
+        cpu->registers[23] = 0u;
+        cpu->registers[24] = flags & 1u;
+        instructions += 3u;
     }
 
-    cpu->registers[22] = (uint32_t)(int32_t)(int16_t)raw_x;
-    cpu->registers[23] = (uint32_t)(int32_t)(int16_t)raw_y;
-    cpu->registers[16] = stream_word >> 24u;
-    cpu->registers[17] = (stream_word >> 16u) & UINT32_C(0xff);
-    cpu->registers[22] += cpu->registers[16];
-    cpu->registers[23] += cpu->registers[17];
-
+    if ((flags & (1u << 4u)) != 0u) {
+        const int upper = (flags & (1u << 5u)) != 0u;
+        cpu->registers[22] = 0x300u;
+        cpu->registers[23] = upper ? 0u : 0x80u;
+        cpu->registers[24] = flags & 1u;
+        instructions += upper ? 4u : 5u;
+    }
+    ++instructions;
     status = vf2_i960_cpu_enter_procedure(
         cpu,
         VF2_TEXTURE_ACTIVE_PREPARE_TARGET,
@@ -3775,7 +3839,7 @@ vf2_status execute_texture_active_prepare_call(
     if (status != VF2_OK) {
         return status;
     }
-    cpu->executed_instructions += UINT64_C(22);
+    cpu->executed_instructions += instructions;
 
     report->kind = VF2_HYBRID_BRIDGE_TEXTURE_ACTIVE_PREPARE_CALL;
     report->entry_address = VF2_TEXTURE_ACTIVE_PREPARE_ENTRY;
@@ -3783,7 +3847,7 @@ vf2_status execute_texture_active_prepare_call(
     report->iterations = UINT64_C(1);
     report->changed_values = UINT64_C(1);
     report->bytes_written = 4u;
-    report->recovered_instruction_count = UINT64_C(22);
+    report->recovered_instruction_count = instructions;
     report->recovered_procedure_calls = UINT64_C(1);
     report->cpu_poststate_applied = 1;
     return VF2_OK;

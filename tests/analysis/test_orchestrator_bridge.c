@@ -2840,6 +2840,42 @@ static void test_game_threshold_evaluate(void)
 }
 
 
+static void test_color_convert_yield_resume(void)
+{
+    vf2_model2a machine = {0};
+    vf2_i960_cpu cpu;
+    vf2_hybrid_bridge_report report = {0};
+    const uint32_t target = 0x00552000u;
+    const uint8_t waiting = 1u, ready = 0u;
+    uint32_t state = 0u;
+
+    CHECK(vf2_model2a_initialize(&machine) != 0);
+    if (!machine.work_ram) return;
+    CHECK(vf2_model2a_write(&machine, 0x0050008cu, &waiting, 1u) == VF2_OK);
+    CHECK(vf2_model2a_write_u32(&machine, 0x0055c2ecu, 0x11223344u) == VF2_OK);
+    CHECK(vf2_model2a_write_u32(&machine, target, 0xa5a5a5a5u) == VF2_OK);
+    enter_parent(&cpu, 0x4ce88u);
+    cpu.registers[27] = target;
+    cpu.registers[28] = 1u;
+    cpu.registers[29] = 1u;
+    CHECK(vf2_hybrid_post_frame_bridge_execute(&machine, &cpu, &report) == VF2_OK);
+    CHECK(report.recovered_instruction_count == 74u && report.rows == 0u);
+    CHECK(vf2_model2a_read_u32(&machine, 0x005500f4u, &state) == VF2_OK && state == 1u);
+    CHECK(read_test_u16(&machine, target) == 0xa5a5u);
+
+    CHECK(vf2_model2a_write(&machine, 0x0050008cu, &ready, 1u) == VF2_OK);
+    enter_parent(&cpu, 0x4ce88u);
+    cpu.registers[28] = 1u;
+    cpu.registers[29] = 1u;
+    CHECK(vf2_hybrid_post_frame_bridge_execute(&machine, &cpu, &report) == VF2_OK);
+    CHECK(cpu.ip == 0x4cf20u && report.recovered_instruction_count == 62u);
+    CHECK(vf2_hybrid_post_frame_bridge_execute(&machine, &cpu, &report) == VF2_OK);
+    CHECK(cpu.ip == 0x1004u && report.rows == 1u);
+    CHECK(read_test_u16(&machine, target) == (uint16_t)(0x11223344u | (0x11223344u >> 12u)));
+    CHECK(vf2_model2a_read_u32(&machine, 0x005500f4u, &state) == VF2_OK && state == 0u);
+    vf2_model2a_shutdown(&machine);
+}
+
 static void test_active_prepare_dispatch(void)
 {
     vf2_model2a machine;
@@ -2925,7 +2961,7 @@ static void test_active_prepare_dispatch(void)
     CHECK(cpu.registers[17] == UINT32_C(0x34));
     CHECK(cpu.registers[18] == stream_word);
     CHECK(cpu.registers[22] == UINT32_C(28));
-    CHECK(cpu.registers[23] == UINT32_C(49));
+    CHECK(cpu.registers[23] == UINT32_C(65585)); /* ROM LDOS zero-extends y. */
     CHECK(cpu.registers[24] == 0u);
     CHECK(cpu.arithmetic_control == (arithmetic_before & ~UINT32_C(7)));
     CHECK(cpu.compare_result == VF2_I960_COMPARE_NONE);
@@ -3589,6 +3625,7 @@ int main(void)
     test_color_prepare_dispatch();
     test_word_prepare_dispatch();
     test_tree_dispatch();
+    test_color_convert_yield_resume();
     test_active_prepare_dispatch();
     test_record_advance_dispatch();
     test_final_status_zero_counter_return();

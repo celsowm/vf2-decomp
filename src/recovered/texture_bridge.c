@@ -176,6 +176,21 @@ vf2_status vf2_hybrid_post_frame_bridge_execute(
             machine, cpu, &local_report
         );
         break;
+    case 0x4cdd0u:
+        if (cpu->local_frame_depth == 0u) break;
+        status = vf2_i960_cpu_enter_procedure(cpu, VF2_TEXTURE_CONVERT_ENTRY,
+                                             VF2_TEXTURE_CONVERT_POST_ENTRY);
+        if (status == VF2_OK) {
+            ++cpu->executed_instructions;
+            local_report.kind = VF2_HYBRID_BRIDGE_TEXTURE_CONVERT_LOOP;
+            local_report.entry_address = 0x4cdd0u;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count = 1u;
+            local_report.recovered_procedure_calls = 1u;
+            local_report.cpu_poststate_applied = 1;
+        }
+        break;
+    case 0x4cf20u:
     case VF2_TEXTURE_CONVERT_ENTRY:
         status = execute_texture_convert(machine, cpu, &local_report);
         break;

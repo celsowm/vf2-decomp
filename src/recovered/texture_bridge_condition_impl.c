@@ -277,10 +277,12 @@ vf2_status vf2_hybrid_bridge_apply_condition_poststate(
     } else if (entry == VF2_TEXTURE_ACTIVE_PREPARE_ENTRY &&
                cpu->ip == VF2_TEXTURE_ACTIVE_PREPARE_TARGET) {
         const uint32_t bits45 = (UINT32_C(1) << 4u) | (UINT32_C(1) << 5u);
+        const uint32_t selected_flags = cpu->local_frame_depth ?
+            cpu->local_frames[cpu->local_frame_depth - 1u].registers[7] : entry_r7;
 
         set_compare_result(
             cpu,
-            (entry_r7 & bits45) == bits45
+            (selected_flags & bits45) == bits45
                 ? VF2_I960_COMPARE_EQUAL
                 : VF2_I960_COMPARE_NONE
         );
