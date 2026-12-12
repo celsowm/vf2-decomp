@@ -473,6 +473,38 @@ static void check_stage_two_wrapper_prefix(vf2_i960_cpu *reference_cpu,
         if (failures == 0) {
             CHECK(vf2_native_differential_run_until(
                 &reference_machine, reference_cpu, &native_machine, native_cpu,
+                state, 0x1f6fcu, 1u, &report) == VF2_OK);
+            CHECK(report.reached_stop && report.diff.equal);
+            CHECK(native_cpu->interpreted_instructions == interpreted);
+        }
+        if (failures == 0) {
+            CHECK(vf2_native_differential_run_until(
+                &reference_machine, reference_cpu, &native_machine, native_cpu,
+                state, 0x1d4d8u, 3u, &report) == VF2_OK);
+            CHECK(report.reached_stop && report.diff.equal);
+            CHECK(native_cpu->interpreted_instructions == interpreted);
+        }
+        if (failures == 0) {
+            CHECK(vf2_native_differential_run_until(
+                &reference_machine, reference_cpu, &native_machine, native_cpu,
+                state, 0x1d660u, 1u, &report) == VF2_OK);
+            CHECK(report.reached_stop && report.diff.equal);
+            CHECK(native_cpu->interpreted_instructions == interpreted);
+        }
+        if (failures == 0) {
+            CHECK(vf2_native_differential_run_until(
+                &reference_machine, reference_cpu, &native_machine, native_cpu,
+                state, 0x10dccu, 1u, &report) == VF2_OK);
+            CHECK(report.reached_stop && report.diff.equal);
+            CHECK(report.reference_instructions_executed > 8000u);
+            CHECK(native_cpu->interpreted_instructions == interpreted);
+            if (failures == 0)
+                printf("stage-two camera: %llu C instructions in the scene pass\n",
+                       (unsigned long long)report.reference_instructions_executed);
+        }
+        if (failures == 0) {
+            CHECK(vf2_native_differential_run_until(
+                &reference_machine, reference_cpu, &native_machine, native_cpu,
                 state, 0x2b1f8u, 128u, &report) == VF2_OK);
             CHECK(report.reached_stop && report.diff.equal);
         }

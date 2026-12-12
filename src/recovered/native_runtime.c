@@ -6162,9 +6162,11 @@ static int active_camera_needs_diagnostic(vf2_model2a *machine, const vf2_i960_c
 
     return machine != NULL && cpu != NULL &&
            ((cpu->ip == VF2_NATIVE_CAMERA_RECURRING_ENTRY && cpu->local_frame_depth == 2u) ||
-            (cpu->ip == 0x1f244u && cpu->local_frame_depth == 3u &&
+            ((cpu->ip == 0x1f244u || cpu->ip == 0x1f248u) && cpu->local_frame_depth == 3u &&
              cpu->local_frames[2].registers[2] == 0x1d4d8u) ||
-            ((cpu->ip == 0x1f4d8u || cpu->ip == 0x1f5b8u || cpu->ip == 0x1f6fcu) &&
+            ((cpu->ip == 0x1d4d8u || cpu->ip == 0x1d660u) && cpu->local_frame_depth == 2u) ||
+            ((cpu->ip == 0x1f4d8u || cpu->ip == 0x1f5b8u || cpu->ip == 0x1f6fcu ||
+              cpu->ip == 0x1f804u) &&
              cpu->local_frame_depth == 4u && cpu->local_frames[3].registers[2] == 0x1f248u &&
              cpu->local_frames[2].registers[2] == 0x1d4d8u)) &&
            cpu->registers[29] == 0x00515400u &&
@@ -7256,7 +7258,21 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             status = fr_active_camera_heading(machine, cpu);
         else if (cpu->ip == 0x1f4d8u)
             status = fr_active_camera_allowance(machine, cpu);
-        else
+        else if (cpu->ip == 0x1f5b8u)
+            status = fr_active_camera_rotate(machine, cpu);
+        else if (cpu->ip == 0x1f6fcu)
+            status = fr_active_camera_view_targets(machine, cpu);
+        else if (cpu->ip == 0x1f804u)
+            status = fr_active_camera_frame(machine, cpu);
+        else if (cpu->ip == 0x1d4d8u)
+            status = fr_active_camera_environment(machine, cpu);
+        else if (cpu->ip == 0x1d660u)
+            status = fr_active_camera_scene(machine, cpu);
+        else if (cpu->ip == 0x1f248u) {
+            status = vf2_i960_cpu_return_procedure(cpu, machine);
+            if (status == VF2_OK)
+                ++cpu->executed_instructions;
+        } else
             status = fr_active_camera_prefix(machine, cpu);
         if (status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before) {
             status = execute_second_scheduler_wrapper_interpreter(machine, cpu, &local_report);

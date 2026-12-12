@@ -38,22 +38,27 @@ static int fighter_supported(fr_ctx *x, uint32_t fighter)
            (fr_ld(x, fighter) & (UINT32_C(1) << 25u)) == 0u && fr_ld(x, fighter + 0x5f0u) == 0u;
 }
 
+static int camera_scene_supported(fr_ctx *x)
+{
+    const uint32_t profile = features(x);
+
+    return (profile & ((1u << 3u) | (1u << 4u) | (1u << 5u))) == 0u &&
+        fr_stage_supported(x) &&
+        (fr_ld(x, UINT32_C(0x00508060)) & (UINT32_C(1) << 28u)) == 0u &&
+        (fr_ld(x, UINT32_C(0x00500068)) & (UINT32_C(1) << 25u)) == 0u && fr_objects_idle(x) &&
+        fighter_supported(x, fr_ld(x, FIGHTER_1)) && fighter_supported(x, fr_ld(x, FIGHTER_2)) &&
+        x->status == VF2_OK;
+}
+
 int fr_camera_control_supported(fr_ctx *x)
 {
     const uint32_t task = TASK(x);
-    const uint32_t profile = features(x);
     const uint32_t mode = fr_ldob(x, task + 0x40u);
-    int supported = 0;
 
-    supported = (fr_ld(x, task) & (1u << 6u)) == 0u &&
-                ((mode == CAMERA_SCRIPT_MODE && fr_camera_script_supported(x)) ||
-                 (mode == CAMERA_SCRIPT_START_MODE && fr_camera_script_start_supported(x)) ||
-                 mode == CAMERA_VICTORY_MODE) &&
-                (profile & ((1u << 3u) | (1u << 4u) | (1u << 5u))) == 0u && fr_stage_supported(x) &&
-                (fr_ld(x, UINT32_C(0x00508060)) & (UINT32_C(1) << 28u)) == 0u &&
-                (fr_ld(x, UINT32_C(0x00500068)) & (UINT32_C(1) << 25u)) == 0u && fr_objects_idle(x) &&
-                fighter_supported(x, fr_ld(x, FIGHTER_1)) && fighter_supported(x, fr_ld(x, FIGHTER_2));
-    return supported && x->status == VF2_OK;
+    return (fr_ld(x, task) & (1u << 6u)) == 0u &&
+           ((mode == CAMERA_SCRIPT_MODE && fr_camera_script_supported(x)) ||
+            (mode == CAMERA_SCRIPT_START_MODE && fr_camera_script_start_supported(x)) ||
+            mode == CAMERA_VICTORY_MODE) && camera_scene_supported(x);
 }
 
 /* Appends one halfword to the transform ring and sends the command that
@@ -372,10 +377,11 @@ static int task_bit(fr_ctx *x, uint32_t bit)
 }
 
 /* 0x1d458 camera_control, the in-fight frame. */
+static void camera_scene(fr_ctx *x);
+
 void fr_camera_control_1d458(fr_ctx *x)
 {
     const uint32_t task = TASK(x);
-    uint32_t mode = 0u;
 
     fr_n(x, 3u);
     if (fr_bit(x, 6u, fr_ld(x, task))) {
@@ -432,7 +438,16 @@ void fr_camera_control_1d458(fr_ctx *x)
     fr_n(x, 17u);
     fr_call(x, UINT32_C(0x0001fc00), fr_send_lay_realtime_1fc00);
     fr_st(x, task, fr_ld(x, task) & ~UINT32_C(1));
-    fr_n(x, 7u);
+    fr_n(x, 3u);
+    camera_scene(x);
+}
+
+static void camera_scene(fr_ctx *x)
+{
+    const uint32_t task = TASK(x);
+    uint32_t mode;
+
+    fr_n(x, 4u);
     if (fr_bit(x, 3u, features(x))) {
         fr_unsupported(x);
         return;
@@ -561,4 +576,17 @@ void fr_camera_control_1d458(fr_ctx *x)
         blob(x, task + 0x1e4u);
     }
     link_list(x, UINT32_C(0x0050186c));
+}
+
+
+/* Active fight joins the same scene builder after composing its camera.
+ * Preflight before geometry FIFO writes, as with the intro and victory. */
+vf2_status fr_active_camera_scene(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+
+    if (machine == NULL || cpu == NULL || cpu->ip != 0x1d660u ||
+        cpu->local_frame_depth != 2u || !camera_scene_supported(&x))
+        return VF2_ERROR_UNSUPPORTED;
+    return fr_run_entered(machine, cpu, camera_scene);
 }
