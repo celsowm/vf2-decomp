@@ -15,8 +15,9 @@
  * It then follows the select screen for about 64 more frames (7667
  * blocks / 3.34M instructions) until the select timer reaches zero and
  * the handler forces a pick and the fight starts; the run then follows
- * the first two fight frames, including both hair tasks, up to the
- * round setup that the next frame's dispatcher starts.
+ * the first two fight frames, including both hair tasks, and the round
+ * setup that the next frame's dispatcher starts, up to that frame's
+ * first fighter task.
  */
 
 #include <stdio.h>
@@ -32,9 +33,10 @@
 #include "vf2/status.h"
 
 #define FINAL_CLUSTER UINT32_C(0x00009ff8)
-#define EXPECTED_TIMER_BLOCKS ((size_t)7759u)
-#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3469545)
-#define FRAME_DISPATCH UINT32_C(0x0000a6c0)
+#define EXPECTED_TIMER_BLOCKS ((size_t)7760u)
+#define EXPECTED_TIMER_INSTRUCTIONS UINT64_C(3695389)
+#define SCHEDULER_STEP UINT32_C(0x0000a010)
+#define SECOND_SCHEDULER UINT32_C(0x00010d54)
 
 static int failures = 0;
 
@@ -133,9 +135,12 @@ int main(int argc, char **argv)
      * task: the next script step and the whole in-fight draw (stage,
      * fighters, shadows, extras), translated in fight_frame_*.c, then the
      * hair setup (osage_init, 0x640f4) and the hair draw (osage_dsp,
-     * 0x6428c) of both fighters, translated in fight_frame_osage.c. The
-     * run ends in the next 0x9ff8 cluster, where the frame dispatcher
-     * (0xa6c0) reaches the round setup (selector 9 phase 2, 0xd94c),
+     * 0x6428c) of both fighters, translated in fight_frame_osage.c. In the
+     * next 0x9ff8 cluster the frame dispatcher (0xa6c0) runs the round
+     * setup (selector 9 phase 2, 0xd94c, about 225k instructions:
+     * descriptors, round sounds, stage data load), translated in
+     * fight_frame_round.c. The run ends at the scheduler that follows,
+     * whose first task is now the round-start fighter routine 0x1b9ac,
      * which is not translated yet and must refuse. */
     memset(&report, 0, sizeof(report));
     status = vf2_native_differential_run_until(
@@ -160,18 +165,24 @@ int main(int argc, char **argv)
     CHECK(report.blocks_compared == EXPECTED_TIMER_BLOCKS);
     CHECK(report.reference_instructions_executed ==
           EXPECTED_TIMER_INSTRUCTIONS);
-    CHECK(report.final_reference_address == FINAL_CLUSTER);
-    CHECK(report.final_native_address == FRAME_DISPATCH);
+    CHECK(report.final_reference_address == SCHEDULER_STEP);
+    CHECK(report.final_native_address == SECOND_SCHEDULER);
     {
         uint32_t timer = 1u;
         uint8_t selector = 0u;
+        uint8_t phase = 0u;
 
+        /* The round setup steps the timer once more (0xf0d8) and moves
+         * selector 9 on to phase 3. */
         CHECK(vf2_model2a_read_u32(&reference_machine, UINT32_C(0x00500024),
                                    &timer) == VF2_OK);
-        CHECK(timer == 0u);
+        CHECK(timer == UINT32_MAX);
         CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x0050002a),
                                &selector, sizeof(selector)) == VF2_OK);
         CHECK(selector == UINT8_C(9));
+        CHECK(vf2_model2a_read(&reference_machine, UINT32_C(0x00500030),
+                               &phase, sizeof(phase)) == VF2_OK);
+        CHECK(phase == UINT8_C(3));
     }
 
     vf2_model2a_shutdown(&reference_machine);
