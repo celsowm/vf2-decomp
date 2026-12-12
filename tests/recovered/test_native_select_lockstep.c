@@ -795,6 +795,7 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
     vf2_i960_snapshot opening;
     vf2_native_runtime_state state;
     uint64_t interpreted_before;
+    const uint32_t saved_input = native_machine.input;
     const char *const name = route == 0u ? "idle" : route == 1u ? "kick" : "advance-kick";
     unsigned frame = 0u;
     unsigned results = 0u;
@@ -853,6 +854,7 @@ static void check_stage_two_strict_route(const vf2_i960_cpu *reference_cpu,
 
 restore:
     vf2_tgp_fighter_detach(&fighter_device);
+    CHECK(vf2_model2a_set_input(&native_machine, saved_input) == VF2_OK);
     CHECK(vf2_i960_snapshot_restore(&opening, native_cpu, &native_machine) == VF2_OK);
     CHECK(vf2_tgp_lle_attach(&devices[1], &native_machine) == VF2_OK);
 done:
