@@ -351,9 +351,8 @@ vf2_status vf2_hybrid_bridge_apply_condition_poststate(
                machine->main_rom != NULL) {
         set_compare_result(cpu, VF2_I960_COMPARE_EQUAL);
     } else if (entry == VF2_MAIN_POST_TIMER_ENTRY &&
-               cpu->ip == VF2_MAIN_CLEAR_PREFIX_ENTRY &&
-               machine->main_rom != NULL) {
-        set_compare_result(cpu, VF2_I960_COMPARE_EQUAL);
+               cpu->ip == VF2_MAIN_CLEAR_PREFIX_ENTRY) {
+        /* Left by the 0x112f8 counter advance (0x113e0 compare). */
     } else if (entry == VF2_MAIN_CLEAR_PREFIX_ENTRY &&
                cpu->ip == VF2_MAIN_FINAL_CLUSTER_ENTRY &&
                machine->main_rom != NULL) {
@@ -372,9 +371,8 @@ vf2_status vf2_hybrid_bridge_apply_condition_poststate(
                machine->main_rom != NULL) {
         set_compare_result(cpu, VF2_I960_COMPARE_NONE);
     } else if (entry == VF2_INTERRUPT_PLAYER_LAYER_ENTRY &&
-               cpu->ip == VF2_INTERRUPT_GAME_INPUT_ENTRY &&
-               machine->main_rom != NULL) {
-        set_compare_result(cpu, VF2_I960_COMPARE_GREATER);
+               cpu->ip == VF2_INTERRUPT_GAME_INPUT_ENTRY) {
+        /* The 0x23f6c video commit leaves its own 0x240d8 compare. */
     } else if (entry == VF2_INTERRUPT_GAME_INPUT_ENTRY &&
                cpu->ip == VF2_INTERRUPT_GAME_STATE_ENTRY &&
                machine->main_rom != NULL) {

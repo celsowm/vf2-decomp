@@ -359,6 +359,10 @@ vf2_status execute_video_layer_commit(
         );
     }
     if (status == VF2_OK) {
+        /* 0x240d8 cmpobne 3, r3 (r3 = byte 0x0050002b) is the last
+         * compare before the RET at 0x24154, so the caller sees its
+         * condition code (attract and select screens differ here). */
+        set_unsigned_condition(cpu, UINT32_C(3), (uint32_t)frame_mode);
         status = finish_recovered_procedure(machine, cpu, UINT64_C(40));
     }
     if (status != VF2_OK) {

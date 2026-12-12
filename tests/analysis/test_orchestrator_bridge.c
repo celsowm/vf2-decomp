@@ -513,7 +513,8 @@ static void test_frame_counter_and_phase(void)
     CHECK(report.recovered_instruction_count == UINT64_C(21));
     CHECK(vf2_model2a_read_u32(&machine, UINT32_C(0x0050d000), &counter) == VF2_OK);
     CHECK(counter == UINT32_C(2));
-    CHECK(cpu.compare_result == VF2_I960_COMPARE_GREATER);
+    /* 0x113e0 CMPOBE 0, (mode & 0xcffc0) with mode 1: equal. */
+    CHECK(cpu.compare_result == VF2_I960_COMPARE_EQUAL);
 
     CHECK(vf2_model2a_write_u32(&machine, UINT32_C(0x0050002c), UINT32_C(0x00010000)) == VF2_OK);
     CHECK(vf2_model2a_write_u32(&machine, UINT32_C(0x0050d000), UINT32_C(9)) == VF2_OK);
@@ -526,7 +527,8 @@ static void test_frame_counter_and_phase(void)
     CHECK(report.recovered_instruction_count == UINT64_C(5));
     CHECK(report.recovered_procedure_returns == UINT64_C(1));
     CHECK(report.bytes_written == 0u);
-    CHECK(cpu.compare_result == VF2_I960_COMPARE_GREATER);
+    /* 0x11308 CMPOBNE 0, (mode & 0x30000): 0 is less. */
+    CHECK(cpu.compare_result == VF2_I960_COMPARE_LESS);
     CHECK(vf2_model2a_read_u32(&machine, UINT32_C(0x0050d000), &counter) == VF2_OK);
     CHECK(counter == UINT32_C(9));
 
