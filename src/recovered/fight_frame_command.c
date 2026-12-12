@@ -248,7 +248,7 @@ static cm_pattern_result cm_walk_pattern(fr_ctx *x, const cm_regs *r,
                         (((pattern_input == 1u || pattern_input == 2u) && FR_G(x, 4) == 0x346b8u) ||
                          (pattern_input == 1u && FR_G(x, 4) == 0x349d7u))) ||
                        (FR_G(x, 7) == 0x00512980u &&
-                        (((pattern_input == 1u || pattern_input == 2u || pattern_input == 4u) && FR_G(x, 4) == 0x36004u) ||
+                        (((pattern_input == 1u || pattern_input == 2u || pattern_input == 4u || pattern_input == 6u) && FR_G(x, 4) == 0x36004u) ||
                          (pattern_input == 1u && (FR_G(x, 4) == 0x36220u || FR_G(x, 4) == 0x3624eu)) ||
                          (pattern_input == 2u && (FR_G(x, 4) == 0x3615au || FR_G(x, 4) == 0x362b0u || FR_G(x, 4) == 0x363e6u || FR_G(x, 4) == 0x364a9u || FR_G(x, 4) == 0x364e1u)))))) ||
         fr_ldob(x, 0x00500054u) != 2u || (phase != 9u && phase != 13u && phase != 14u) ||

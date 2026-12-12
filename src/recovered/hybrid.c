@@ -31048,8 +31048,9 @@ coli_float_tail:
                 if (g0_out != NULL) *g0_out = g0;
                 /* The shared default omits the two sound-event calls on
                  * this route. Damage adds its own call and tally call. */
-                if (calls_out != NULL) *calls_out += 4u;
-                if (rets_out != NULL) *rets_out += 4u;
+                const unsigned extra_calls = skip_to_float && (flags_g8 & 0x2000u) ? 2u : 4u;
+                if (calls_out != NULL) *calls_out += extra_calls;
+                if (rets_out != NULL) *rets_out += extra_calls;
                 if (cc_out != NULL) *cc_out = r11 >= 40u ?
                     VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_GREATER;
             } else {
