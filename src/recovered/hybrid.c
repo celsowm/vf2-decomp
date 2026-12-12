@@ -26942,10 +26942,11 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
     if (scan != 0u) return false;
     if (attacker == 0x00510980u && move == 0x0012u && (state == 0x103u || state == 0x20004u))
         return hp_scale == 12u;
-    if (attacker == 0x00512980u && move == 0x01f9u && state == 0x5u)
+    if (attacker == 0x00512980u && ((move == 0x01f9u && state == 0x5u) ||
+                                     (move == 0x01f8u && state == 0x103u)))
         return hp_scale == 10u;
     return hp_scale == 30u &&
-           ((attacker == 0x00510980u && move == 0x02e2u && (state == 0x103u || state == 0x121u || state == 0x200u)) ||
+           ((attacker == 0x00510980u && move == 0x02e2u && (state == 0x103u || state == 0x121u || state == 0x200u || state == 0x5u)) ||
             (attacker == 0x00512980u && move == 0x0201u && state == 0x5u));
 }
 
@@ -31125,6 +31126,11 @@ coli_float_tail:
          (scan821 == 0u && (flags_g8 == 0x20004u || flags_g8 == 0x200u)))) {
         /* The measured recoil branches share the damage data path but
          * take one fewer instruction through the caller return. */
+        --body;
+    }
+    if (measured_stage_two && g7 == 0x00510980u && scan821 == 0u &&
+        flags_g8 == 5u && r8 == 34u) {
+        /* Guarded second-round recoil takes the quick-strike join. */
         --body;
     }
     if (bit16_scan4_path != 0) {
