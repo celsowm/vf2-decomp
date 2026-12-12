@@ -79,6 +79,30 @@ static void test_fight_hud(void)
     CHECK(pixels[1] == 0xff123456u && pixels[3] == 0xff123456u);
 }
 
+static void test_fight_backdrop(void)
+{
+    static uint8_t tile[0x100000u], palette[0x2000u], translation[0xc000u];
+    uint32_t pixel[2] = {0x112233u, 0x112233u};
+    /* Plane 2 selects character 1, with one opaque green pixel and one
+     * clear pixel. The clear pixel selects the fallback plane's red pen 2. */
+    tile[0x4000u] = 1u;
+    tile[0x6000u] = 2u;
+    tile[0x80021u] = 0x10u;
+    tile[0x80041u] = 0x22u;
+    palette[2u] = 0xe0u; palette[3u] = 3u;
+    palette[4u] = 31u;
+    translation[2u * (0x2040u + (31u << 8u))] = 255u;
+    translation[2u * (0x0040u + (31u << 8u))] = 255u;
+    CHECK(vf2_tile_draw_fight_backdrop(tile, sizeof(tile), palette, sizeof(palette),
+        translation, sizeof(translation), pixel, 2u, 1u) == VF2_OK);
+    CHECK(pixel[0] == 0xff00ff00u && pixel[1] == 0xffff0000u);
+    tile[0xa00du] = 0x80u; /* plane 2 disabled */
+    pixel[0] = 0x112233u;
+    CHECK(vf2_tile_draw_fight_backdrop(tile, sizeof(tile), palette, sizeof(palette),
+        translation, sizeof(translation), pixel, 2u, 1u) == VF2_OK);
+    CHECK(pixel[0] == 0x112233u);
+}
+
 static void test_font(const char *rom_dir)
 {
     uint8_t *main_data = NULL;
@@ -244,6 +268,7 @@ int main(int argc, char **argv)
 {
     test_guards();
     test_fight_hud();
+    test_fight_backdrop();
     if (argc >= 2) {
         test_font(argv[1]);
     }

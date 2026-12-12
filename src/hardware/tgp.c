@@ -1,5 +1,6 @@
 #include "vf2/tgp.h"
 #include "tgp_sqrt.h"
+#include "vf2/texture_link.h"
 
 #include <string.h>
 #include <math.h>
@@ -811,6 +812,257 @@ static vf2_tgp_vertex geometry_transform_point(
     return result;
 }
 
+typedef struct geometry_material {
+    const vf2_tgp_materials *memory;
+    vf2_texture_header header;
+    float u[4], v[4];
+    uint32_t shades[128];
+    int checker;
+} geometry_material;
+
+static uint16_t geometry_word16(const uint8_t *data, size_t bytes, size_t word)
+{
+    if (!data || word >= bytes / 2u) return 0u;
+    return (uint16_t)(data[word * 2u] | ((uint16_t)data[word * 2u + 1u] << 8u));
+}
+
+static int geometry_texture_word(const vf2_tgp_materials *m, uint32_t ptr, uint16_t *value)
+{
+    if (ptr & 0x800000u) {
+        *value = m->parameter_ram[ptr & 0xffffu];
+        return 1;
+    }
+    const size_t words = m->texture_rom_size / 2u;
+    if (!m->texture_rom || words == 0u) return 0;
+    *value = geometry_word16(m->texture_rom, m->texture_rom_size, (ptr & 0x7fffffu) % words);
+    return 1;
+}
+
+static uint32_t geometry_monitor_gamma(uint32_t value)
+{
+    return value > 64u ? (value - 64u) * 255u / 191u : 0u;
+}
+
+static uint32_t geometry_color(const vf2_tgp_materials *m, uint16_t bgr, uint32_t shade)
+{
+    uint32_t rgb = 0xff000000u;
+    for (unsigned channel = 0u; channel < 3u; ++channel) {
+        const uint32_t value = ((uint32_t)bgr >> (5u * channel)) & 31u;
+        const uint16_t color = geometry_word16(m->translation, m->translation_size,
+                                              channel * 0x2000u + value * 0x100u + shade);
+        const uint32_t output = geometry_monitor_gamma(color & 0xffu);
+        rgb |= output << (16u - 8u * channel);
+    }
+    return rgb;
+}
+
+static unsigned geometry_light(const vf2_tgp *tgp, uint32_t attr,
+                               const float *normal, vf2_tgp_vertex point)
+{
+    const unsigned index = (attr >> 18u) & 31u;
+    const vf2_tgp_materials *m = tgp->materials;
+    /* A checkpoint starts after earlier display lists; until a new
+     * parameter is observed, show the material under full illumination. */
+    if (!(m->lighting_loaded & (1u << index))) return 255u;
+    const uint32_t parameter = m->lighting[index];
+    const float *a = tgp->geometry_matrix.values;
+    const float nx = a[0] * normal[0] + a[4] * normal[1] + a[8] * normal[2];
+    const float ny = a[1] * normal[0] + a[5] * normal[1] + a[9] * normal[2];
+    const float nz = a[2] * normal[0] + a[6] * normal[1] + a[10] * normal[2];
+    const float px = a[0] * point.x + a[4] * point.y + a[8] * point.z + a[12];
+    const float py = a[1] * point.x + a[5] * point.y + a[9] * point.z + a[13];
+    const float pz = a[2] * point.x + a[6] * point.y + a[10] * point.z + a[14];
+    const float light = nx * m->light[0] + ny * m->light[1] + nz * m->light[2];
+    const float visible = nx * px + ny * py + nz * pz;
+    const float diffuse = light * visible < 0.0f ? 0.0f : fabsf(light);
+    const float level = diffuse * (float)(parameter & 255u) + (float)((parameter >> 8u) & 255u);
+    return isfinite(level) ? (unsigned)fminf(255.0f, fmaxf(0.0f, level)) : 0u;
+}
+
+static int geometry_load_material(vf2_tgp *tgp, geometry_material *out,
+                                  uint32_t uv, uint32_t th, unsigned count,
+                                  uint32_t attr, const float *normal,
+                                  vf2_tgp_vertex point)
+{
+    const vf2_tgp_materials *m = tgp->materials;
+    uint16_t words[4];
+    out->memory = m;
+    if (!m || !m->palette || !m->translation || !m->luma) return 0;
+    for (unsigned i = 0u; i < 4u; ++i)
+        if (!geometry_texture_word(m, th + i, &words[i])) return 0;
+    vf2_texture_header_decode(words, &out->header);
+    out->checker = (words[0] & 0x8000u) != 0u;
+    if ((out->header.renderer & 2u) &&
+        (!m->sheet[out->header.sheet] || m->sheet_size[out->header.sheet] == 0u))
+        return 0;
+    const unsigned lighting = geometry_light(tgp, attr, normal, point);
+    const uint16_t color = geometry_word16(m->palette, m->palette_size,
+                                          out->header.color_base + 0x1000u);
+    const unsigned shades = (out->header.renderer & 2u) ? 128u : 1u;
+    for (unsigned i = 0u; i < shades; ++i) {
+        size_t address = ((out->header.luma_base + i) & 0x7fffu) * 4u;
+        uint32_t shade = lighting >> 2u;
+        if ((out->header.renderer & 2u) && address < m->luma_size)
+            shade = ((uint32_t)m->luma[address] * lighting) >> 8u;
+        out->shades[i] = geometry_color(m, color, shade < 64u ? shade : 63u);
+    }
+    /* Hardware point order is the old second point, old first point,
+     * first new point, second new point. */
+    static const unsigned order[4] = {1u, 0u, 2u, 3u};
+    for (unsigned i = 0u; i < count; ++i) {
+        uint16_t x, y;
+        if (!geometry_texture_word(m, uv + i * 2u, &y) ||
+            !geometry_texture_word(m, uv + i * 2u + 1u, &x)) return 0;
+        out->u[order[i]] = vf2_texture_uv_texels(x);
+        out->v[order[i]] = vf2_texture_uv_texels(y);
+    }
+    return 1;
+}
+
+typedef struct geometry_uv_point {
+    float x, y, z, u, v;
+} geometry_uv_point;
+
+static geometry_uv_point geometry_near_intersect(geometry_uv_point a, geometry_uv_point b)
+{
+    const float t = (0.001f - a.z) / (b.z - a.z);
+    return (geometry_uv_point){a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), 0.001f,
+                               a.u + t * (b.u - a.u), a.v + t * (b.v - a.v)};
+}
+
+typedef struct geometry_texel_axis {
+    uint32_t lo, hi;
+    float mix;
+} geometry_texel_axis;
+
+static geometry_texel_axis geometry_filter_axis(float at, uint32_t span, int mirror, int wrap)
+{
+    if (mirror) {
+        const float period = (float)(span * 2u);
+        at = fmodf(at, period);
+        if (at < 0.0f) at += period;
+        if (at >= (float)span) at = period - at;
+    }
+    const float left = floorf(at - 0.5f);
+    const uint32_t mask = span - 1u;
+    geometry_texel_axis axis = {(uint32_t)(int32_t)left & mask, 0u, at - 0.5f - left};
+    axis.hi = (axis.lo + 1u) & mask;
+    if (!wrap && axis.hi == 0u) {
+        if (axis.mix >= 0.5f) axis.lo = 0u;
+        else axis.hi = axis.lo;
+    }
+    return axis;
+}
+
+static int geometry_sample_material(const geometry_material *mat, float u, float v)
+{
+    const vf2_texture_header *h = &mat->header;
+    const geometry_texel_axis x = geometry_filter_axis(u, h->tex_width, h->mirror_x, h->wrap_x);
+    const geometry_texel_axis y = geometry_filter_axis(v, h->tex_height, h->mirror_y, h->wrap_y);
+    const uint32_t xs[2] = {x.lo, x.hi}, ys[2] = {y.lo, y.hi};
+    const float xw[2] = {1.0f - x.mix, x.mix}, yw[2] = {1.0f - y.mix, y.mix};
+    const uint8_t *const sheet = mat->memory->sheet[h->sheet];
+    const size_t bytes = mat->memory->sheet_size[h->sheet];
+    const int cutout = (h->renderer & 1u) != 0u;
+    float luma = 0.0f, alpha = 0.0f;
+    for (unsigned j = 0u; j < 2u; ++j)
+        for (unsigned i = 0u; i < 2u; ++i) {
+            const uint8_t pen = vf2_texture_sheet_texel(sheet, bytes,
+                (h->tex_x + xs[i]) & 2047u, (h->tex_y + ys[j]) & 1023u);
+            if (!cutout || pen != 15u) {
+                const float weight = xw[i] * yw[j];
+                luma += (float)(pen * 8u) * weight;
+                alpha += weight;
+            }
+        }
+    if (cutout && alpha < 0.5f) return -1;
+    if (cutout) luma /= alpha;
+    return (int)fminf(127.0f, luma);
+}
+
+static void geometry_fill_material(vf2_tgp *tgp, vf2_platform *platform,
+                                   const geometry_uv_point p[3], const geometry_material *mat,
+                                   vf2_tgp_geometry_stream_report *report)
+{
+    const vf2_texture_header *h = &mat->header;
+    const int textured = (h->renderer & 2u) != 0u;
+    const int cutout = (h->renderer & 1u) != 0u;
+    if (!textured && cutout) return;
+    float x[3], y[3], iz[3], u[3], v[3];
+    for (unsigned i = 0u; i < 3u; ++i) {
+        iz[i] = 1.0f / p[i].z;
+        x[i] = tgp->geometry_center_x + p[i].x * iz[i];
+        y[i] = (float)platform->height - tgp->geometry_center_y + 130.0f - p[i].y * iz[i];
+        if (!isfinite(x[i]) || !isfinite(y[i])) return;
+        u[i] = p[i].u * iz[i];
+        v[i] = p[i].v * iz[i];
+    }
+    const float det = (y[1] - y[2]) * (x[0] - x[2]) + (x[2] - x[1]) * (y[0] - y[2]);
+    if (fabsf(det) < 1.0e-7f || !isfinite(det)) return;
+    const float minx = fmaxf(0.0f, floorf(fminf(x[0], fminf(x[1], x[2]))));
+    const float miny = fmaxf(0.0f, floorf(fminf(y[0], fminf(y[1], y[2]))));
+    const float maxx = fminf((float)platform->width - 1.0f, ceilf(fmaxf(x[0], fmaxf(x[1], x[2]))));
+    const float maxy = fminf((float)platform->height - 1.0f, ceilf(fmaxf(y[0], fmaxf(y[1], y[2]))));
+    if (minx > maxx || miny > maxy) return;
+    const float invdet = 1.0f / det;
+    for (uint32_t sy = (uint32_t)miny; sy <= (uint32_t)maxy; ++sy) {
+        const float dy = (float)sy + 0.5f - y[2];
+        for (uint32_t sx = (uint32_t)minx; sx <= (uint32_t)maxx; ++sx) {
+            if (mat->checker && ((sx ^ sy) & 1u) == 0u) continue;
+            const float dx = (float)sx + 0.5f - x[2];
+            const float a = ((y[1] - y[2]) * dx + (x[2] - x[1]) * dy) * invdet;
+            const float b = ((y[2] - y[0]) * dx + (x[0] - x[2]) * dy) * invdet;
+            const float c = 1.0f - a - b;
+            if (a < 0.0f || b < 0.0f || c < 0.0f) continue;
+            const float depth = 1.0f / (a * iz[0] + b * iz[1] + c * iz[2]);
+            const size_t pixel = (size_t)sy * platform->width + sx;
+            if (!isfinite(depth) || depth >= platform->depth[pixel]) continue;
+            int shade = 0;
+            if (textured) {
+                const float tu = (a * u[0] + b * u[1] + c * u[2]) * depth;
+                const float tv = (a * v[0] + b * v[1] + c * v[2]) * depth;
+                if (!isfinite(tu) || !isfinite(tv)) continue;
+                shade = geometry_sample_material(mat, tu, tv);
+                if (shade < 0) continue;
+            }
+            platform->depth[pixel] = depth;
+            platform->pixels[pixel] = mat->shades[shade];
+        }
+    }
+    ++report->rendered_triangles;
+    ++report->material_triangles;
+}
+
+static void geometry_draw_material(vf2_tgp *tgp, vf2_platform *platform,
+                                   const vf2_tgp_vertex *points, unsigned count,
+                                   const geometry_material *material,
+                                   vf2_tgp_geometry_stream_report *report)
+{
+    geometry_uv_point transformed[4];
+    for (unsigned i = 0u; i < count; ++i) {
+        const vf2_tgp_vertex v = geometry_transform_point(tgp, points[i]);
+        if (!isfinite(v.x) || !isfinite(v.y) || !isfinite(v.z)) return;
+        transformed[i] = (geometry_uv_point){v.x, v.y, v.z, material->u[i], material->v[i]};
+    }
+    const unsigned tris = count - 2u;
+    for (unsigned i = 0u; i < tris; ++i) {
+        const geometry_uv_point p[3] = {transformed[0],
+            transformed[i == 0u ? 1u : 3u], transformed[count == 3u || i != 0u ? 2u : 3u]};
+        geometry_uv_point clipped[4];
+        unsigned n = 0u;
+        for (unsigned j = 0u; j < 3u; ++j) {
+            const geometry_uv_point a = p[j], b = p[(j + 1u) % 3u];
+            const int inside_a = a.z >= 0.001f, inside_b = b.z >= 0.001f;
+            if (inside_a) clipped[n++] = a;
+            if (inside_a != inside_b) clipped[n++] = geometry_near_intersect(a, b);
+        }
+        for (unsigned j = 1u; j + 1u < n; ++j) {
+            const geometry_uv_point triangle[3] = {clipped[0], clipped[j], clipped[j + 1u]};
+            geometry_fill_material(tgp, platform, triangle, material, report);
+        }
+    }
+}
+
 static vf2_status geometry_render_screen(vf2_tgp *tgp, vf2_platform *platform,
                                          const vf2_tgp_vertex *points, size_t count,
                                          uint32_t color, vf2_tgp_geometry_stream_report *report)
@@ -968,7 +1220,7 @@ static vf2_status geometry_execute_direct(
 static vf2_status geometry_execute_object(
     vf2_tgp *tgp,
     const vf2_tgp_geometry_source *source,
-    uint32_t link_count,
+    uint32_t link_count, uint32_t uv, uint32_t th,
     vf2_platform *platform,
     uint32_t color,
     vf2_tgp_geometry_stream_report *report
@@ -1018,19 +1270,19 @@ static vf2_status geometry_execute_object(
         uint32_t attribute = 0u;
         vf2_tgp_vertex points[4];
         size_t point_count = 3u;
+        float normal[3] = {0.0f, 0.0f, 0.0f};
 
         status = geometry_source_read(source, offset++, &attribute);
         if (status != VF2_OK) {
             return status;
         }
-        if ((attribute & UINT32_C(3)) == 0u) {
+        if (!(attribute & 3u) || (tgp->geometry_screen_projection && attribute == 0x00040401u))
             break;
-        }
-        if (tgp->geometry_screen_projection || (tgp->geometry_mode & UINT32_C(3)) < 2u) {
-            if (geometry_source_read(source, offset++, &value) != VF2_OK ||
-                geometry_source_read(source, offset++, &value) != VF2_OK ||
-                geometry_source_read(source, offset++, &value) != VF2_OK) {
-                return VF2_ERROR_OUT_OF_BOUNDS;
+        if (tgp->geometry_screen_projection || (tgp->geometry_mode & 3u) < 2u) {
+            for (unsigned component = 0u; component < 3u; ++component) {
+                status = geometry_source_read(source, offset++, &value);
+                if (status != VF2_OK) return status;
+                normal[component] = geometry_float(value);
             }
         }
         points[0] = p0;
@@ -1070,8 +1322,19 @@ static vf2_status geometry_execute_object(
             offset += 3u;
         }
         if (!tgp->geometry_screen_projection || ((attribute >> 8u) & 3u) != 0u) {
-            status = geometry_render_polygon(tgp, platform, points, point_count, color, report);
-            if (status != VF2_OK) return status;
+            geometry_material material;
+            if (tgp->geometry_screen_projection && tgp->materials &&
+                geometry_load_material(tgp, &material, uv, th, (unsigned)point_count,
+                                       attribute, normal, points[2])) {
+                geometry_draw_material(tgp, platform, points, (unsigned)point_count, &material, report);
+            } else {
+                status = geometry_render_polygon(tgp, platform, points, point_count, color, report);
+                if (status != VF2_OK) return status;
+            }
+        }
+        if (tgp->geometry_screen_projection && tgp->materials) {
+            uv += (uint32_t)point_count * 2u;
+            th += (uint32_t)vf2_texture_header_advance_words(attribute);
         }
         ++report->object_links;
         switch ((attribute >> 8u) & UINT32_C(3)) {
@@ -1156,7 +1419,7 @@ vf2_status vf2_tgp_execute_geometry_stream(
                 ((object_address & UINT32_C(0x01000000)) != 0u
                     ? tgp->polygon_ram1 : tgp->polygon_ram0);
             status = geometry_execute_object(
-                tgp, &source, command[4], platform, color, &local
+                tgp, &source, command[4], command[1], command[2], platform, color, &local
             );
             if (status != VF2_OK) {
                 return status;
@@ -1255,6 +1518,24 @@ vf2_status vf2_tgp_execute_geometry_ring(vf2_tgp *tgp, const uint32_t *ring,
             total.ended = 1;
             break;
         }
+        if (tgp->materials) {
+            vf2_tgp_materials *const m = tgp->materials;
+            if (op == 0x0au || op == 0x1au) {
+                for (unsigned i = 0u; i < 3u; ++i)
+                    m->light[i] = geometry_float(ring[index + 1u + i]);
+            } else if (op == 0x06u) {
+                uint32_t slot = (ring[index + 1u] >> 2u) & 31u;
+                for (uint32_t i = 0u; i < ring[index + 2u]; ++i) {
+                    m->lighting[slot] = ring[index + 3u + i * 2u];
+                    m->lighting_loaded |= 1u << slot;
+                    slot = (slot + 1u) & 31u;
+                }
+            } else if (op == 0x04u && (ring[index + 1u] & 0x800000u)) {
+                uint32_t slot = ring[index + 1u] & 0xffffu;
+                for (uint32_t i = 0u; i < ring[index + 2u]; ++i)
+                    m->parameter_ram[(slot + i) & 0xffffu] = (uint16_t)ring[index + 3u + i];
+            }
+        }
         if (op == 0x03u || op == 0x13u) {
             const uint32_t packed = ring[index + 3u];
             const int32_t cx = (int32_t)((packed >> 16u) & 0xfffu);
@@ -1286,6 +1567,7 @@ vf2_status vf2_tgp_execute_geometry_ring(vf2_tgp *tgp, const uint32_t *ring,
                 return st;
             }
             total.rendered_triangles += part.rendered_triangles;
+            total.material_triangles += part.material_triangles;
             total.object_commands += part.object_commands;
             total.direct_commands += part.direct_commands;
             total.polygon_data_commands += part.polygon_data_commands;

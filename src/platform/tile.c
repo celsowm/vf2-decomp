@@ -243,3 +243,62 @@ vf2_status vf2_tile_composite_fight_hud(
     }
     return VF2_OK;
 }
+
+/* Backdrop pixels come from tilemap 1; its two 64x64 planes can form a
+ * window pair. Both priority categories sit below the fight geometry. */
+vf2_status vf2_tile_draw_fight_backdrop(
+    const uint8_t *tile_ram, size_t tile_size,
+    const uint8_t *palette, size_t palette_size,
+    const uint8_t *translation, size_t translation_size,
+    uint32_t *pixels, size_t width, size_t height)
+{
+    if (!tile_ram || !palette || !translation || !pixels || !width || !height ||
+        width > 512u || height > 512u)
+        return VF2_ERROR_INVALID_ARGUMENT;
+    if (tile_size < 0x100000u || palette_size < 0x2000u || translation_size < 0xc000u)
+        return VF2_ERROR_OUT_OF_BOUNDS;
+
+    const uint16_t vreg = tile_word(tile_ram, 0x5006u);
+    const uint16_t hreg = tile_word(tile_ram, 0x5002u);
+    if (vreg & 0x8000u) return VF2_OK;
+    const unsigned window = (vreg >> 13u) & 3u;
+    const unsigned vcut = (512u - (vreg & 511u)) & 511u;
+    const unsigned vfirst = 2u ^ ((((1024u - (vreg & 1023u)) & 512u) == 0u) ? 1u : 0u);
+    uint32_t colors[4096];
+    for (unsigned i = 0u; i < 4096u; ++i) {
+        const uint16_t bgr = tile_word(palette, i);
+        uint32_t rgb = 0xff000000u;
+        for (unsigned channel = 0u; channel < 3u; ++channel) {
+            const unsigned c = ((uint32_t)bgr >> (5u * channel)) & 31u;
+            const unsigned linear = tile_word(translation, 0x40u + channel * 0x2000u + (c << 8u)) & 255u;
+            rgb |= (linear > 64u ? (linear - 64u) * 255u / 191u : 0u) << (16u - 8u * channel);
+        }
+        colors[i] = rgb;
+    }
+    for (size_t y = 0u; y < height; ++y) {
+        const uint16_t scroll = (hreg & 0x8000u) ?
+            tile_word(tile_ram, 0x4400u + y) : hreg;
+        const size_t sy = (y + (vreg & 511u)) & 511u;
+        const unsigned hfirst = 2u ^ ((scroll & 512u) ? 0u : 1u);
+        for (size_t x = 0u; x < width; ++x) {
+            unsigned plane = 2u;
+            if (window == 1u) plane = vfirst ^ (y >= vcut);
+            else if (window >= 2u) plane = hfirst ^ (x >= (scroll & 511u));
+            const size_t sx = (x + 512u - (scroll & 511u)) & 511u;
+            for (unsigned pass = 0u; pass < 2u; ++pass) {
+                const uint16_t name = tile_word(tile_ram, plane * 0x1000u +
+                                                 (sy >> 3u) * 64u + (sx >> 3u));
+                const size_t row = 0x80000u + 32u * (size_t)(name & 0x3fffu) + 4u * (sy & 7u);
+                const size_t px = sx & 7u;
+                const uint8_t packed = tile_ram[row + ((px >> 1u) ^ 1u)];
+                const unsigned pen = (px & 1u) ? packed & 15u : packed >> 4u;
+                if (pen) {
+                    pixels[y * width + x] = colors[16u * ((name >> 7u) & 255u) + pen];
+                    break;
+                }
+                plane ^= 1u;
+            }
+        }
+    }
+    return VF2_OK;
+}

@@ -419,6 +419,74 @@ static void test_live_geometry_jump(void)
     vf2_platform_shutdown(&platform);
 }
 
+static void test_live_geometry_texture(void)
+{
+    static uint8_t tables[VF2_TGP_TABLE_WORD_COUNT * sizeof(uint32_t)];
+    static uint32_t ring[0x8000u];
+    static uint8_t polygon[32u * 4u], texture[32u];
+    static uint8_t palette[0x2002u], translation[0xc000u], luma[0x20000u], sheet[64u];
+    static vf2_tgp_materials m;
+    vf2_tgp tgp;
+    vf2_platform platform;
+    vf2_tgp_geometry_stream_report report;
+    const uint32_t poly[] = {float_bits(-6.0f), float_bits(-6.0f), float_bits(2.0f),
+        float_bits(6.0f), float_bits(-6.0f), float_bits(2.0f),
+        0x102u, 0u, 0u, float_bits(1.0f),
+        float_bits(-6.0f), float_bits(6.0f), float_bits(2.0f), 0u, 0u, 0u};
+    for (unsigned i = 0u; i < sizeof(poly) / sizeof(*poly); ++i)
+        write_le32(polygon + 4u * i, poly[i]);
+    m.texture_rom = texture;
+    m.texture_rom_size = sizeof(texture);
+    m.palette = palette;
+    m.palette_size = sizeof(palette);
+    m.translation = translation;
+    m.translation_size = sizeof(translation);
+    m.luma = luma;
+    m.luma_size = sizeof(luma);
+    m.sheet[0] = sheet;
+    m.sheet_size[0] = sizeof(sheet);
+    palette[0x2000u] = 31u;
+    luma[32u] = 16u;
+    translation[(31u * 256u + 15u) * 2u] = 255u;
+    memset(sheet, 0x11, sizeof(sheet));
+
+    /* Load the actual texture header through geometry parameter RAM.
+     * UVs at ROM index zero all sample texel (0,0). */
+    ring[0] = 0x01800000u;
+    ring[3] = (8u << 16u) | 138u;
+    ring[7] = 0x02000000u;
+    ring[8] = 0x800008u;
+    ring[9] = 4u;
+    ring[10] = 0x4000u;
+    ring[14] = 0x00800000u;
+    ring[16] = 0x800008u;
+    ring[17] = 0x800000u;
+    ring[18] = 1u;
+    ring[19] = 0x07800000u;
+    CHECK(vf2_tgp_initialize(&tgp, tables, sizeof(tables), NULL, 0u) == VF2_OK);
+    CHECK(vf2_tgp_attach_polygon_rom(&tgp, polygon, sizeof(polygon)) == VF2_OK);
+    tgp.materials = &m;
+    CHECK(vf2_platform_initialize(&platform, 16u, 16u) == VF2_OK);
+    CHECK(vf2_platform_begin_frame(&platform, 0x112233u) == VF2_OK);
+    CHECK(vf2_tgp_execute_geometry_ring(&tgp, ring, 0x8000u, 0u, &platform,
+                                      0xabcdefu, &report) == VF2_OK);
+    CHECK(report.ended && report.material_triangles == 1u);
+    CHECK(platform.pixels[8u * 16u + 6u] == 0xffff0000u);
+    CHECK(platform.pixels[0] == 0x112233u);
+    CHECK(vf2_platform_end_frame(&platform) == VF2_OK);
+
+    /* A transparent texel must not write either color or occlusion. */
+    CHECK(vf2_platform_begin_frame(&platform, 0x112233u) == VF2_OK);
+    ring[10] = 0x6000u;
+    memset(sheet, 0xff, sizeof(sheet));
+    CHECK(vf2_tgp_execute_geometry_ring(&tgp, ring, 0x8000u, 0u, &platform,
+                                      0xabcdefu, &report) == VF2_OK);
+    CHECK(platform.pixels[8u * 16u + 6u] == 0x112233u);
+    CHECK(platform.depth[8u * 16u + 6u] > 2.0f);
+    CHECK(vf2_platform_end_frame(&platform) == VF2_OK);
+    vf2_platform_shutdown(&platform);
+}
+
 static void test_tgp_command_header_decode(void)
 {
     /* Header words measured in the MAME 3D frame
@@ -549,6 +617,7 @@ int main(void)
     test_tgp_geometry_stream_framing();
     test_tgp_geometry_execution();
     test_live_geometry_jump();
+    test_live_geometry_texture();
     if (failures != 0) {
         fprintf(stderr, "%d TGP test(s) failed\n", failures);
         return 1;

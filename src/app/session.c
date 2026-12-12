@@ -16,6 +16,7 @@ struct vf2_session {
     uint8_t *tables;
     uint8_t *copro_data;
     uint8_t *polygons;
+    uint8_t *textures;
     uint8_t *audio_rom;
     uint8_t *sample_rom;
     vf2_model2a machine;
@@ -26,6 +27,7 @@ struct vf2_session {
     vf2_game game;
     vf2_tgp_fighter_device fighter_device;
     vf2_tgp fighter_tables;
+    vf2_tgp_materials materials;
     uint32_t *pixels;
     int have_frame;
     int machine_ready;
@@ -170,6 +172,9 @@ vf2_status vf2_session_open_stage_two(const char *rom_directory, const char *ope
         st = vf2_model2a_set_copro_callbacks(&s->machine, NULL, NULL, NULL);
     if (st == VF2_OK)
         st = vf2_tgp_fighter_attach(&s->fighter_device, &s->machine, &s->fighter_tables);
+    size_t texture_size = 0u;
+    if (st == VF2_OK)
+        st = build_region(rom_directory, VF2_REGION_TEXTURES, &s->textures, &texture_size);
     if (st != VF2_OK) {
         vf2_session_close(s);
         return st;
@@ -179,6 +184,25 @@ vf2_status vf2_session_open_stage_two(const char *rom_directory, const char *ope
     s->runtime.split_stage_two_wrapper = 1;
     s->runtime.presentation_boundary = 0xa010u;
     s->machine.geometry_function_ports = 1;
+    vf2_tgp_materials *const materials = &s->materials;
+    materials->texture_rom = s->textures;
+    materials->texture_rom_size = texture_size;
+    materials->sheet[0] = s->machine.texture_ram0;
+    materials->sheet[1] = s->machine.texture_ram1;
+    materials->sheet_size[0] = s->machine.texture_ram0_size;
+    materials->sheet_size[1] = s->machine.texture_ram1_size;
+    materials->palette = s->machine.palette_ram;
+    materials->palette_size = s->machine.palette_ram_size;
+    /* The current board map keeps the 0x01810000 window in the larger
+     * palette backing store, where the original boot writes and snapshot
+     * already put the translation table. Read the same bytes as the CPU. */
+    materials->translation = s->machine.palette_ram +
+        (VF2_COLOR_TRANSLATION_BASE - VF2_PALETTE_RAM_BASE);
+    materials->translation_size = VF2_COLOR_TRANSLATION_SIZE;
+    materials->luma = s->machine.luma_ram;
+    materials->luma_size = s->machine.luma_ram_size;
+    materials->light[2] = 1.0f;
+    s->game.tgp->materials = materials;
     *out_session = s;
     return VF2_OK;
 }
@@ -805,6 +829,7 @@ void vf2_session_close(vf2_session *s)
     free(s->tables);
     free(s->copro_data);
     free(s->polygons);
+    free(s->textures);
     free(s->audio_rom);
     free(s->sample_rom);
     free(s);

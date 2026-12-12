@@ -38,6 +38,22 @@ typedef struct vf2_tgp_screen_vertex {
     float depth;
 } vf2_tgp_screen_vertex;
 
+/* Optional live Model 2 material source for display-list rendering. The
+ * session owns every memory region. Texture parameter RAM is distinct from
+ * the two texel sheets mapped to the CPU. */
+typedef struct vf2_tgp_materials {
+    const uint8_t *texture_rom;
+    size_t texture_rom_size;
+    const uint8_t *sheet[2];
+    size_t sheet_size[2];
+    const uint8_t *palette, *translation, *luma;
+    size_t palette_size, translation_size, luma_size;
+    uint16_t parameter_ram[0x10000u];
+    uint32_t lighting[32u];
+    uint32_t lighting_loaded;
+    float light[3];
+} vf2_tgp_materials;
+
 typedef struct vf2_tgp {
     const uint8_t *tables;
     size_t tables_size;
@@ -67,6 +83,7 @@ typedef struct vf2_tgp {
     uint32_t geometry_mode;
     float geometry_center_x, geometry_center_y;
     int geometry_screen_projection;
+    vf2_tgp_materials *materials;
 } vf2_tgp;
 
 typedef struct vf2_tgp_geometry_stream_report {
@@ -79,6 +96,7 @@ typedef struct vf2_tgp_geometry_stream_report {
     size_t max_command_words;
     size_t object_links;
     size_t rendered_triangles;
+    size_t material_triangles;
     int ended;
 } vf2_tgp_geometry_stream_report;
 

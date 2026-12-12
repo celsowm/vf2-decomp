@@ -111,4 +111,13 @@ vf2_status vf2_tile_composite_fight_hud(
     uint32_t *pixels, size_t width, size_t height
 );
 
+/* Draw the scenery tilemap behind the 3D fight. Call on the already
+ * cleared platform surface before walking the geometry display list. */
+vf2_status vf2_tile_draw_fight_backdrop(
+    const uint8_t *tile_ram, size_t tile_size,
+    const uint8_t *palette, size_t palette_size,
+    const uint8_t *translation, size_t translation_size,
+    uint32_t *pixels, size_t width, size_t height
+);
+
 #endif

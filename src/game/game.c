@@ -1,4 +1,5 @@
 #include "vf2/game.h"
+#include "vf2/tile.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -457,6 +458,14 @@ vf2_status vf2_game_run_native_frame(
         *report = game->native_report;
     }
     game->native_copro_capture_enabled = 0;
+    if (status == VF2_OK && frame_open && game->tgp->materials) {
+        const vf2_tgp_materials *const material = game->tgp->materials;
+        status = vf2_tile_draw_fight_backdrop(
+            game->native_machine->tile_ram, game->native_machine->tile_ram_size,
+            material->palette, material->palette_size,
+            material->translation, material->translation_size,
+            game->platform->pixels, game->platform->width, game->platform->height);
+    }
     if (status == VF2_OK && frame_open) {
         status = game_render_native_geometry(game);
     }
