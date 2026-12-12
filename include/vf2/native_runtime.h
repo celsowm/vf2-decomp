@@ -82,6 +82,10 @@ typedef enum vf2_native_runtime_step_kind {
 
 typedef struct vf2_native_runtime_state {
     vf2_hybrid_frame_wait_state frame_wait;
+    /* Diagnostic bisection: execute the recovered Stage 2 wrapper slices
+     * individually and stop/report at remaining task and child boundaries.
+     * Kept off by default until the disaggregated path is complete. */
+    int split_stage_two_wrapper;
     size_t blocks_executed;
     size_t task_bodies_executed;
     size_t frame_wait_phases;

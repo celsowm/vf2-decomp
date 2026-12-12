@@ -195,6 +195,9 @@ static vf2_status player_pose_apply_final(
     uint64_t instruction_count = UINT64_C(4);
     vf2_status status = VF2_OK;
 
+    uint8_t phase = 0u;
+    int active = 0;
+
     if (machine == NULL || cpu == NULL || plan == NULL ||
         cpu->ip != VF2_PLAYER_POSE_FINAL_ENTRY ||
         plan->player != cpu->registers[VF2_I960_G0_REGISTER + 7u] ||
@@ -319,6 +322,28 @@ static vf2_status player_pose_apply_final(
         }
     }
 
+    if (cpu->local_frame_depth == 3u &&
+        vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK)
+        active = phase == 9u;
+    /* The legacy setup wrapper fixes a captured condition code itself.
+     * An active frame instead exposes the last real compare/bit test. */
+    if (active) {
+        if (plan->runtime_fast_exit != 0u) {
+            player_pose_final_set_compare(cpu, VF2_I960_COMPARE_EQUAL);
+        } else if (plan->mode0 != 9u || plan->mode1 != 9u) {
+            const uint8_t mode = plan->mode0 != 9u ? plan->mode0 : plan->mode1;
+
+            player_pose_final_set_compare(cpu, mode < 9u
+                ? VF2_I960_COMPARE_GREATER : VF2_I960_COMPARE_LESS);
+        } else if ((plan->player_flags & (UINT32_C(1) << 7u)) == 0u) {
+            player_pose_final_set_compare(cpu, VF2_I960_COMPARE_NONE);
+        } else if (cpu->compare_result != VF2_I960_COMPARE_LESS) {
+            const uint32_t stop = (1u << 14u) | (1u << 17u) | (1u << 18u) | (1u << 19u);
+
+            player_pose_final_set_compare(cpu, (plan->player_state & stop) != 0u
+                ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE);
+        }
+    }
     cpu->ip = VF2_PLAYER_POSE_FINAL_RET;
     cpu->executed_instructions += instruction_count;
     status = vf2_i960_cpu_return_procedure(cpu, machine);

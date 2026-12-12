@@ -97,3 +97,66 @@ vf2_status fr_record_task_run(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     return fr_run_entered(m, cpu, fr_record_task);
 }
+
+/* The compact input transcript used to reconstruct a round. Unlike
+ * 0x3a76c's transform ring, this stores two held input bytes per frame. */
+static void record_input_side(fr_ctx *x, uint32_t player, uint32_t out)
+{
+    uint32_t *const r = x->cpu->registers;
+    const uint32_t held = fr_ldob(x, player + 0x1200u);
+
+    r[9] = held;
+    r[15] = held;
+    r[14] = fr_ld(x, player);
+    fr_n(x, 4u);
+    if (fr_bit(x, 1u, r[14])) {
+        r[9] = (held & ~0xc0u) | ((held & 0x40u) << 1u) | ((held & 0x80u) >> 1u);
+        fr_cc(x, (held & 0x80u) ? VF2_I960_COMPARE_EQUAL : VF2_I960_COMPARE_NONE);
+        fr_n(x, 4u);
+    }
+    fr_stob(x, out, r[9]);
+    fr_n(x, 1u);
+}
+
+static void record_input_task(fr_ctx *x)
+{
+    uint32_t *const r = x->cpu->registers;
+    const uint32_t self = FR_G(x, 13);
+
+    if (x->cpu->ip == 0x39c40u) {
+        fr_st(x, self + 0x4cu, 0u);
+        fr_stos(x, self + 0x50u, 0u);
+        r[5] = fr_ld(x, 0x00500168u);
+        fr_st(x, self + 0x54u, r[5] + 0x14u);
+        r[15] = 0x39c6cu;
+        fr_st(x, self + 0xcu, r[15]);
+        fr_n(x, 9u);
+    }
+    r[15] = fr_ld(x, 0x00508000u);
+    fr_n(x, 2u);
+    if (fr_bit(x, 5u, r[15])) return;
+
+    r[4] = fr_ld(x, self + 0x54u);
+    r[7] = fr_ld(x, 0x00500804u);
+    r[8] = fr_ld(x, 0x00500808u);
+    fr_n(x, 3u);
+    record_input_side(x, r[7], r[4]);
+    record_input_side(x, r[8], r[4] + 1u);
+    fr_st(x, self + 0x54u, r[4] + 2u);
+    r[4] = fr_ld(x, self + 0x54u);
+    r[6] = fr_ld(x, 0x00500168u) + 0x14u;
+    r[4] -= r[6];
+    r[5] = 4096u;
+    fr_cmpo(x, r[4], r[5]);
+    fr_n(x, 8u);
+    if (r[4] >= r[5]) {
+        r[15] = 0u;
+        fr_st(x, self, 0u);
+        fr_n(x, 2u);
+    }
+}
+
+vf2_status fr_record_input_task_run(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    return fr_run_entered(machine, cpu, record_input_task);
+}

@@ -361,10 +361,65 @@ done:
     vf2_i960_snapshot_destroy(&checkpoint);
 }
 
-/* An isolated close-range fixture: narrow the opening gap, then let
- * the ROM run the input and CPU opponent to the active collision task.
- * Resume both implementations at that exact boundary, with cloned TGP
- * state. No synthetic hit, hit flags, or health changes are supplied. */
+/* Compare the native wrapper and pose in the original active match. */
+static void check_stage_two_wrapper_prefix(vf2_i960_cpu *reference_cpu,
+                                           vf2_i960_cpu *native_cpu,
+                                           vf2_native_runtime_state *state,
+                                           vf2_tgp_lle device[2])
+{
+    static vf2_tgp_lle saved_devices[2];
+    const vf2_native_runtime_state saved_state = *state;
+    vf2_i960_snapshot initial;
+    vf2_native_differential_report report;
+    uint64_t interpreted;
+
+    vf2_i960_snapshot_init(&initial);
+    CHECK(vf2_i960_snapshot_capture(&initial, reference_cpu, &reference_machine) == VF2_OK);
+    if (failures != 0) goto done;
+    saved_devices[0] = device[0];
+    saved_devices[1] = device[1];
+    CHECK(vf2_native_differential_run_until(
+        &reference_machine, reference_cpu, &native_machine, native_cpu,
+        state, 0x142f4u, 512u, &report) == VF2_OK);
+    CHECK(report.reached_stop && report.diff.equal);
+
+    if (failures == 0) {
+        state->split_stage_two_wrapper = 1;
+        interpreted = native_cpu->interpreted_instructions;
+        CHECK(vf2_native_differential_run_until(
+            &reference_machine, reference_cpu, &native_machine, native_cpu,
+            state, 0x14388u, 3u, &report) == VF2_OK);
+        CHECK(report.reached_stop && report.diff.equal);
+        CHECK(report.reference_instructions_executed == 25u);
+        CHECK(report.native_recovered_instructions == 25u);
+        CHECK(native_cpu->interpreted_instructions == interpreted);
+        if (failures == 0)
+            printf("stage-two active wrapper: 25 C instructions through the first fighter call\n");
+
+        if (failures == 0) {
+            CHECK(vf2_native_differential_run_until(
+                &reference_machine, reference_cpu, &native_machine, native_cpu,
+                state, 0x14418u, 32u, &report) == VF2_OK);
+            CHECK(report.reached_stop && report.diff.equal);
+            const uint64_t fallback = native_cpu->interpreted_instructions - interpreted;
+            CHECK(fallback <= report.reference_instructions_executed);
+            CHECK(report.reference_instructions_executed >= fallback + 1600u);
+            if (failures == 0)
+                printf("stage-two active wrapper: %llu C, %llu diagnostic instructions through the fighter pose\n",
+                       (unsigned long long)(report.reference_instructions_executed - fallback),
+                       (unsigned long long)fallback);
+        }
+    }
+    CHECK(vf2_i960_snapshot_restore(&initial, reference_cpu, &reference_machine) == VF2_OK);
+    CHECK(vf2_i960_snapshot_restore(&initial, native_cpu, &native_machine) == VF2_OK);
+    device[0] = saved_devices[0];
+    device[1] = saved_devices[1];
+    *state = saved_state;
+
+done:
+    vf2_i960_snapshot_destroy(&initial);
+}
+
 /* Seed the native FIFO once from the same mid-match checkpoint as the
  * interpreter. Thereafter the two machines execute independent device
  * calls: only the comparison lane uses the dumped TGP program. */
@@ -657,6 +712,8 @@ static void check_stage_two_with_tgp(vf2_i960_cpu *reference_cpu,
     CHECK((flags & (UINT32_C(1) << 5u)) == 0u);
     if (failures != 0) goto cleanup_tgp;
 
+    check_stage_two_wrapper_prefix(reference_cpu, native_cpu, state, device);
+    if (failures != 0) goto cleanup_tgp;
     check_stage_two_landed_kick(reference_cpu, native_cpu, state, device);
     if (failures != 0) goto cleanup_tgp;
     check_stage_two_active_opponent(reference_cpu, native_cpu, state, device,

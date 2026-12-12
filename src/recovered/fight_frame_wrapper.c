@@ -1,0 +1,369 @@
+/* Active fighter scheduler wrapper: select the opponent and command table,
+ * tick the contact cooldown, and snapshot this frame's action and flags.
+ * Calls into the fighter bodies remain explicit handoff boundaries. */
+#include "fight_frame_internal.h"
+
+enum {
+    WRAPPER_ENTRY = 0x142f4u,
+    WRAPPER_SELECT = 0x14310u,
+    WRAPPER_CLEAR = 0x14374u,
+    WRAPPER_SNAPSHOT = 0x1438cu,
+    WRAPPER_RETURN = 0x14428u
+};
+
+static int active_fighter_context(vf2_model2a *machine, const vf2_i960_cpu *cpu)
+{
+    uint8_t phase = 0u, stage = 0u;
+    uint32_t player[2];
+
+    if (machine == NULL || cpu == NULL)
+        return 0;
+    return vf2_model2a_read(machine, 0x00500054u, &stage, 1u) == VF2_OK &&
+           vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK &&
+           stage == 2u && phase == 9u &&
+           vf2_model2a_read_u32(machine, 0x00500804u, &player[0]) == VF2_OK &&
+           vf2_model2a_read_u32(machine, 0x00500808u, &player[1]) == VF2_OK &&
+           player[0] != 0u && player[1] != 0u && player[0] != player[1] &&
+           (cpu->registers[29] == player[0] || cpu->registers[29] == player[1]);
+}
+
+/* The wrapper always returns from a child to the next call site or
+ * a short native leaf. Keeping the individual boundaries lets the
+ * diagnostic runner attribute each remaining interpreted body. */
+static const struct wrapper_call {
+    uint32_t site, target;
+} calls[] = {
+    {0x14388u, 0x1442cu},
+    {0x143e4u, 0x1b5c8u}, {0x143e8u, 0x146ecu},
+    {0x143f4u, 0x1499cu}, {0x143f8u, 0x1b568u}, {0x143fcu, 0x1ab74u},
+    {0x14400u, 0x17710u}, {0x14404u, 0x1791cu}, {0x14408u, 0x4b640u},
+    {0x14410u, 0x27d04u}, {0x14414u, 0x16504u}, {0x14418u, 0x180bcu}
+};
+
+int fr_active_wrapper_supported(vf2_model2a *machine, const vf2_i960_cpu *cpu)
+{
+    return cpu != NULL && cpu->local_frame_depth == 2u &&
+           active_fighter_context(machine, cpu);
+}
+
+int fr_active_wrapper_address(uint32_t address)
+{
+    if (address == WRAPPER_ENTRY || address == WRAPPER_SELECT ||
+        address == WRAPPER_CLEAR || address == WRAPPER_SNAPSHOT ||
+        address == WRAPPER_RETURN || address == 0x143ecu ||
+        address == 0x1440cu || address == 0x1441cu)
+        return 1;
+    for (size_t i = 0u; i < sizeof(calls) / sizeof(calls[0]); ++i)
+        if (address == calls[i].site) return 1;
+    return 0;
+}
+
+uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu *cpu)
+{
+    uint32_t resume;
+
+    if (cpu == NULL || cpu->local_frame_depth != 3u ||
+        !active_fighter_context(machine, cpu))
+        return 0u;
+    resume = cpu->local_frames[2].registers[2];
+    for (size_t i = 0u; i < sizeof(calls) / sizeof(calls[0]); ++i)
+        if (cpu->ip == calls[i].target && resume == calls[i].site + 4u)
+            return resume;
+    return 0u;
+}
+
+static void select_fighter(fr_ctx *x)
+{
+    uint32_t *const r = x->cpu->registers;
+    uint32_t cooldown, mode, flags;
+
+    r[15] = fr_ldob(x, 0x0050002bu);
+    r[14] = 0xc0u;
+    fr_n(x, 3u);
+    if (fr_bit(x, r[15], r[14])) {
+        x->cpu->ip = WRAPPER_RETURN;
+        return;
+    }
+    FR_G(x, 7) = FR_G(x, 13);
+    r[13] = fr_ldob(x, FR_G(x, 7) + 4u);
+    r[12] = 1u - r[13];
+    FR_G(x, 8) = fr_ld(x, 0x00500804u + 4u * r[12]);
+    mode = fr_ld(x, FR_G(x, 7) + 0x1a4u);
+    r[3] = mode;
+    FR_G(x, 6) = 0x0201c8e4u;
+    fr_n(x, 7u);
+    if (!fr_bit(x, 25u, mode)) {
+        FR_G(x, 6) = 0x0201c98cu;
+        fr_n(x, 2u);
+        if (!fr_bit(x, 26u, mode)) {
+            FR_G(x, 6) = fr_ld(x, FR_G(x, 7) + 0x1a0u);
+            fr_n(x, 1u);
+        }
+    }
+    cooldown = fr_ldis(x, FR_G(x, 7) + 0x770u);
+    r[3] = cooldown - 1u;
+    fr_cmpo(x, 0u, cooldown);
+    fr_n(x, 3u);
+    if (cooldown != 0u) {
+        fr_stos(x, FR_G(x, 7) + 0x770u, r[3]);
+        fr_n(x, 1u);
+    }
+    flags = fr_ld(x, 0x00508000u);
+    r[15] = flags;
+    fr_n(x, 2u);
+    x->cpu->ip = fr_bit(x, 5u, flags) ? 0x14410u : WRAPPER_CLEAR;
+}
+
+static void snapshot_action(fr_ctx *x)
+{
+    uint32_t *const r = x->cpu->registers;
+    const uint32_t player = FR_G(x, 7);
+    uint32_t flags = fr_ld(x, player) & ~1u;
+    uint32_t action;
+
+    r[3] = fr_ld(x, player + 0x1a4u);
+    fr_st(x, player + 0x1e18u, r[3]);
+    action = fr_ldis(x, player + 0x1a8u);
+    r[3] = action;
+    fr_stos(x, player + 0x1e1cu, action);
+    fr_cmpo(x, 0u, action);
+    fr_n(x, 7u);
+    if (action == 0u) {
+        flags |= 1u;
+        fr_n(x, 1u);
+    } else {
+        r[15] = fr_ld(x, player);
+        fr_n(x, 2u);
+        if (fr_bit(x, 7u, r[15])) {
+            const uint32_t cursor = fr_ldis(x, player + 0x1aau);
+            uint32_t duration;
+
+            fr_stos(x, player + 0xc4eu, cursor);
+            r[4] = cursor + 1u;
+            r[14] = fr_ldis(x, player + 0x1aeu);
+            r[15] = r[14] + 1u;
+            fr_stos(x, player + 0x1aeu, r[15]);
+            fr_stos(x, player + 0x1aau, r[4]);
+            duration = fr_ldis(x, player + 0x800u);
+            r[3] = duration;
+            fr_cmpo(x, r[4], duration);
+            fr_n(x, 9u);
+            if (r[4] > duration) {
+                flags |= 1u;
+                fr_n(x, 1u);
+            }
+        }
+    }
+    r[5] = flags;
+    fr_st(x, player, flags);
+    fr_n(x, 1u);
+    x->cpu->ip = 0x143e4u;
+}
+
+vf2_status fr_active_wrapper_step(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = { .m = machine, .cpu = cpu, .status = VF2_OK };
+    uint32_t *r;
+
+    if (!fr_active_wrapper_supported(machine, cpu)) return VF2_ERROR_UNSUPPORTED;
+    r = cpu->registers;
+    switch (cpu->ip) {
+    case WRAPPER_ENTRY:
+        r[14] = fr_ldob(&x, 0x00530005u);
+        fr_cmpo(&x, 0u, r[14]);
+        fr_n(&x, 2u);
+        if (r[14] == 0u) {
+            cpu->ip = WRAPPER_SELECT;
+        } else {
+            r[15] = 0u;
+            fr_stob(&x, 0x00530005u, 0u);
+            fr_n(&x, 3u);
+            cpu->ip = 0x13f08u;
+        }
+        break;
+    case WRAPPER_SELECT:
+        select_fighter(&x);
+        break;
+    case WRAPPER_CLEAR:
+        r[15] = fr_ld(&x, FR_G(&x, 7)) & ~(UINT32_C(1) << 11u);
+        fr_st(&x, FR_G(&x, 7), r[15]);
+        r[14] = fr_ldob(&x, FR_G(&x, 7) + 4u);
+        fr_cmpo(&x, 0u, r[14]);
+        fr_n(&x, 5u);
+        cpu->ip = r[14] == 0u ? 0x14388u : WRAPPER_SNAPSHOT;
+        break;
+    case WRAPPER_SNAPSHOT:
+        snapshot_action(&x);
+        break;
+    case 0x143ecu:
+        r[15] = 0u;
+        fr_st(&x, FR_G(&x, 7) + 0x194u, 0u);
+        fr_n(&x, 2u);
+        cpu->ip = 0x143f4u;
+        break;
+    case 0x1440cu:
+        fr_n(&x, 1u);
+        cpu->ip = 0x14414u;
+        break;
+    case 0x1441cu:
+        r[15] = fr_ld(&x, FR_G(&x, 7)) | (UINT32_C(1) << 7u);
+        fr_st(&x, FR_G(&x, 7), r[15]);
+        fr_n(&x, 3u);
+        cpu->ip = WRAPPER_RETURN;
+        break;
+    case WRAPPER_RETURN:
+        fr_n(&x, 1u);
+        return vf2_i960_cpu_return_procedure(cpu, machine);
+    default:
+        for (size_t i = 0u; i < sizeof(calls) / sizeof(calls[0]); ++i) {
+            if (cpu->ip == calls[i].site) {
+                fr_n(&x, 1u);
+                return vf2_i960_cpu_enter_procedure(cpu, calls[i].target, calls[i].site + 4u);
+            }
+        }
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    return x.status;
+}
+
+/* Each fast path validates its shape before modifying the live frame.
+ * Unhandled variants remain at the original call entry for diagnostics. */
+static int wrapper_leaf_shape(fr_ctx *x)
+{
+    const uint32_t player = FR_G(x, 7);
+
+    if (player == 0u) return 0;
+    switch (x->cpu->ip) {
+    case 0x146ecu:
+        return fr_ld(x, player + 0x194u) == 0u;
+    case 0x1b568u:
+        return fr_ldob(x, player + 0x60cu) == 0u;
+    case 0x1b5c8u: {
+        const uint32_t mask = fr_ld(x, player) & ((1u << 13u) | (1u << 2u));
+
+        return mask == 0u || (mask & (1u << 13u)) != 0u;
+    }
+    case 0x1499cu:
+        if (fr_ld(x, player + 0x19cu) == 0u) return 1;
+        return fr_ld(x, 0x1b80cu + 8u * fr_ldob(x, player + 0x19fu)) == 0x149b8u &&
+               fr_ldob(x, player + 0x1b2u) != 0u;
+    case 0x180bcu:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void wrapper_flag_tail(fr_ctx *x, uint32_t player)
+{
+    const uint32_t state = fr_ld(x, player + 0x1a4u);
+    uint32_t slope = fr_ldis(x, player + 0x26u);
+    uint32_t flags, mode;
+    int set;
+
+    fr_n(x, 3u);
+    if (fr_bit(x, 6u, state)) {
+        slope += fr_ldis(x, player + 0x812u);
+        fr_n(x, 2u);
+    }
+    fr_stos(x, player + 0x5b4u, slope);
+    fr_n(x, 3u);
+    set = fr_bit(x, 3u, state);
+    mode = fr_ldos(x, player + 0x810u);
+    fr_n(x, 2u);
+    if (fr_bit(x, 7u, mode) != set) {
+        const uint32_t half = fr_ldos(x, player + 0x800u) >> 1u;
+        const uint32_t cursor = fr_ldos(x, player + 0x1aau);
+
+        fr_cmpo(x, cursor, half);
+        set = set ? cursor > half : cursor <= half;
+        fr_n(x, 4u);
+    }
+    flags = fr_ld(x, player);
+    flags = set ? flags | (1u << 8u) : flags & ~(1u << 8u);
+    fr_st(x, player, flags);
+    fr_n(x, set ? 3u : 4u);
+    fr_n(x, 2u);
+    if (!fr_bit(x, 0u, state)) {
+        fr_n(x, 2u);
+        if (!fr_bit(x, 4u, flags)) {
+            fr_stob(x, player + 0x6d8u, 0u);
+            fr_n(x, 2u);
+        }
+    }
+}
+
+vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = { .m = machine, .cpu = cpu, .status = VF2_OK };
+    uint32_t player;
+
+    if (fr_active_wrapper_child_return(machine, cpu) == 0u)
+        return VF2_ERROR_UNSUPPORTED;
+    if (!wrapper_leaf_shape(&x)) return x.status == VF2_OK ? VF2_ERROR_UNSUPPORTED : x.status;
+    if (x.status != VF2_OK) return x.status;
+    player = FR_G(&x, 7);
+
+    switch (cpu->ip) {
+    case 0x146ecu:
+        fr_cmpo(&x, 0u, 0u);
+        fr_n(&x, 2u);
+        break;
+    case 0x1b568u:
+        FR_G(&x, 0) = 0u;
+        fr_cmpo(&x, 0u, 0u);
+        fr_n(&x, 2u);
+        break;
+    case 0x1b5c8u: {
+        const uint32_t flags = fr_ld(&x, player);
+
+        fr_n(&x, 2u);
+        if (fr_bit(&x, 13u, flags)) {
+            const uint32_t limit = fr_ldos(&x, player + 0x818u);
+
+            fr_cmpo(&x, 0u, limit);
+            fr_n(&x, 2u);
+            if (limit != 0u) {
+                const uint32_t cursor = fr_ldos(&x, player + 0x1aau);
+
+                fr_cmpo(&x, cursor, limit);
+                fr_n(&x, 2u);
+                if (cursor < limit) {
+                    fr_st(&x, player + 0x1a4u, fr_ld(&x, player + 0x1a4u) | (1u << 7u));
+                    fr_stos(&x, player + 0x1aau, limit);
+                    fr_n(&x, 4u);
+                }
+            }
+        } else {
+            (void)fr_bit(&x, 2u, flags);
+            fr_n(&x, 1u);
+        }
+        break;
+    }
+    case 0x1499cu: {
+        const uint32_t result = fr_ld(&x, player + 0x19cu);
+
+        fr_cmpo(&x, 0u, result);
+        fr_n(&x, 2u);
+        if (result != 0u) {
+            const uint32_t action = fr_ldis(&x, player + 0x1a8u);
+
+            fr_cmpi(&x, 0u, action);
+            fr_n(&x, 8u);
+            if (action == 0u) {
+                fr_st(&x, player + 0x19cu, 0u);
+                fr_n(&x, 2u);
+            }
+        }
+        break;
+    }
+    case 0x180bcu:
+        wrapper_flag_tail(&x, player);
+        break;
+    default:
+        return VF2_ERROR_UNSUPPORTED;
+    }
+    if (x.status != VF2_OK) return x.status;
+    fr_n(&x, 1u);
+    return vf2_i960_cpu_return_procedure(cpu, machine);
+}

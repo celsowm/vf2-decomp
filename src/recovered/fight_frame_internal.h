@@ -213,6 +213,7 @@ vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu);
 void fr_record_task(fr_ctx *x);
 int fr_record_task_supported(fr_ctx *x);
 vf2_status fr_record_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
+vf2_status fr_record_input_task_run(vf2_model2a *machine, vf2_i960_cpu *cpu);
 
 /* fight_frame_coli.c: fa_coli, the collision task 0x221e8. Supported
  * when 0x508000 bit 5 is set or neither fighter is attacking; the check
@@ -239,6 +240,11 @@ vf2_status fr_round_match_end_preflight(vf2_model2a *m, vf2_i960_cpu *cpu);
  * first fighter bootstrap call. Unsupported variants are read-only. */
 vf2_status fr_stage_two_setup_prefix(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_stage_two_second_fighter_call(vf2_model2a *m, vf2_i960_cpu *cpu);
+int fr_active_wrapper_supported(vf2_model2a *machine, const vf2_i960_cpu *cpu);
+int fr_active_wrapper_address(uint32_t address);
+uint32_t fr_active_wrapper_child_return(vf2_model2a *machine, const vf2_i960_cpu *cpu);
+vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu);
+vf2_status fr_active_wrapper_step(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_stage_two_finish_setup(vf2_model2a *m, vf2_i960_cpu *cpu);
 int fr_stage_two_display_sweep_supported(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_stage_two_display_sweep(vf2_model2a *m, vf2_i960_cpu *cpu);
