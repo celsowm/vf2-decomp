@@ -432,7 +432,9 @@ static vf2_status two_bone_pose(vf2_tgp_affine *active, vf2_model2a *machine,
         status = vf2_tgp_table_sqrt(tgp, 1.0f - cc_second, NULL, &second_sine);
         if (status != VF2_OK) return status;
         if (args[16] != 0u) second_sine = -second_sine;
-        rotate_columns(&pose, 0u, 1u, -second, second_sine);
+        /* Clamp after deriving the sine, just like the first elbow rotation.
+         * A target inside the difference of the bone lengths can overshoot. */
+        rotate_columns(&pose, 0u, 1u, clamp_unit(-second), clamp_unit(second_sine));
     }
     if (status != VF2_OK) return status;
     status = store_global(machine, args[15], &pose);

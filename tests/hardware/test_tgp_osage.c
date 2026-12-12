@@ -193,6 +193,37 @@ static int compare_case(unsigned which)
            tables_device.bank_register == reference.bank_reg;
 }
 
+static int compare_folded_joint(void)
+{
+    /* A target near the hinge is inside |length_a - length_b|. The
+     * DSP calculates the sine from the unbounded cosine, then limits
+     * each component of the second rotation. */
+    const uint32_t command = 0x35806b6bu;
+    const uint32_t offsets[2] = {0x300u, 0x30cu};
+    uint32_t args[17] = {0};
+
+    args[9] = word(.015625f);
+    args[10] = word(.01953125f);
+    args[11] = word(.03125f);
+    args[12] = word(.21875f);
+    args[13] = word(.28125f);
+    args[14] = offsets[0];
+    args[15] = offsets[1];
+    for (unsigned i = 0u; i < 2u; ++i) {
+        if (vf2_model2a_write_u32(&machine[i], PORT, 0x01800303u) != VF2_OK ||
+            vf2_model2a_write_u32(&machine[i], PORT, command) != VF2_OK)
+            return 0;
+        for (unsigned j = 0u; j < 17u; ++j)
+            if (vf2_model2a_write_u32(&machine[i], PORT, args[j]) != VF2_OK) return 0;
+    }
+    uint32_t expected = 0u, actual = 0u;
+    return vf2_model2a_read_u32(&machine[0], PORT, &expected) == VF2_OK &&
+           vf2_model2a_read_u32(&machine[1], PORT, &actual) == VF2_OK &&
+           expected == actual &&
+           memcmp(machine[0].buffer_ram + 4u * offsets[0],
+                  machine[1].buffer_ram + 4u * offsets[0], 24u * sizeof(uint32_t)) == 0;
+}
+
 static int reject_bad_record(void)
 {
     vf2_tgp_affine_state before = native.affine;
@@ -227,11 +258,15 @@ int main(int argc, char **argv)
             goto done;
         }
     }
+    if (!compare_folded_joint()) {
+        fprintf(stderr, "folded two-bone pose disagrees with the oracle\n");
+        goto done;
+    }
     if (!reject_bad_record()) {
         fprintf(stderr, "invalid record was not rejected atomically\n");
         goto done;
     }
-    puts("Osage FIFO, RAM and matrix state match 16 reference cases");
+    puts("Osage FIFO, RAM and matrix state match 16 reference cases; folded joint matches");
     rc = EXIT_SUCCESS;
 done:
     vf2_tgp_lle_detach(&machine[0]);
