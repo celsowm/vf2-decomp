@@ -248,8 +248,13 @@ static int wrapper_leaf_shape(fr_ctx *x)
 
     if (player == 0u) return 0;
     switch (x->cpu->ip) {
-    case 0x146ecu:
-        return fr_ld(x, player + 0x194u) == 0u;
+    case 0x146ecu: {
+        uint32_t target;
+
+        if (fr_ld(x, player + 0x194u) == 0u) return 1;
+        target = fr_ld(x, 0x1b808u + 8u * fr_ldob(x, player + 0x197u));
+        return target == 0x14798u || target == 0x147a4u || target == 0x147b8u;
+    }
     case 0x1b568u:
         return fr_ldob(x, player + 0x60cu) == 0u;
     case 0x1b5c8u: {
@@ -319,10 +324,31 @@ vf2_status fr_active_wrapper_leaf(vf2_model2a *machine, vf2_i960_cpu *cpu)
     player = FR_G(&x, 7);
 
     switch (cpu->ip) {
-    case 0x146ecu:
-        fr_cmpo(&x, 0u, 0u);
+    case 0x146ecu: {
+        const uint32_t incoming = fr_ld(&x, player + 0x194u);
+
+        fr_cmpo(&x, 0u, incoming);
         fr_n(&x, 2u);
+        if (incoming) {
+            const uint32_t slot = fr_ldob(&x, player + 0x197u);
+            const uint32_t target = fr_ld(&x, 0x1b808u + 8u * slot);
+            uint32_t current = 0u;
+
+            fr_n(&x, 3u);
+            if (target == 0x14798u) {
+                current = fr_ldob(&x, player + 0x19fu);
+                fr_cmpo(&x, slot, current);
+                fr_n(&x, 3u);
+            }
+            if (target == 0x147a4u || (target == 0x14798u && slot != current)) {
+                fr_st(&x, player + 0x19cu, incoming);
+                fr_stob(&x, player + 0x1b2u, 0u);
+                fr_stos(&x, player + 0x1aeu, 0u);
+                fr_n(&x, 5u);
+            }
+        }
         break;
+    }
     case 0x1b568u:
         FR_G(&x, 0) = 0u;
         fr_cmpo(&x, 0u, 0u);

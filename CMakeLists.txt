@@ -149,6 +149,7 @@ add_library(vf2_core STATIC
     src/recovered/fight_frame_side.c
     src/recovered/fight_frame_ai_decisions.c
     src/recovered/fight_frame_record.c
+    src/recovered/fight_frame_result_pose.c
     src/recovered/fight_frame_victory.c
     src/recovered/fight_frame_hud.c
     src/recovered/fight_frame_coli.c
@@ -1267,6 +1268,10 @@ if(VF2_BUILD_TESTS)
     vf2_set_project_warnings(vf2_player_142c0_live_tests)
     add_test(NAME vf2_player_142c0_live COMMAND vf2_player_142c0_live_tests)
 
+    add_executable(vf2_stage_two_result_pose_tests tests/recovered/test_stage_two_result_pose.c)
+    target_link_libraries(vf2_stage_two_result_pose_tests PRIVATE vf2_core)
+    vf2_set_project_warnings(vf2_stage_two_result_pose_tests)
+
     add_executable(vf2_native_select_lockstep_tests
         tests/recovered/test_native_select_lockstep.c
         tests/recovered/tgp_collision_pose_oracle.c
@@ -1474,6 +1479,8 @@ if(VF2_BUILD_TESTS)
         add_test(NAME vf2_player_4505_live_differential COMMAND vf2_player_4505_live_tests "${VF2_ROM_DIR}")
         add_test(NAME vf2_player_4505_mask_family_differential COMMAND vf2_player_4505_live_tests "${VF2_ROM_DIR}" "--mask-family")
         add_test(NAME vf2_player_142c0_live_differential COMMAND vf2_player_142c0_live_tests "${VF2_ROM_DIR}")
+        add_test(NAME vf2_stage_two_result_pose_differential COMMAND vf2_stage_two_result_pose_tests "${VF2_ROM_DIR}")
+        set_tests_properties(vf2_stage_two_result_pose_differential PROPERTIES SKIP_RETURN_CODE 77)
         add_test(NAME vf2_native_select_lockstep_differential COMMAND vf2_native_select_lockstep_tests "${VF2_ROM_DIR}")
         add_test(NAME vf2_player_fight_14288_live_differential COMMAND vf2_player_fight_14288_live_tests "${VF2_ROM_DIR}")
         add_test(NAME vf2_player_fight_14288_p2_live_differential COMMAND vf2_player_fight_14288_live_tests "${VF2_ROM_DIR}" out/fight-14288-p2.vf2snap)

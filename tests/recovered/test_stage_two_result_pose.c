@@ -1,0 +1,155 @@
+/* ROM differential for result animation selection and replay record restore.
+ * The fixtures create only work RAM and an entered scheduler frame. No
+ * snapshots, captured pose data, or ROM contents are required in the tree. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "vf2/native_differential.h"
+#include "vf2/rom.h"
+
+enum {
+    FIGHTER_A = 0x510980u, FIGHTER_B = 0x512980u,
+    CAMERA = 0x515400u, REPLAY = 0x515d00u, SIDE = 0x510180u,
+    RECORD = 0x535000u, RETURN = 0x10dccu
+};
+
+struct result_case {
+    uint32_t entry;
+    uint32_t condition;
+    uint32_t state;
+    uint32_t flags;
+    uint16_t previous;
+    uint16_t elapsed;
+    uint32_t buttons;
+    uint8_t winner;
+    uint8_t previews;
+};
+
+static vf2_status write_byte(vf2_model2a *m, uint32_t address, uint8_t value)
+{
+    return vf2_model2a_write(m, address, &value, sizeof(value));
+}
+
+static int seed(vf2_model2a *m, vf2_i960_cpu *cpu, const struct result_case *c)
+{
+    const int first = c->entry == 0x3b038u || c->entry == 0x3aed0u;
+    const uint32_t player = first ? FIGHTER_A : FIGHTER_B;
+    uint32_t i;
+
+    vf2_i960_cpu_reset(cpu, 0u, 0u, 0x1000u);
+    cpu->registers[1] = 0x5ff400u;
+    cpu->registers[29] = SIDE;
+    if (vf2_i960_cpu_enter_procedure(cpu, 0x10d54u, 0xa014u) != VF2_OK ||
+        vf2_i960_cpu_enter_procedure(cpu, c->entry, RETURN) != VF2_OK)
+        return 0;
+#define WORD(a,v) if (vf2_model2a_write_u32(m, (a), (v)) != VF2_OK) return 0
+#define BYTE(a,v) if (write_byte(m, (a), (v)) != VF2_OK) return 0
+    WORD(0x500804u, FIGHTER_A);
+    WORD(0x500808u, FIGHTER_B);
+    WORD(0x500814u, CAMERA);
+    WORD(0x500860u, REPLAY);
+    BYTE(0x500054u, 2u);
+    BYTE(0x500030u, 17u);
+    BYTE(0x500065u, c->winner);
+    BYTE(0x500050u, (uint8_t)c->condition);
+    BYTE(0x500090u, 96u);
+    WORD(0x500068u, c->condition == 2u ? 2u : 0u);
+    WORD(0x5000a0u, 45u);
+    WORD(0x500028u, (uint32_t)c->elapsed << 6u);
+    WORD(0x500700u, c->buttons);
+    BYTE(player + 4u, (uint8_t)!first);
+    BYTE(player + 0x1b1u, 3u);
+    WORD(player, c->flags);
+    WORD(player + 0x1a4u, c->state);
+    WORD(player + 0x1acu, c->previous);
+    WORD(REPLAY + 0x6cu, 5u);
+    WORD(REPLAY + 0x70u, 1u);
+    WORD(REPLAY + 0x80u, c->previews);
+    for (i = 0u; i < 2u; ++i) {
+        const uint32_t row = RECORD + 0x60u + i * 0x30u;
+        WORD(row + 0x04u, 0x3f800000u + i);
+        WORD(row + 0x08u, 0x40000000u + i);
+        WORD(row + 0x0cu, 0x40400000u + i);
+        WORD(row + 0x20u, 0xffffu);
+        WORD(row + 0x24u, 19u);
+    }
+#undef BYTE
+#undef WORD
+    return 1;
+}
+
+static int run_case(const uint8_t *rom, size_t rom_size,
+                    const uint8_t *data, size_t data_size,
+                    const struct result_case *test)
+{
+    vf2_model2a m[2] = {0};
+    vf2_i960_cpu cpu[2];
+    vf2_native_runtime_state state;
+    vf2_native_differential_report report = {0};
+    vf2_status status = VF2_ERROR_INVALID_ARGUMENT;
+    int result = 0;
+
+    if (vf2_native_runtime_initialize(&state, 4u) != VF2_OK)
+        return 0;
+    state.split_stage_two_wrapper = 1;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        if (!vf2_model2a_initialize(&m[i]) ||
+            vf2_model2a_attach_main_rom(&m[i], rom, rom_size) != VF2_OK ||
+            vf2_model2a_attach_main_data(&m[i], data, data_size) != VF2_OK ||
+            !seed(&m[i], &cpu[i], test))
+            goto done;
+    }
+    status = vf2_native_differential_run_until(&m[0], &cpu[0], &m[1], &cpu[1],
+                                               &state, RETURN, 10u, &report);
+    result = status == VF2_OK && report.diff.equal && cpu[1].interpreted_instructions == 0u &&
+             report.reference_instructions_executed == report.native_recovered_instructions;
+done:
+    if (!result)
+        fprintf(stderr, "result pose %x state=%x condition=%x buttons=%x: %d, %x/%x, %s+%zx, %llx/%llx\n",
+                test->entry, test->state, test->condition, test->buttons, status,
+                report.final_reference_address, report.final_native_address,
+                report.diff.component, report.diff.first_offset,
+                (unsigned long long)report.diff.expected_value,
+                (unsigned long long)report.diff.actual_value);
+    for (unsigned i = 0u; i < 2u; ++i) vf2_model2a_shutdown(&m[i]);
+    return result;
+}
+
+int main(int argc, char **argv)
+{
+    static const struct result_case cases[] = {
+        {0x3b038u, 0, 4, 0, 1, 0, 0, 0, 0},    /* wait on current pose */
+        {0x3b038u, 1, 0, 1, 4, 0, 0, 0, 0},    /* first table */
+        {0x3b038u, 1, 0, 1, 4, 32, 0, 0, 0},   /* second at lower edge */
+        {0x3b038u, 1, 0, 1, 4, 64, 0, 0, 0},   /* third at lower edge */
+        {0x3b038u, 0, 0, 1, 45, 0, 0, 0, 0},   /* special prior value */
+        {0x3b038u, 2, 0, 1, 45, 0, 0x100u, 0, 0},
+        {0x3b0a0u, 1, 0, 1, 4, 32, 0x40000u, 1, 0},
+        {0x3b0a0u, 1, 0, 1, 4, 32, 0x20000u, 1, 0},
+        {0x3b0a0u, 0, 0, 1, 0, 0, 0, 0, 0},    /* losing side idle */
+        {0x3b0a0u, 0, 0, 1, 1, 0, 0, 0, 0},    /* losing action */
+        {0x3b0a0u, 0, 0x4000, 1, 1, 0, 0, 0, 0},
+        {0x3aed0u, 0, 0, 1, 0, 0, 0, 1, 0},    /* result setup both sides */
+        {0x3aed0u, 2, 0, 1, 0, 0, 0, 1, 3},    /* restore first record half */
+        {0x3af9cu, 0, 0, 1, 0, 0, 0, 0, 3},    /* restore second record half */
+    };
+    uint8_t *rom = NULL, *data = NULL;
+    size_t rom_size = 0u, data_size = 0u;
+    int result = 1;
+
+    if (argc != 2) return 77;
+    if (vf2_romset_build_region(argv[1], VF2_REGION_MAINCPU, &rom, &rom_size) != VF2_OK ||
+        vf2_romset_build_region(argv[1], VF2_REGION_MAIN_DATA, &data, &data_size) != VF2_OK) {
+        free(rom);
+        free(data);
+        return 77;
+    }
+    for (unsigned i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i)
+        result &= run_case(rom, rom_size, data, data_size, &cases[i]);
+    if (result) printf("Stage 2 result pose: %zu ROM differential cases passed\n",
+                       sizeof(cases) / sizeof(cases[0]));
+    free(rom);
+    free(data);
+    return result ? EXIT_SUCCESS : EXIT_FAILURE;
+}
