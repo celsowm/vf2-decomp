@@ -26936,6 +26936,9 @@ static bool coli_stage_two_contact(vf2_model2a *m, uint32_t attacker, uint32_t d
         return attacker == 0x00512980u && hp_scale == 10u &&
                ((move == 0x003bu && (state == 0x200u || state == 0x5u || state == 0x101u)) ||
                 (move == 0x022cu && state == 0x20004u));
+    if (scan == 4u)
+        return attacker == 0x00512980u && move == 0x017du &&
+               state == 0x10123u && hp_scale == 40u;
     if (scan != 0u) return false;
     if (attacker == 0x00510980u && move == 0x0012u && (state == 0x103u || state == 0x20004u))
         return hp_scale == 12u;
@@ -28804,6 +28807,51 @@ static vf2_status coli_stage_two_surviving_hit(vf2_model2a *machine,
     return hybrid_write_u8(machine, 0x50a0b6u, (uint8_t)recovery);
 }
 
+static vf2_status coli_apply_zero_voice_damage(vf2_model2a *machine,
+                                                uint32_t g7, uint32_t g8,
+                                                uint32_t r11, uint64_t *body)
+{
+    /* Zero-voice-command 0x18a54 call, including its tally and
+     * the terminal health flag when the result is not positive. */
+    uint16_t hp = 0u;
+    uint32_t base = 0u, row = 0u, command = 0u;
+    uint8_t tally = 0u, typ = 0u;
+
+    if (r11 > 65535u ||
+        vf2_model2a_read_u32(machine, 0x50016cu, &base) != VF2_OK ||
+        base != 0x599000u ||
+        hybrid_read_u16(machine, g8 + 0x1acu, &hp) != VF2_OK ||
+        hybrid_read_u8(machine, base + 0x3001u, &tally) != VF2_OK)
+        return VF2_ERROR_UNSUPPORTED;
+    if (r11 > 40u) {
+        if (hybrid_read_u8(machine, g8 + 0x1b1u, &typ) != VF2_OK ||
+            vf2_model2a_read_u32(machine, 0x0201e44cu + 56u, &row) != VF2_OK ||
+            vf2_model2a_read_u32(machine, row + 4u * typ, &command) != VF2_OK ||
+            command != 0u)
+            return VF2_ERROR_UNSUPPORTED;
+    }
+    tally = (uint8_t)((tally & 0xf0u) + ((r11 / 10u) << 4u) +
+                     (((tally & 15u) + r11 % 10u) & 15u));
+    if (hybrid_write_u8(machine, 0x1d03001u, tally) != VF2_OK ||
+        hybrid_write_u8(machine, 0x59c001u, tally) != VF2_OK ||
+        hybrid_write_u16(machine, g7 + 0x1e20u, (uint16_t)r11) != VF2_OK)
+        return VF2_ERROR_UNSUPPORTED;
+    uint32_t remaining = 0u;
+    if (hp <= r11) {
+        uint32_t flags = 0u;
+        if (vf2_model2a_read_u32(machine, g8, &flags) != VF2_OK ||
+            vf2_model2a_write_u32(machine, g8, flags | 32u) != VF2_OK)
+            return VF2_ERROR_UNSUPPORTED;
+        *body += 4u;
+    } else {
+        remaining = hp - r11;
+    }
+    if (hybrid_write_u16(machine, g8 + 0x1acu, (uint16_t)remaining) != VF2_OK)
+        return VF2_ERROR_UNSUPPORTED;
+    *body += 33u + (r11 > 40u ? 5u : 0u);
+    return VF2_OK;
+}
+
 /* Measured 0x22d8c g0=5 path (v0339). Entry via bbs-11-taken from the
  * 0x22e24 join block: g7 bit 22 set, g8 bit 4 clear, g8 bit 11 set.
  * 0x22d8c re-reads g7 flags (bbc 22 nt required; the taken edge rejoins
@@ -28814,7 +28862,7 @@ static vf2_status coli_stage_two_surviving_hit(vf2_model2a *machine,
  * 0x23238 leaf. The 0x22d9c return tail stores g8+0x198 and the
  * caller-r11-derived halfword at g8+0x5de (bbc-20 taken required; the
  * shli edge is unmeasured), then 0x23070 skips call 0x18a54 on
- * ldis(0x50028) >= 0 (call edge unmeasured) and returns at 0x230b8.
+ * zero round gate, or applies damage at a positive live gate.
  * r11_in is the caller (0x225cc-frame) r11 for the 0x22d9c tail; the
  * 0x230d4-frame table base does not survive its ret. Body excludes the
  * 0x225cc frame ret completed by the caller. */
@@ -28975,10 +29023,15 @@ static vf2_status coli_22d8c_g05_tail(
         return VF2_ERROR_UNSUPPORTED;
     }
     body += UINT64_C(1);
-    if ((int16_t)phase < 0) {
-        return VF2_ERROR_UNSUPPORTED;
+    if ((int16_t)phase < 0) return VF2_ERROR_UNSUPPORTED;
+    if (phase != 0u) {
+        if (!coli_stage_two_contact(machine, g7, g8) ||
+            coli_apply_zero_voice_damage(machine, g7, g8, r11_in, &body) != VF2_OK)
+            return VF2_ERROR_UNSUPPORTED;
+        g0 = r11_in;
+    } else {
+        body += UINT64_C(1); /* cmpibge taken */
     }
-    body += UINT64_C(1); /* cmpibge taken */
     body += UINT64_C(1); /* b 0x230b8 */
     if (g0_out != NULL) {
         *g0_out = g0;
@@ -30321,7 +30374,8 @@ coli_22bc0_common:
                      * instructions represented by the generic join
                      * composition; the 108-step live witness pins this
                      * accounting correction. */
-                    body -= UINT64_C(9);
+                    if (!(measured_stage_two && scan821 == 4u && flags_g8 == 0x10123u))
+                        body -= UINT64_C(9);
                     if (cc_out != NULL) {
                         *cc_out = VF2_I960_COMPARE_EQUAL;
                     }
@@ -30402,6 +30456,10 @@ coli_22bc0_common:
                         /* v0461/v0467: the compact bit-8 routes omit nine
                          * instructions from the generic accounting. */
                         body += UINT64_C(9);
+                    }
+                    if (measured_stage_two && scan821 == 4u && flags_g8 == 0x10123u) {
+                        if (calls_out != NULL) *calls_out = 6u;
+                        if (rets_out != NULL) *rets_out = 6u;
                     }
                     *body_out = body;
                     return VF2_OK;
@@ -31035,44 +31093,8 @@ coli_float_tail:
              * shape reaching this tail. Reported via cc_out; the
              * execute wrapper applies it with AC bits in lockstep. */
             if (phase != 0u && measured_stage_two) {
-                /* Zero-voice-command 0x18a54 call, including its tally and
-                 * the terminal health flag when the result is not positive. */
-                uint16_t hp = 0u;
-                uint32_t base = 0u, row = 0u, command = 0u;
-                uint8_t tally = 0u, typ = 0u;
-
-                if (r11 > 65535u ||
-                    vf2_model2a_read_u32(machine, 0x50016cu, &base) != VF2_OK ||
-                    base != 0x599000u ||
-                    hybrid_read_u16(machine, g8 + 0x1acu, &hp) != VF2_OK ||
-                    hybrid_read_u8(machine, base + 0x3001u, &tally) != VF2_OK)
+                if (coli_apply_zero_voice_damage(machine, g7, g8, r11, &body) != VF2_OK)
                     return VF2_ERROR_UNSUPPORTED;
-                if (r11 > 40u) {
-                    if (hybrid_read_u8(machine, g8 + 0x1b1u, &typ) != VF2_OK ||
-                        vf2_model2a_read_u32(machine, 0x0201e44cu + 56u, &row) != VF2_OK ||
-                        vf2_model2a_read_u32(machine, row + 4u * typ, &command) != VF2_OK ||
-                        command != 0u)
-                        return VF2_ERROR_UNSUPPORTED;
-                }
-                tally = (uint8_t)((tally & 0xf0u) + ((r11 / 10u) << 4u) +
-                                 (((tally & 15u) + r11 % 10u) & 15u));
-                if (hybrid_write_u8(machine, 0x1d03001u, tally) != VF2_OK ||
-                    hybrid_write_u8(machine, 0x59c001u, tally) != VF2_OK ||
-                    hybrid_write_u16(machine, g7 + 0x1e20u, (uint16_t)r11) != VF2_OK)
-                    return VF2_ERROR_UNSUPPORTED;
-                uint32_t remaining = 0u;
-                if (hp <= r11) {
-                    uint32_t flags = 0u;
-                    if (vf2_model2a_read_u32(machine, g8, &flags) != VF2_OK ||
-                        vf2_model2a_write_u32(machine, g8, flags | 32u) != VF2_OK)
-                        return VF2_ERROR_UNSUPPORTED;
-                    body += 4u;
-                } else {
-                    remaining = hp - r11;
-                }
-                if (hybrid_write_u16(machine, g8 + 0x1acu, (uint16_t)remaining) != VF2_OK)
-                    return VF2_ERROR_UNSUPPORTED;
-                body += 33u + (r11 > 40u ? 5u : 0u);
                 g0 = r11;
                 if (g0_out != NULL) *g0_out = g0;
                 /* The shared default omits the two sound-event calls on
