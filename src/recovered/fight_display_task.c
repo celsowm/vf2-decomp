@@ -430,3 +430,269 @@ vf2_status vf2_fight_display_task_2b1f8(vf2_model2a *machine,
     /* bbs, ldob, ld, callx, the five-instruction stub and the final ret. */
     return finish(machine, cpu, 8u + helper + 5u + 5u, 2u);
 }
+
+/* The initial fight display clears three text panels; later active
+ * modes use the shared counter step without redrawing those panels. */
+static void clear_fight_panels(fr_ctx *x)
+{
+    static const struct {
+        uint32_t address, columns, rows, resume;
+    } panels[] = {
+        {0x1000530u, 13u, 3u, 0x2ce54u},
+        {0x1000a20u, 32u, 7u, 0x2ce68u},
+        {0x1001420u, 31u, 3u, 0x2ce7cu}
+    };
+    for (unsigned i = 0u; i < sizeof(panels) / sizeof(panels[0]); ++i) {
+        FR_G(x, 9) = panels[i].address;
+        FR_G(x, 0) = panels[i].columns;
+        FR_G(x, 1) = panels[i].rows;
+        fr_n(x, 3u);
+        x->cpu->ip = panels[i].resume;
+        fr_call(x, 0x8ef0u, fr_fill_text_8ef0);
+    }
+    fr_n(x, 1u);
+    fr_stos(x, MODE_COUNTER, fr_ldis(x, MODE_COUNTER) - 1u);
+    fr_n(x, 3u);
+}
+
+/* The large digits are two tiles wide by three high in a shared sheet.
+ * The character variant first maps the code to a glyph index. */
+static void fight_clock_glyph(fr_ctx *x, int numeric)
+{
+    const uint32_t sheet = 0x02a68186u;
+    const uint32_t base = fr_ldos(x, sheet);
+    const uint32_t code = FR_G(x, 0);
+    const uint32_t glyph = numeric ? 40u + code : fr_ldob(x, 0x0201ed50u + code);
+    const uint32_t first = sheet + 16u + (glyph & ~7u) * 12u + (glyph & 7u) * 4u;
+    const uint32_t origin = FR_G(x, 9);
+
+    for (unsigned row = 0u; row < 3u; ++row)
+        for (unsigned col = 0u; col < 2u; ++col)
+            fr_stos(x, origin + 128u * row + 2u * col,
+                    base + fr_ldos(x, first + 32u * row + 2u * col));
+    FR_G(x, 9) = origin + 4u;
+    fr_n(x, numeric ? 83u : 82u);
+    fr_cc(x, VF2_I960_COMPARE_EQUAL);
+}
+
+static void fight_clock_character(fr_ctx *x) { fight_clock_glyph(x, 0); }
+static void fight_clock_digit(fr_ctx *x) { fight_clock_glyph(x, 1); }
+
+static void fight_clock_call(fr_ctx *x, uint32_t code, uint32_t resume, int digit)
+{
+    FR_G(x, 0) = code;
+    x->cpu->ip = resume;
+    fr_call(x, digit ? 0x932cu : 0x9294u,
+            digit ? fight_clock_digit : fight_clock_character);
+}
+
+static void fight_clock_time(fr_ctx *x)
+{
+    uint32_t ticks = FR_G(x, 0);
+
+    fr_cmpo(x, 360000u, ticks);
+    fr_n(x, 2u);
+    if (ticks >= 360000u) {
+        static const uint32_t codes[] = {45u,45u,34u,45u,45u,39u,45u,45u};
+        static const uint32_t resumes[] = {
+            0x2cc40u,0x2cc48u,0x2cc54u,0x2cc60u,0x2cc68u,0x2cc74u,0x2cc80u,0x2cc88u
+        };
+        for (unsigned i = 0u; i < sizeof(codes) / sizeof(codes[0]); ++i) {
+            if (i != 0u)
+                FR_G(x, 9) -= 8u;
+            fight_clock_call(x, codes[i], resumes[i], 0);
+        }
+        fr_n(x, 12u);
+        return;
+    }
+
+    fr_n(x, 2u);
+    fight_clock_call(x, ticks % 10u, 0x2cbb8u, 1);
+    FR_G(x, 9) -= 8u;
+    ticks /= 10u;
+    fr_n(x, 3u);
+    fight_clock_call(x, ticks % 10u, 0x2cbc8u, 1);
+    FR_G(x, 9) -= 8u;
+    fr_n(x, 2u);
+    fight_clock_call(x, 34u, 0x2cbd4u, 0);
+    FR_G(x, 9) -= 8u;
+    ticks /= 10u;
+    fr_n(x, 3u);
+    fight_clock_call(x, ticks % 10u, 0x2cbe4u, 1);
+    ticks /= 10u;
+    fr_cmpo(x, 0u, ticks);
+    fr_n(x, 3u);
+    if (!ticks)
+        return;
+    FR_G(x, 9) -= 8u;
+    fr_n(x, 3u);
+    fight_clock_call(x, ticks % 6u, 0x2cc00u, 1);
+    ticks /= 6u;
+    fr_cmpo(x, 0u, ticks);
+    fr_n(x, 2u);
+    if (!ticks)
+        return;
+    FR_G(x, 9) -= 8u;
+    fr_n(x, 2u);
+    fight_clock_call(x, 39u, 0x2cc14u, 0);
+    FR_G(x, 9) -= 8u;
+    fr_n(x, 2u);
+    fight_clock_call(x, ticks % 10u, 0x2cc20u, 1);
+    FR_G(x, 0) = ticks / 10u;
+    fr_cmpo(x, 0u, FR_G(x, 0));
+    fr_n(x, 3u);
+    if (FR_G(x, 0)) {
+        FR_G(x, 9) -= 8u;
+        fr_n(x, 1u);
+        fight_clock_call(x, FR_G(x, 0), 0x2cc34u, 1);
+    }
+}
+
+static void advance_fight_clock(fr_ctx *x)
+{
+    const uint32_t side = fr_ldob(x, 0x50004cu);
+    fr_cmpo(x, 1u, side);
+    fr_n(x, 2u);
+    if (side <= 1u) {
+        const uint32_t base = fr_ld(x, 0x500070u);
+        const uint32_t remaining = fr_ldos(x, 0x500028u);
+        uint32_t period = fr_ldob(x, 0x500090u) << 6u;
+        fr_n(x, 6u);
+        if (fr_bit(x, 4u, fr_ld(x, 0x500068u))) {
+            period >>= 1u;
+            fr_n(x, 1u);
+        }
+        const uint32_t stage = fr_ldob(x, 0x500054u);
+        fr_cmpo(x, 11u, stage);
+        fr_n(x, 2u);
+        if (stage < 11u) {
+            FR_G(x, 0) = base + ((100u * (period - remaining)) >> 6u);
+            FR_G(x, 9) = 0x10015f4u;
+            fr_n(x, 6u);
+            x->cpu->ip = 0x2cee4u;
+            fr_call(x, 0x2cba0u, fight_clock_time);
+            FR_G(x, 9) = 0x1001758u;
+            FR_G(x, 0) = 0x2a6ba92u;
+            fr_n(x, 2u);
+            x->cpu->ip = 0x2cef8u;
+            fr_call(x, 0x8f1cu, fr_put_block_8f1c);
+        }
+    }
+    fr_stos(x, MODE_COUNTER, fr_ldis(x, MODE_COUNTER) - 1u);
+    fr_n(x, 4u);
+}
+
+static void step_display_counter(fr_ctx *x)
+{
+    fr_stos(x, MODE_COUNTER, fr_ldis(x, MODE_COUNTER) - 1u);
+    fr_n(x, 4u);
+}
+
+vf2_status fr_active_display_mode(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    const uint32_t flags = cpu ? cpu->registers[3] : 0u;
+    uint32_t mode, handler;
+
+    if (!machine || !cpu || cpu->ip != 0x2b260u || cpu->local_frame_depth != 2u)
+        return VF2_ERROR_UNSUPPORTED;
+    mode = fr_ldob(&x, MODE_INDEX);
+    handler = fr_ld(&x, MODE_HANDLERS + 4u * mode);
+    if (x.status != VF2_OK || (!(flags & (1u << 26u)) && handler != 0x2ce40u && handler != 0x2ce80u && handler != 0x2cfa0u))
+        return VF2_ERROR_UNSUPPORTED;
+
+    fr_n(&x, 1u);
+    if (!fr_bit(&x, 26u, flags)) {
+        cpu->registers[3] = mode;
+        cpu->registers[5] = handler;
+        fr_n(&x, 2u);
+        cpu->ip = 0x2b278u;
+        fr_call(&x, handler, handler == 0x2ce40u ? clear_fight_panels :
+                           handler == 0x2ce80u ? advance_fight_clock : step_display_counter);
+    }
+    if (x.status != VF2_OK)
+        return x.status;
+    fr_n(&x, 1u);
+    return vf2_i960_cpu_return_procedure(cpu, machine);
+}
+
+/* Count both sound holds down and service one queued byte between
+ * frames. Score-announcement branches with pending prompts are gated. */
+static void active_display_sound_queue(fr_ctx *x)
+{
+    const uint32_t task = FR_G(x, 13);
+    const uint32_t head = fr_ldob(x, task + 0x5bu);
+    uint32_t tail = fr_ldob(x, task + 0x6cu);
+    const uint32_t flags = fr_ld(x, task);
+    const uint32_t mode = fr_ldob(x, RUN_MODE);
+    const uint32_t phase = fr_ldob(x, RUN_PHASE);
+    uint32_t holds[2];
+
+    FR_G(x, 7) = fr_ld(x, FIGHTER0_RECORD);
+    FR_G(x, 8) = fr_ld(x, FIGHTER1_RECORD);
+    fr_n(x, 5u);
+    for (unsigned i = 0u; i < 2u; ++i) {
+        const uint32_t offset = task + 0x6du + i;
+        holds[i] = fr_ldob(x, offset);
+        fr_n(x, 4u);
+        if (holds[i]) {
+            fr_stos(x, offset, holds[i] - 1u);
+            fr_n(x, 1u);
+        }
+    }
+    fr_n(x, 10u);
+    if (mode == 2u || mode == 3u) {
+        fr_n(x, mode == 2u ? 3u : 5u);
+    } else {
+        fr_n(x, phase == 8u ? 8u : 10u);
+        if (phase == 8u || phase == 9u) {
+            for (unsigned i = 0u; i < 2u; ++i) {
+                const uint32_t fighter = FR_G(x, 7u + i);
+                const uint32_t points = fr_ldos(x, fighter + 0x1e20u);
+                fr_stos(x, fighter + 0x1e20u, 0u);
+                fr_n(x, points ? 7u : 6u);
+            }
+            fr_n(x, 7u - (holds[0] != 0u) - (holds[1] != 0u));
+        }
+    }
+
+    fr_cmpo(x, head, tail);
+    fr_n(x, 1u);
+    if (head != tail) {
+        fr_stob(x, SOUND_LATCH, fr_ldob(x, task + 0x5cu + tail));
+        tail = (tail + 1u) & 15u;
+        fr_n(x, 4u);
+    }
+    fr_stob(x, task + 0x5bu, head);
+    fr_stob(x, task + 0x6cu, tail);
+    fr_st(x, task, flags);
+    fr_n(x, 3u);
+}
+
+vf2_status fr_active_display_events(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    uint32_t task, phase, mode;
+    if (!machine || !cpu || cpu->ip != 0x2b25cu || cpu->local_frame_depth != 2u)
+        return VF2_ERROR_UNSUPPORTED;
+    task = FR_G(&x, 13);
+    phase = fr_ldob(&x, RUN_PHASE);
+    mode = fr_ldob(&x, RUN_MODE);
+    const uint32_t flags = fr_ld(&x, task);
+    if (x.status != VF2_OK || (flags & (PENDING_EVENT_BITS | (3u << 11u))) != 0u)
+        return VF2_ERROR_UNSUPPORTED;
+    if (mode != 2u && mode != 3u && (phase == 8u || phase == 9u)) {
+        const uint32_t side = fr_ldob(&x, 0x50004cu);
+        const uint32_t fighter0 = fr_ld(&x, FIGHTER0_RECORD);
+        const uint32_t fighter1 = fr_ld(&x, FIGHTER1_RECORD);
+        if (!fighter0 || !fighter1 ||
+            (side != 1u && fr_ldos(&x, fighter0 + 0x1e20u)) ||
+            (side != 0u && fr_ldos(&x, fighter1 + 0x1e20u)) ||
+            x.status != VF2_OK)
+            return VF2_ERROR_UNSUPPORTED;
+    }
+
+    cpu->ip = 0x2b260u;
+    fr_call(&x, 0x2ab94u, active_display_sound_queue);
+    return x.status;
+}

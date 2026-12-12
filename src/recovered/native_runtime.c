@@ -6171,7 +6171,7 @@ static int active_camera_needs_diagnostic(vf2_model2a *machine, const vf2_i960_c
              cpu->local_frames[2].registers[2] == 0x1d4d8u)) &&
            cpu->registers[29] == 0x00515400u &&
            vf2_model2a_read(machine, 0x00500054u, &stage, 1u) == VF2_OK && stage == 2u &&
-           vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK && phase == 9u &&
+           vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK && phase >= 9u && phase <= 14u &&
            vf2_model2a_read(machine, cpu->registers[29] + 0x40u, &mode, 1u) == VF2_OK &&
            mode == 2u;
 }
@@ -6180,10 +6180,10 @@ static int active_display_needs_diagnostic(vf2_model2a *machine, const vf2_i960_
 {
     uint8_t stage = 0u, phase = 0u;
 
-    return machine != NULL && cpu != NULL && (cpu->ip == 0x2b1f8u || cpu->ip == 0x2b25cu) &&
+    return machine != NULL && cpu != NULL && (cpu->ip == 0x2b1f8u || cpu->ip == 0x2b25cu || cpu->ip == 0x2b260u) &&
            cpu->local_frame_depth == 2u && cpu->registers[29] == 0x00515b00u &&
            vf2_model2a_read(machine, 0x00500054u, &stage, 1u) == VF2_OK && stage == 2u &&
-           vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK && phase == 9u;
+           vf2_model2a_read(machine, 0x00500030u, &phase, 1u) == VF2_OK && phase >= 9u && phase <= 14u;
 }
 
 static vf2_status
@@ -6214,7 +6214,8 @@ execute_second_scheduler_wrapper_interpreter(
     }
     boundary.resume_address = fr_active_wrapper_child_return(machine, cpu);
     if (active_camera_needs_diagnostic(machine, cpu) || active_display_needs_diagnostic(machine, cpu))
-        boundary.resume_address = cpu->local_frames[1].registers[2];
+        boundary.resume_address = cpu->ip == 0x2b25cu ? 0x2b260u :
+                                  cpu->local_frames[1].registers[2];
     status = native_arch_interpreter_run(machine, cpu, UINT64_C(1000000),
                                          &boundary);
     if (status != VF2_OK) {
@@ -7449,8 +7450,13 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
 
         const uint32_t entry = cpu->ip;
         if (entry == 0x16504u || entry == 0x17710u ||
-            entry == 0x1791cu || entry == 0x4b640u)
-            status = vf2_stage_two_player_semantic_leaf(machine, cpu);
+            entry == 0x1791cu || entry == 0x4b640u) {
+            uint8_t phase = 0u;
+            status = vf2_model2a_read(machine, 0x500030u, &phase, 1u);
+            if (status == VF2_OK)
+                status = phase == 9u ? vf2_stage_two_player_semantic_leaf(machine, cpu) :
+                                       VF2_ERROR_UNSUPPORTED;
+        }
         else if (entry == 0x1ab74u)
             status = vf2_stage_two_active_animation_prefix(machine, cpu);
         else if (entry == 0x28918u)
@@ -7469,13 +7475,17 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
             local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
         }
-    } else if (state->split_stage_two_wrapper && cpu->ip == 0x2b1f8u &&
-               active_display_needs_diagnostic(machine, cpu)) {
+    } else if (state->split_stage_two_wrapper && active_display_needs_diagnostic(machine, cpu)) {
         const uint64_t before = cpu->executed_instructions;
         const uint64_t calls = cpu->procedure_calls;
         const uint64_t returns = cpu->procedure_returns;
 
-        status = fr_active_display_hud(machine, cpu);
+        if (cpu->ip == 0x2b1f8u)
+            status = fr_active_display_hud(machine, cpu);
+        else if (cpu->ip == 0x2b25cu)
+            status = fr_active_display_events(machine, cpu);
+        else
+            status = fr_active_display_mode(machine, cpu);
         if (status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before) {
             status = execute_second_scheduler_wrapper_interpreter(machine, cpu, &local_report);
         } else if (status == VF2_OK) {
@@ -7485,8 +7495,20 @@ vf2_status vf2_native_runtime_step_impl(vf2_model2a *machine, vf2_i960_cpu *cpu,
             local_report.recovered_procedure_calls = cpu->procedure_calls - calls;
             local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
         }
+    } else if (state->split_stage_two_wrapper && (cpu->ip == 0x3b130u || cpu->ip == 0x3b1dcu)) {
+        const uint64_t before = cpu->executed_instructions;
+        const uint64_t returns = cpu->procedure_returns;
+
+        status = fr_replay_watch_pose(machine, cpu);
+        if (status == VF2_ERROR_UNSUPPORTED && cpu->executed_instructions == before) {
+            status = execute_second_scheduler_wrapper_interpreter(machine, cpu, &local_report);
+        } else if (status == VF2_OK) {
+            local_report.kind = VF2_NATIVE_RUNTIME_STEP_TASK;
+            local_report.exit_address = cpu->ip;
+            local_report.recovered_instruction_count = cpu->executed_instructions - before;
+            local_report.recovered_procedure_returns = cpu->procedure_returns - returns;
+        }
     } else if (cpu->ip == UINT32_C(0x000142f4) ||
-               (state->split_stage_two_wrapper && active_display_needs_diagnostic(machine, cpu)) ||
                cpu->ip == VF2_NATIVE_REPLAY_ENTRY ||
                cpu->ip == VF2_NATIVE_REPLAY_BODY ||
                native_next_round_side_task(cpu->ip) ||

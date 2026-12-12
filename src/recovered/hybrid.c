@@ -5687,10 +5687,14 @@ static vf2_status hybrid_execute_player_28918_body(
                      * marker + 7 staging stores through the
                      * loop-invariant (g11)[g12] scratch word + reload to
                      * (g5) + b (0x28a00): 17 steps. */
-                    float f3 = hybrid_float_from_bits(r7) -
-                        hybrid_float_from_bits(r8);
-                    float f4 = hybrid_float_from_bits(r7) -
-                        hybrid_float_from_bits(g6);
+                    const int fifo = g11 + g12 == UINT32_C(0x00884000);
+                    const float previous = hybrid_float_from_bits(r7);
+                    const float next = hybrid_float_from_bits(r8);
+                    const float cursor = hybrid_float_from_bits(g6);
+                    /* The authored live curve uses forward keyframe times.
+                     * Keep the separately witnessed synthetic RAM bridge. */
+                    const float f3 = fifo ? next - previous : previous - next;
+                    const float f4 = fifo ? cursor - previous : previous - cursor;
                     /* This indexed operand is byte-scaled: in a live fight
                      * it targets the TGP FIFO, not an ordinary RAM cell. */
                     staging = g11 + g12;

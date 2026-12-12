@@ -1024,6 +1024,23 @@ static void side_hold_defense(fr_ctx *x)
     fr_cc(x, VF2_I960_COMPARE_NONE);
 }
 
+/* A paused priority check increments the game counter even when no new
+ * command is queued. Paths that advance the reaction stay separate. */
+static int side_delay_action_supported(fr_ctx *x)
+{
+    const uint32_t flags = fr_ld(x, ai(x) + 0x40u);
+    const uint32_t roll = fr_ldob(x, ai(x) + 0xb1u);
+    return x->status == VF2_OK && roll < 240u && !(flags & 1u);
+}
+
+static void side_delay_action(fr_ctx *x)
+{
+    const uint32_t rank = fr_ldob(x, ai(x) + 0xb2u);
+    fr_st(x, 0x5001c0u, fr_ld(x, 0x5001c0u) + 1u);
+    fr_n(x, rank <= 2u ? 17u : 15u);
+    fr_cc(x, VF2_I960_COMPARE_NONE);
+}
+
 vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
 {
     fr_ctx x = {m, cpu, VF2_OK};
@@ -1048,6 +1065,7 @@ vf2_status fr_side_action_step(vf2_model2a *m, vf2_i960_cpu *cpu)
         if (target == 0x40a10u) act = side_start_fixed_action;
         if (target == 0x42fbcu) act = side_start_close_or_default;
         if (target == 0x41da4u) act = side_defense_table;
+        if (target == 0x41f28u && side_delay_action_supported(&x)) act = side_delay_action;
         if (target == 0x41398u && side_hold_defense_supported(&x)) act = side_hold_defense;
         if (act == NULL || x.status != VF2_OK) return VF2_ERROR_UNSUPPORTED;
         r[3] = action;

@@ -160,3 +160,68 @@ vf2_status fr_record_input_task_run(vf2_model2a *machine, vf2_i960_cpu *cpu)
 {
     return fr_run_entered(machine, cpu, record_input_task);
 }
+
+/* Two post-replay tasks watch the final animation counters. The optional
+ * sound announcement is separate; only consume the quiet monitor path. */
+vf2_status fr_replay_watch_pose(vf2_model2a *machine, vf2_i960_cpu *cpu)
+{
+    fr_ctx x = {machine, cpu, VF2_OK};
+    uint32_t first, second, player, rival, running, flags, action;
+    uint32_t counter, duration, pose, latched;
+    int first_side;
+    int stopped;
+
+    if (machine == NULL || cpu == NULL || cpu->local_frame_depth != 2u ||
+        (cpu->ip != 0x3b130u && cpu->ip != 0x3b1dcu))
+        return VF2_ERROR_UNSUPPORTED;
+    first_side = cpu->ip == 0x3b130u;
+    first = fr_ld(&x, 0x500804u);
+    second = fr_ld(&x, 0x500808u);
+    player = first_side ? first : second;
+    rival = first_side ? second : first;
+    running = fr_ld(&x, 0x508000u);
+    flags = fr_ld(&x, player);
+    action = fr_ldos(&x, player + 0x1a8u);
+    counter = fr_ldos(&x, player + 0x1aau);
+    duration = fr_ldos(&x, player + 0x800u);
+    pose = fr_ld(&x, player + 0x1a4u);
+    latched = fr_ldob(&x, first_side ? 0x50022eu : 0x50022fu);
+    stopped = first_side && (!(flags & 0x80000000u) || !action);
+    if (x.status != VF2_OK || !first || !second ||
+        (!(running & 0x20u) && !stopped && !latched && (pose & (1u << 23u))))
+        return VF2_ERROR_UNSUPPORTED;
+
+    FR_G(&x, 7) = player;
+    FR_G(&x, 8) = rival;
+    fr_n(&x, 5u);
+    if (fr_bit(&x, 5u, running))
+        goto done;
+    if (first_side) {
+        fr_n(&x, 2u);
+        if (!fr_bit(&x, 31u, flags))
+            goto stop;
+        fr_n(&x, 2u);
+        fr_cmpo(&x, 0u, action);
+        if (!action)
+            goto stop;
+    }
+    fr_cmpo(&x, 0u, latched);
+    fr_n(&x, 5u);
+    if (!latched) {
+        (void)fr_bit(&x, 23u, pose);
+        fr_n(&x, 1u);
+    }
+    fr_stos(&x, first_side ? 0x50022au : 0x50022cu, counter);
+    fr_cmpo(&x, counter, duration);
+    fr_n(&x, 3u);
+    if (counter < duration)
+        goto done;
+
+stop:
+    fr_st(&x, FR_G(&x, 13), 0u);
+    fr_n(&x, 2u);
+
+done:
+    fr_n(&x, 1u);
+    return x.status == VF2_OK ? vf2_i960_cpu_return_procedure(cpu, machine) : x.status;
+}

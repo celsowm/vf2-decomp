@@ -214,6 +214,7 @@ void fr_record_task(fr_ctx *x);
 int fr_record_task_supported(fr_ctx *x);
 vf2_status fr_record_task_run(vf2_model2a *m, vf2_i960_cpu *cpu);
 vf2_status fr_record_input_task_run(vf2_model2a *machine, vf2_i960_cpu *cpu);
+vf2_status fr_replay_watch_pose(vf2_model2a *machine, vf2_i960_cpu *cpu);
 
 /* fight_frame_coli.c: fa_coli, the collision task 0x221e8. Supported
  * when 0x508000 bit 5 is set or neither fighter is attacking; the check
@@ -256,6 +257,8 @@ vf2_status vf2_stage_two_active_animation_prefix(vf2_model2a *machine, vf2_i960_
 vf2_status vf2_stage_two_active_animation_curve(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_animation_apply(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_display_hud(vf2_model2a *machine, vf2_i960_cpu *cpu);
+vf2_status fr_active_display_mode(vf2_model2a *machine, vf2_i960_cpu *cpu);
+vf2_status fr_active_display_events(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_camera_prefix(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_camera_heading(vf2_model2a *machine, vf2_i960_cpu *cpu);
 vf2_status fr_active_camera_allowance(vf2_model2a *machine, vf2_i960_cpu *cpu);
